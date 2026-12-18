@@ -294,16 +294,36 @@ pub struct SpeakePersistState {
     pub cloud_cfg: CloudConfig,
 }
 
-fn generate_discriminator(seed_name: &str) -> u16 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ unix_ms_now();
-    for b in seed_name.as_bytes() {
+fn read_machine_hwid() -> String {
+    #[cfg(windows)]
+    if let Ok(Some(crate::registry::RegValue::Sz(guid))) = crate::registry::read_value(
+        crate::registry::RegHive::Hklm,
+        r"SOFTWARE\Microsoft\Cryptography",
+        "MachineGuid",
+    ) {
+        let trimmed = guid.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_ascii_lowercase();
+        }
+    }
+    let comp = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "GGOPT-PC".into());
+    let proc_id = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
+    format!("{comp}|{proc_id}").to_ascii_lowercase()
+}
+
+pub fn generate_discriminator_from_hwid(hwid: &str) -> u16 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in hwid.trim().as_bytes() {
         h ^= *b as u64;
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
     (1000 + (h % 9000)) as u16
 }
 
-fn make_user_tag(prefix: &str, existing_tag: &str) -> String {
+fn make_user_tag(prefix: &str, _existing_tag: &str) -> String {
     let clean_prefix: String = prefix
         .trim()
         .chars()
@@ -315,11 +335,7 @@ fn make_user_tag(prefix: &str, existing_tag: &str) -> String {
     } else {
         clean_prefix
     };
-    let disc = existing_tag
-        .rsplit_once('#')
-        .and_then(|(_, d)| d.trim().parse::<u16>().ok())
-        .filter(|&d| (1000..=9999).contains(&d))
-        .unwrap_or_else(|| generate_discriminator(&base));
+    let disc = generate_discriminator_from_hwid(&read_machine_hwid());
     format!("{base}#{disc}")
 }
 
@@ -356,8 +372,16 @@ impl SpeakePersistState {
             Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
             Err(_) => Self::default(),
         };
-        if st.user_tag.trim().is_empty() || !st.user_tag.contains('#') {
-            st.user_tag = make_user_tag(&st.display_name, "");
+        let tag_prefix = st
+            .user_tag
+            .rsplit_once('#')
+            .map(|(p, _)| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| st.display_name.clone());
+        let hwid_tag = make_user_tag(&tag_prefix, "");
+        if st.user_tag != hwid_tag {
+            st.user_tag = hwid_tag;
+            let _ = st.save();
         }
         if st.cloud_cfg.supabase_url.trim().is_empty()
             || st.cloud_cfg.supabase_anon_key.trim().is_empty()
@@ -1925,6 +1949,7 @@ impl SpeakeService {
         if let Ok(mut g) = self.shared.lock() {
             g.persist.display_name = trimmed.to_string();
             g.persist.user_tag = make_user_tag(trimmed, &g.persist.user_tag);
+            g.presence_dirty = true;
             let _ = g.persist.save();
         }
     }
@@ -2962,13 +2987,13 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             let _ = udp.send_to(&req, srv_sa);
         }
 
-        // 3. CreatePermission whenever active call peer relay address changes or every 200s
+        // 3. CreatePermission whenever active call peer relay address changes or every 25s
         if let Some(peer_sa) = perm_target {
             if relayed_addr.is_some()
                 && !realm.is_empty()
                 && !nonce.is_empty()
                 && (last_perm_addr != Some(peer_sa)
-                    || last_perm_sent.elapsed() >= Duration::from_secs(200))
+                    || last_perm_sent.elapsed() >= Duration::from_secs(25))
             {
                 last_perm_addr = Some(peer_sa);
                 last_perm_sent = Instant::now();
@@ -3770,5 +3795,15 @@ mod tests {
         pkt[0] = 0x01;
         pkt[1] = 0x01;
         assert_eq!(parse_turn_message(&pkt), Some(TurnMessage::BindingOk { tx_id: tx }));
+    }
+
+    #[test]
+    fn hwid_discriminator_is_deterministic_and_in_range() {
+        let d1 = generate_discriminator_from_hwid("a1b2c3d4-1111-2222-3333-444455556666");
+        let d2 = generate_discriminator_from_hwid("a1b2c3d4-1111-2222-3333-444455556666");
+        let d3 = generate_discriminator_from_hwid("ffffffff-9999-8888-7777-666655554444");
+        assert_eq!(d1, d2);
+        assert!((1000..=9999).contains(&d1));
+        assert!((1000..=9999).contains(&d3));
     }
 }

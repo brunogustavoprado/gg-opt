@@ -511,7 +511,7 @@ fn render_friend_chat_view(
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Converse e fale com seus amigos igual no Discord — sem abrir porta, sem IP público e sem P2P, usando Supabase + Relay WebRTC TURN com supressão de ruído DSP.",
+                            "Converse e fale com seus amigos em tempo real — sem abrir porta, sem IP público e sem P2P, usando Supabase + Relay WebRTC TURN com supressão de ruído DSP.",
                         )
                         .size(12.5)
                         .color(TEXT_SECONDARY),
@@ -519,7 +519,7 @@ fn render_friend_chat_view(
                     ui.add_space(14.0);
                     inset_box(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Sua Tag Discord:").size(12.0).color(TEXT_MUTED));
+                            ui.label(RichText::new("Sua Tag Speake:").size(12.0).color(TEXT_MUTED));
                             ui.label(
                                 RichText::new(&snap.user_tag)
                                     .size(13.5)
@@ -1424,7 +1424,7 @@ fn render_add_friend_modal(
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        RichText::new("Adicione qualquer amigo online pela Tag do Discord dele.")
+                        RichText::new("Adicione qualquer amigo online pela Tag Speake dele.")
                             .size(11.5)
                             .color(TEXT_MUTED),
                     );
