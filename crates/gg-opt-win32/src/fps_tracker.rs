@@ -859,15 +859,15 @@ fn run_fps_loop(
                 }
             }
 
-            // 30Hz smooth graph feed + 4Hz (250ms) MangoHud numeric cadence
-            if last_graph_tick.elapsed() >= Duration::from_millis(33) {
+            // ~22Hz (45ms) calm MangoHud graph pacing (~4.3s over 96 points) + 4Hz (250ms) numeric cadence
+            if last_graph_tick.elapsed() >= Duration::from_millis(45) {
                 last_graph_tick = Instant::now();
                 let due_metrics = last_metrics_tick.elapsed() >= Duration::from_millis(250);
                 if due_metrics {
                     last_metrics_tick = Instant::now();
                 }
 
-                let mut new_samples: Vec<f32> = Vec::new();
+                let mut graph_bucket_sample: Option<f32> = None;
 
                 if pid != 0 && etw_active {
                     if let Ok(mut g) = etw_state.inner.lock() {
@@ -903,12 +903,26 @@ fn run_fps_loop(
                             let avail = (stream.seq.wrapping_sub(*last_seq) as usize)
                                 .min(stream.deltas.len());
                             if avail > 0 {
-                                let take = avail.min(4);
                                 let skip = stream.deltas.len().saturating_sub(avail);
-                                new_samples.extend(
-                                    stream.deltas.iter().skip(skip).take(take).map(|(_, ms)| *ms),
-                                );
-                                *last_seq = (*last_seq).wrapping_add(take as u64);
+                                let mut sum = 0.0_f32;
+                                let mut peak = 0.0_f32;
+                                let mut cnt = 0usize;
+                                for (_, ms) in stream.deltas.iter().skip(skip) {
+                                    sum += *ms;
+                                    if *ms > peak {
+                                        peak = *ms;
+                                    }
+                                    cnt += 1;
+                                }
+                                *last_seq = stream.seq;
+                                if cnt > 0 {
+                                    let avg = sum / cnt as f32;
+                                    graph_bucket_sample = Some(if peak > avg * 1.35 {
+                                        peak
+                                    } else {
+                                        avg
+                                    });
+                                }
                             }
 
                             if due_metrics {
@@ -966,7 +980,7 @@ fn run_fps_loop(
                     g.frametime_ms = cached_metrics.2;
                     g.source = cached_metrics.3;
                     if pid != 0 && etw_active {
-                        for ms in new_samples {
+                        if let Some(ms) = graph_bucket_sample {
                             if g.history_ms.len() >= 96 {
                                 g.history_ms.pop_front();
                             }
