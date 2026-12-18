@@ -1,3 +1,6 @@
+use gg_opt_win32::gpu_tuner::{
+    FanControlMode, FanCurveConfig, GpuOcProfile, GpuTelemetry, GpuTunerEngine,
+};
 use gg_opt_win32::memory_timer::{
     get_memory_status, purge_memory_list, query_timer_resolution, set_timer_resolution,
     MemoryCleanCommand,
@@ -87,6 +90,10 @@ pub struct TelemetrySnapshot {
     pub game_boosts_triggered: u64,
     pub history_cpu: VecDeque<f64>,
     pub history_ram: VecDeque<f64>,
+    pub gpu: Option<GpuTelemetry>,
+    pub history_gpu_temp: VecDeque<f64>,
+    pub history_gpu_clock: VecDeque<f64>,
+    pub history_gpu_power: VecDeque<f64>,
 }
 
 impl Default for TelemetrySnapshot {
@@ -105,6 +112,10 @@ impl Default for TelemetrySnapshot {
             game_boosts_triggered: 0,
             history_cpu: VecDeque::with_capacity(60),
             history_ram: VecDeque::with_capacity(60),
+            gpu: None,
+            history_gpu_temp: VecDeque::with_capacity(60),
+            history_gpu_clock: VecDeque::with_capacity(60),
+            history_gpu_power: VecDeque::with_capacity(60),
         }
     }
 }
@@ -115,8 +126,14 @@ pub struct DaemonControls {
     pub probalance_enabled: AtomicBool,
     pub timer_lock_enabled: AtomicBool,
     pub game_boost_enabled: AtomicBool,
+    pub gpu_fan_daemon_enabled: AtomicBool,
+    pub active_gpu_idx: AtomicU32,
+    pub auto_game_oc_enabled: AtomicBool,
+    pub stock_restore_needed: AtomicBool,
     pub stop_flag: AtomicBool,
     watchlist: Mutex<Vec<String>>,
+    gpu_fan_curve: Mutex<FanCurveConfig>,
+    auto_game_oc_profile: Mutex<Option<GpuOcProfile>>,
 }
 
 impl Default for DaemonControls {
@@ -127,13 +144,44 @@ impl Default for DaemonControls {
             probalance_enabled: AtomicBool::new(false),
             timer_lock_enabled: AtomicBool::new(false),
             game_boost_enabled: AtomicBool::new(false),
+            gpu_fan_daemon_enabled: AtomicBool::new(false),
+            active_gpu_idx: AtomicU32::new(0),
+            auto_game_oc_enabled: AtomicBool::new(false),
+            stock_restore_needed: AtomicBool::new(false),
             stop_flag: AtomicBool::new(false),
             watchlist: Mutex::new(GgOptConfig::default().game_watchlist),
+            gpu_fan_curve: Mutex::new(FanCurveConfig::default()),
+            auto_game_oc_profile: Mutex::new(None),
         }
     }
 }
 
 impl DaemonControls {
+    pub fn set_gpu_fan_curve(&self, curve: FanCurveConfig) {
+        if let Ok(mut g) = self.gpu_fan_curve.lock() {
+            *g = curve;
+        }
+    }
+
+    pub fn get_gpu_fan_curve(&self) -> FanCurveConfig {
+        self.gpu_fan_curve
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_auto_game_oc_profile(&self, profile: Option<GpuOcProfile>) {
+        if let Ok(mut g) = self.auto_game_oc_profile.lock() {
+            *g = profile;
+        }
+    }
+
+    pub fn get_auto_game_oc_profile(&self) -> Option<GpuOcProfile> {
+        self.auto_game_oc_profile
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+    }
     pub fn get_watchlist(&self) -> Vec<String> {
         self.watchlist
             .lock()
@@ -175,17 +223,20 @@ impl DaemonControls {
 pub struct TelemetryService {
     snapshot: Arc<Mutex<TelemetrySnapshot>>,
     pub controls: Arc<DaemonControls>,
+    pub gpu_engine: GpuTunerEngine,
 }
 
 impl TelemetryService {
     pub fn start() -> Self {
         let snapshot = Arc::new(Mutex::new(TelemetrySnapshot::default()));
         let controls = Arc::new(DaemonControls::default());
+        let gpu_engine = GpuTunerEngine::detect();
         let cfg = GgOptConfig::load();
         controls.apply_config(&cfg);
 
         let snap_bg = Arc::clone(&snapshot);
         let ctrl_bg = Arc::clone(&controls);
+        let gpu_bg = gpu_engine.clone();
 
         std::thread::spawn(move || {
             let mut prev_idle = 0u64;
@@ -195,6 +246,10 @@ impl TelemetryService {
             let mut timer_locked = false;
             let mut game_timer_active = false;
             let mut prev_boost_game: Option<String> = None;
+            let mut last_fan_temp = 0.0_f32;
+            let mut last_fan_eval_pct = u32::MAX;
+            let mut last_sent_fan_pct = u32::MAX;
+            let mut last_sent_fan_mode: Option<FanControlMode> = None;
 
             while !ctrl_bg.stop_flag.load(Ordering::Relaxed) {
                 let cpu_pct = sample_cpu_usage(&mut prev_idle, &mut prev_kernel, &mut prev_user);
@@ -221,7 +276,8 @@ impl TelemetryService {
                     }
                 });
 
-                // Auto-Game Boost detection & session lifecycle
+                // Auto-Game Boost + Auto-Game OC lifecycle
+                let gpu_idx = ctrl_bg.active_gpu_idx.load(Ordering::Relaxed);
                 let mut boost_inc = 0u64;
                 if ctrl_bg.game_boost_enabled.load(Ordering::Relaxed) {
                     if let Some(ref game_name) = detected_game {
@@ -231,6 +287,16 @@ impl TelemetryService {
                             let _ = set_timer_resolution(5000, true);
                             game_timer_active = true;
                             boost_inc = 1;
+                            if ctrl_bg.auto_game_oc_enabled.load(Ordering::Relaxed) {
+                                if let Some(prof) = ctrl_bg.get_auto_game_oc_profile() {
+                                    if gpu_bg.apply_profile(gpu_idx, &prof).is_ok() {
+                                        ctrl_bg.stock_restore_needed.store(true, Ordering::Relaxed);
+                                        ctrl_bg.set_gpu_fan_curve(prof.fan_curve);
+                                        ctrl_bg.gpu_fan_daemon_enabled.store(true, Ordering::Relaxed);
+                                        last_sent_fan_pct = u32::MAX;
+                                    }
+                                }
+                            }
                         }
                         prev_boost_game = Some(game_name.clone());
                     } else {
@@ -239,6 +305,11 @@ impl TelemetryService {
                                 let _ = set_timer_resolution(5000, false);
                             }
                             game_timer_active = false;
+                        }
+                        if ctrl_bg.stock_restore_needed.swap(false, Ordering::Relaxed) {
+                            let _ = gpu_bg.reset_stock(gpu_idx);
+                            last_sent_fan_pct = u32::MAX;
+                            last_sent_fan_mode = None;
                         }
                         prev_boost_game = None;
                     }
@@ -249,7 +320,49 @@ impl TelemetryService {
                         }
                         game_timer_active = false;
                     }
+                    if ctrl_bg.stock_restore_needed.swap(false, Ordering::Relaxed) {
+                        let _ = gpu_bg.reset_stock(gpu_idx);
+                        last_sent_fan_pct = u32::MAX;
+                        last_sent_fan_mode = None;
+                    }
                     prev_boost_game = None;
+                }
+
+                // Live GPU Telemetry & Dynamic Fan Curve Daemon
+                let gpu_snap = gpu_bg.poll_telemetry(gpu_idx);
+                if ctrl_bg.gpu_fan_daemon_enabled.load(Ordering::Relaxed) {
+                    if let Some(ref g) = gpu_snap {
+                        let curve = ctrl_bg.get_gpu_fan_curve();
+                        match curve.mode {
+                            FanControlMode::AutoDriver => {
+                                if last_sent_fan_mode != Some(FanControlMode::AutoDriver) {
+                                    let _ = gpu_bg.apply_fan_target(gpu_idx, FanControlMode::AutoDriver, 0);
+                                    last_sent_fan_mode = Some(FanControlMode::AutoDriver);
+                                    last_sent_fan_pct = u32::MAX;
+                                }
+                            }
+                            FanControlMode::CustomCurve | FanControlMode::FixedManual => {
+                                let target_pct = curve.evaluate(
+                                    g.temp_c as f32,
+                                    &mut last_fan_temp,
+                                    &mut last_fan_eval_pct,
+                                );
+                                if target_pct != last_sent_fan_pct || last_sent_fan_mode != Some(curve.mode)
+                                {
+                                    if gpu_bg
+                                        .apply_fan_target(gpu_idx, curve.mode, target_pct)
+                                        .is_ok()
+                                    {
+                                        last_sent_fan_pct = target_pct;
+                                        last_sent_fan_mode = Some(curve.mode);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    last_sent_fan_mode = None;
+                    last_sent_fan_pct = u32::MAX;
                 }
 
                 // Timer resolution lock daemon
@@ -308,13 +421,35 @@ impl TelemetryService {
                         guard.history_ram.pop_front();
                     }
                     guard.history_ram.push_back(mem.memory_load_pct as f64);
+
+                    if let Some(ref g) = gpu_snap {
+                        if guard.history_gpu_temp.len() >= 60 {
+                            guard.history_gpu_temp.pop_front();
+                        }
+                        guard.history_gpu_temp.push_back(g.temp_c as f64);
+
+                        if guard.history_gpu_clock.len() >= 60 {
+                            guard.history_gpu_clock.pop_front();
+                        }
+                        guard.history_gpu_clock.push_back(g.core_clock_mhz as f64);
+
+                        if guard.history_gpu_power.len() >= 60 {
+                            guard.history_gpu_power.pop_front();
+                        }
+                        guard.history_gpu_power.push_back(g.power_w as f64);
+                    }
+                    guard.gpu = gpu_snap;
                 }
 
                 std::thread::sleep(Duration::from_millis(1000));
             }
         });
 
-        Self { snapshot, controls }
+        Self {
+            snapshot,
+            controls,
+            gpu_engine,
+        }
     }
 
     pub fn latest(&self) -> TelemetrySnapshot {

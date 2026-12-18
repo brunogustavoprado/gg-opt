@@ -25,6 +25,9 @@ use gg_opt_win32::display_edid::{
     clear_edid_override, hot_restart_gpu_driver, read_active_monitors_edid, MonitorInfo,
 };
 use gg_opt_win32::exterminator::{bad_process_catalog, BadProcessTarget};
+use gg_opt_win32::gpu_tuner::{
+    GpuCapabilities, GpuOcProfile, GpuProfilesStore, GpuTunerEngine,
+};
 use gg_opt_win32::managers::{AppxItem, ServiceItem, StartupItem};
 use gg_opt_win32::memory_timer::{
     measure_sleep_jitter, purge_memory_list, MemoryCleanCommand, SleepBenchmarkResult,
@@ -47,6 +50,7 @@ pub enum NavTab {
     Processes,
     Cleaner,
     Managers,
+    GpuTuner,
     DisplayOc,
     PciNetwork,
     Catalog,
@@ -91,6 +95,22 @@ pub struct PendingModal {
 pub struct MonitorWatchdog {
     pub device_params_path: String,
     pub expires_at: Instant,
+}
+
+pub struct GpuWatchdog {
+    pub gpu_idx: u32,
+    pub expires_at: Instant,
+    pub previous_profile: GpuOcProfile,
+}
+
+pub struct GpuStabilityState {
+    pub started_at: Instant,
+    pub duration_secs: u64,
+    pub min_clock: u32,
+    pub max_clock: u32,
+    pub max_temp: u32,
+    pub throttle_events: u32,
+    pub finished: bool,
 }
 
 pub enum ApplyEvent {
@@ -190,12 +210,49 @@ pub struct GgOptApp {
 
     // Snapshots
     pub snapshots: Vec<SnapshotSummary>,
+
+    // Native GPU Tuner & Fan Curve
+    pub gpu_engine: GpuTunerEngine,
+    pub gpu_caps: Vec<GpuCapabilities>,
+    pub selected_gpu_idx: usize,
+    pub gpu_profiles: GpuProfilesStore,
+    pub gpu_draft: GpuOcProfile,
+    pub gpu_watchdog: Option<GpuWatchdog>,
+    pub gpu_stability_test: Option<GpuStabilityState>,
+    pub gpu_crash_guard_banner: bool,
 }
 
 impl GgOptApp {
     pub fn new() -> Self {
         let sys = detect_system_context();
         let telemetry = TelemetryService::start();
+        let gpu_engine = telemetry.gpu_engine.clone();
+        let gpu_caps = gpu_engine.list_gpus();
+        let gpu_crash_guard_banner = GpuProfilesStore::check_and_clear_crash_guard();
+        let mut gpu_profiles = GpuProfilesStore::load();
+        if gpu_crash_guard_banner {
+            gpu_profiles.last_crash_guard_triggered = true;
+            gpu_profiles.auto_game_oc_enabled = false;
+            let _ = gpu_engine.reset_stock(0);
+            let _ = gpu_profiles.save();
+        }
+        let mut gpu_draft = gpu_profiles
+            .slots
+            .get(gpu_profiles.active_slot)
+            .cloned()
+            .unwrap_or_else(GpuOcProfile::stock);
+        if let Some(first_caps) = gpu_caps.first() {
+            gpu_draft.clamp_to(first_caps);
+        }
+        telemetry
+            .controls
+            .auto_game_oc_enabled
+            .store(gpu_profiles.auto_game_oc_enabled, Ordering::Relaxed);
+        if let Some(auto_prof) = gpu_profiles.slots.get(gpu_profiles.auto_game_oc_slot) {
+            telemetry
+                .controls
+                .set_auto_game_oc_profile(Some(auto_prof.clone()));
+        }
         let cfg = telemetry.controls.export_config();
         let tweaks = all_tweaks();
         let monitors = read_active_monitors_edid();
@@ -256,6 +313,14 @@ impl GgOptApp {
             running_exe_names: HashSet::new(),
             regedit_filter_cat: None,
             snapshots: SnapshotEngine::list_snapshots(),
+            gpu_engine,
+            gpu_caps,
+            selected_gpu_idx: 0,
+            gpu_profiles,
+            gpu_draft,
+            gpu_watchdog: None,
+            gpu_stability_test: None,
+            gpu_crash_guard_banner,
         };
         app.refresh_running_exes();
         app.refresh_states();
@@ -570,14 +635,60 @@ impl GgOptApp {
                     .push("Watchdog 15s expirou — EDID_OVERRIDE revertido.".into());
             }
         }
+
+        if let Some(gwd) = &self.gpu_watchdog {
+            if Instant::now() >= gwd.expires_at {
+                let idx = gwd.gpu_idx;
+                let prev = gwd.previous_profile.clone();
+                self.gpu_watchdog = None;
+                let _ = self.gpu_engine.apply_profile(idx, &prev).or_else(|_| self.gpu_engine.reset_stock(idx));
+                GpuProfilesStore::clear_oc_pending();
+                self.action_logs
+                    .push("Watchdog GPU 15s expirou — perfil revertido para segurança.".into());
+            }
+        }
+
+        if let Some(st) = &mut self.gpu_stability_test {
+            if !st.finished {
+                let elapsed = st.started_at.elapsed().as_secs();
+                if let Some(gpu) = self.telemetry.latest().gpu {
+                    if gpu.core_clock_mhz > 0 {
+                        if st.min_clock == 0 || gpu.core_clock_mhz < st.min_clock {
+                            st.min_clock = gpu.core_clock_mhz;
+                        }
+                        if gpu.core_clock_mhz > st.max_clock {
+                            st.max_clock = gpu.core_clock_mhz;
+                        }
+                    }
+                    if gpu.temp_c > st.max_temp {
+                        st.max_temp = gpu.temp_c;
+                    }
+                    if gpu.temp_c >= 88 {
+                        st.throttle_events += 1;
+                    }
+                }
+                if elapsed >= st.duration_secs {
+                    st.finished = true;
+                    let verdict = if st.throttle_events == 0 && st.max_temp < 88 {
+                        "PASSOU"
+                    } else {
+                        "THROTTLE DETECTADO"
+                    };
+                    self.action_logs.push(format!(
+                        "Teste de Estabilidade GPU concluído: {verdict} (máx {}°C, pico {} MHz).",
+                        st.max_temp, st.max_clock
+                    ));
+                }
+            }
+        }
     }
 }
 
 impl eframe::App for GgOptApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
-        if self.applying {
-            ctx.request_repaint_after(Duration::from_millis(80));
+        if self.applying || self.gpu_watchdog.is_some() || self.gpu_stability_test.as_ref().map(|s| !s.finished).unwrap_or(false) {
+            ctx.request_repaint_after(Duration::from_millis(90));
         } else {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -646,7 +757,7 @@ impl eframe::App for GgOptApp {
                             self.show_logs_drawer = !self.show_logs_drawer;
                         }
                         ui.label(
-                            RichText::new(format!("v3.3  ·  {form_str}"))
+                            RichText::new(format!("v3.4  ·  {form_str}"))
                                 .size(10.5)
                                 .color(TEXT_MUTED),
                         );
@@ -783,8 +894,19 @@ impl eframe::App for GgOptApp {
                     }
                     if sidebar_nav_item(
                         ui,
+                        IconKind::GpuTuner,
+                        "GPU Tuner & OC",
+                        Some("OC"),
+                        self.active_tab == NavTab::GpuTuner,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::GpuTuner;
+                    }
+                    if sidebar_nav_item(
+                        ui,
                         IconKind::Display,
-                        "GPU, Monitor OC & VRR",
+                        "Monitor OC & VRR",
                         None,
                         self.active_tab == NavTab::DisplayOc,
                     )
@@ -845,6 +967,7 @@ impl eframe::App for GgOptApp {
                 NavTab::Processes => self.render_processes_tab(ui),
                 NavTab::Cleaner => self.render_cleaner_tab(ui),
                 NavTab::Managers => self.render_managers_tab(ui),
+                NavTab::GpuTuner => self.render_gpu_tuner_tab(ui),
                 NavTab::DisplayOc => self.render_display_oc_tab(ui),
                 NavTab::PciNetwork => self.render_pci_network_tab(ui),
                 NavTab::Catalog => self.render_catalog_tab(ui),
@@ -853,10 +976,72 @@ impl eframe::App for GgOptApp {
 
         // Backdrop scrim whenever any modal is active
         let has_modal = self.oc_watchdog.is_some()
+            || self.gpu_watchdog.is_some()
             || self.pending_modal.is_some()
             || self.active_execution.is_some();
         if has_modal {
             modal_scrim(ctx);
+        }
+
+        // 15s GPU Overclock Watchdog Modal
+        if let Some((gpu_idx, expires_at, prev_prof)) = self
+            .gpu_watchdog
+            .as_ref()
+            .map(|w| (w.gpu_idx, w.expires_at, w.previous_profile.clone()))
+        {
+            let secs = expires_at
+                .saturating_duration_since(Instant::now())
+                .as_secs();
+            egui::Window::new("Confirmar Overclock da GPU")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "A GPU está estável sem artefatos? Revertendo em {secs}s..."
+                        ))
+                        .size(15.0)
+                        .strong()
+                        .color(STATUS_WARN),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Perfil: Core {:+} MHz · Mem {:+} MHz · Power {}%",
+                            self.gpu_draft.core_offset_mhz,
+                            self.gpu_draft.mem_offset_mhz,
+                            self.gpu_draft.power_limit_pct
+                        ))
+                        .size(12.0)
+                        .monospace()
+                        .color(TEXT_SECONDARY),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if primary_button(ui, "Manter Overclock").clicked() {
+                            self.gpu_watchdog = None;
+                            GpuProfilesStore::clear_oc_pending();
+                            let slot = self.gpu_profiles.active_slot.min(4);
+                            self.gpu_profiles.slots[slot] = self.gpu_draft.clone();
+                            let _ = self.gpu_profiles.save();
+                            self.telemetry
+                                .controls
+                                .set_gpu_fan_curve(self.gpu_draft.fan_curve.clone());
+                            self.action_logs.push("Overclock GPU confirmado e salvo.".into());
+                        }
+                        if danger_button(ui, "Reverter Agora").clicked() {
+                            self.gpu_watchdog = None;
+                            let _ = self
+                                .gpu_engine
+                                .apply_profile(gpu_idx, &prev_prof)
+                                .or_else(|_| self.gpu_engine.reset_stock(gpu_idx));
+                            GpuProfilesStore::clear_oc_pending();
+                            self.gpu_draft = prev_prof;
+                            self.action_logs
+                                .push("Overclock GPU revertido manualmente.".into());
+                        }
+                    });
+                });
         }
 
         // 15s Monitor OC Watchdog Modal

@@ -12,6 +12,7 @@ pub enum IconKind {
     Network,
     Catalog,
     Snapshots,
+    GpuTuner,
     Bolt,
     Shield,
     Check,
@@ -152,6 +153,15 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
             painter.circle_stroke(center, r, stroke);
             painter.line_segment([center, Pos2::new(center.x, center.y - r * 0.55)], stroke);
             painter.line_segment([center, Pos2::new(center.x + r * 0.45, center.y + r * 0.15)], stroke);
+        }
+        IconKind::GpuTuner => {
+            // Dual-fan GPU shroud silhouette
+            let shroud = Rect::from_center_size(center, Vec2::new(r * 2.1, r * 1.35));
+            painter.rect_stroke(shroud, Rounding::same(2.5), stroke);
+            painter.circle_stroke(Pos2::new(center.x - r * 0.44, center.y), r * 0.38, stroke);
+            painter.circle_stroke(Pos2::new(center.x + r * 0.44, center.y), r * 0.38, stroke);
+            painter.circle_filled(Pos2::new(center.x - r * 0.44, center.y), size * 0.08, color);
+            painter.circle_filled(Pos2::new(center.x + r * 0.44, center.y), size * 0.08, color);
         }
         IconKind::Bolt => {
             let pts = [

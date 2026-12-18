@@ -8,6 +8,7 @@ use egui::{
     Align2, Color32, FontId, Margin, Pos2, Rect, Response, RichText, Rounding, Sense, Stroke, Ui,
     Vec2,
 };
+use gg_opt_win32::gpu_tuner::{FanControlMode, FanCurveConfig};
 
 /// Elevated surface card with 1px hairline border and generous breathing room.
 pub fn card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1001,4 +1002,265 @@ pub fn diff_highlight_row(ui: &mut Ui, is_add: bool, text: &str) {
                 ui.label(RichText::new(text).size(11.5).monospace().color(col));
             });
         });
+}
+
+/// Interactive MSI Afterburner-grade GPU Fan Curve Editor with draggable handles, gradient Mesh, and live crosshair.
+pub fn fan_curve_editor(
+    ui: &mut Ui,
+    curve: &mut FanCurveConfig,
+    current_temp_c: f32,
+    current_fan_pct: u32,
+) -> bool {
+    let mut changed = false;
+    let desired = Vec2::new(ui.available_width().max(240.0_f32), 236.0_f32);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        Rounding::same(8.0),
+        BG_INSET,
+        Stroke::new(1.0_f32, BORDER_HAIRLINE),
+    );
+
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + 36.0_f32, rect.top() + 14.0_f32),
+        Pos2::new(rect.right() - 14.0_f32, rect.bottom() - 24.0_f32),
+    );
+    let min_t = 25.0_f32;
+    let max_t = 95.0_f32;
+
+    let to_screen = |temp: f32, fan: f32| -> Pos2 {
+        let tx = ((temp - min_t) / (max_t - min_t)).clamp(0.0_f32, 1.0_f32);
+        let ty = (fan / 100.0_f32).clamp(0.0_f32, 1.0_f32);
+        Pos2::new(
+            plot.left() + tx * plot.width(),
+            plot.bottom() - ty * plot.height(),
+        )
+    };
+    let to_values = |pos: Pos2| -> (f32, f32) {
+        let tx = ((pos.x - plot.left()) / plot.width().max(1.0_f32)).clamp(0.0_f32, 1.0_f32);
+        let ty = ((plot.bottom() - pos.y) / plot.height().max(1.0_f32)).clamp(0.0_f32, 1.0_f32);
+        ((min_t + tx * (max_t - min_t)).round(), (ty * 100.0_f32).round())
+    };
+
+    // Gridlines + Axis Labels
+    let grid_col = Color32::from_rgb(32, 36, 47);
+    for pct in [0.0_f32, 25.0_f32, 50.0_f32, 75.0_f32, 100.0_f32] {
+        let y = to_screen(min_t, pct).y;
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            Stroke::new(1.0_f32, grid_col),
+        );
+        painter.text(
+            Pos2::new(plot.left() - 6.0_f32, y),
+            Align2::RIGHT_CENTER,
+            format!("{:.0}%", pct),
+            FontId::monospace(9.5),
+            TEXT_MUTED,
+        );
+    }
+    for temp in [30.0_f32, 50.0_f32, 70.0_f32, 90.0_f32] {
+        let x = to_screen(temp, 0.0_f32).x;
+        painter.line_segment(
+            [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+            Stroke::new(1.0_f32, grid_col),
+        );
+        painter.text(
+            Pos2::new(x, plot.bottom() + 12.0_f32),
+            Align2::CENTER_CENTER,
+            format!("{:.0}°C", temp),
+            FontId::monospace(9.5),
+            TEXT_MUTED,
+        );
+    }
+
+    // Build displayed polyline points depending on FanControlMode
+    let line_col = match curve.mode {
+        FanControlMode::AutoDriver => TEXT_MUTED,
+        FanControlMode::CustomCurve => STATUS_OK,
+        FanControlMode::FixedManual => ACCENT_PRIMARY,
+    };
+
+    let curve_pts: Vec<Pos2> = match curve.mode {
+        FanControlMode::FixedManual => {
+            vec![
+                to_screen(min_t, curve.fixed_pct as f32),
+                to_screen(max_t, curve.fixed_pct as f32),
+            ]
+        }
+        FanControlMode::AutoDriver | FanControlMode::CustomCurve => {
+            let mut pts = Vec::with_capacity(curve.points.len() + 2);
+            if let Some(first) = curve.points.first() {
+                let first_y = curve.evaluate_raw(min_t) as f32;
+                pts.push(to_screen(min_t, first_y));
+                let _ = first;
+            }
+            for pt in &curve.points {
+                let y = if let Some(zero_below) = curve.zero_rpm_below_c {
+                    if pt.temp_c < zero_below {
+                        0.0_f32
+                    } else {
+                        pt.fan_pct
+                    }
+                } else {
+                    pt.fan_pct
+                };
+                pts.push(to_screen(pt.temp_c, y));
+            }
+            if let Some(last) = curve.points.last() {
+                pts.push(to_screen(max_t, last.fan_pct));
+            }
+            pts
+        }
+    };
+
+    // Vertical gradient mesh fill under curve
+    if curve_pts.len() >= 2 {
+        let top_col = Color32::from_rgba_unmultiplied(line_col.r(), line_col.g(), line_col.b(), 64);
+        let bot_col = Color32::from_rgba_unmultiplied(line_col.r(), line_col.g(), line_col.b(), 0);
+        let mut mesh = egui::epaint::Mesh::default();
+        for w in curve_pts.windows(2) {
+            let p0 = w[0];
+            let p1 = w[1];
+            let i_tl = mesh.vertices.len() as u32;
+            mesh.colored_vertex(p0, top_col);
+            let i_bl = mesh.vertices.len() as u32;
+            mesh.colored_vertex(Pos2::new(p0.x, plot.bottom()), bot_col);
+            let i_tr = mesh.vertices.len() as u32;
+            mesh.colored_vertex(p1, top_col);
+            let i_br = mesh.vertices.len() as u32;
+            mesh.colored_vertex(Pos2::new(p1.x, plot.bottom()), bot_col);
+            mesh.add_triangle(i_tl, i_bl, i_tr);
+            mesh.add_triangle(i_tr, i_bl, i_br);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+
+        let glow = Color32::from_rgba_unmultiplied(line_col.r(), line_col.g(), line_col.b(), 52);
+        for w in curve_pts.windows(2) {
+            painter.line_segment([w[0], w[1]], Stroke::new(5.5_f32, glow));
+            painter.line_segment([w[0], w[1]], Stroke::new(2.0_f32, line_col));
+        }
+    }
+
+    // Handle interactive point dragging in CustomCurve mode
+    let drag_id = response.id.with("fan_drag_idx");
+    let mut dragged_idx: Option<usize> = ui.data_mut(|d| d.get_temp(drag_id)).flatten();
+
+    if curve.mode == FanControlMode::CustomCurve && !curve.points.is_empty() {
+        let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(pos) = pointer_pos {
+                let mut best: Option<(usize, f32)> = None;
+                for (i, pt) in curve.points.iter().enumerate() {
+                    let sp = to_screen(pt.temp_c, pt.fan_pct);
+                    let dist = sp.distance(pos);
+                    if dist <= 18.0_f32 && best.map(|(_, d)| dist < d).unwrap_or(true) {
+                        best = Some((i, dist));
+                    }
+                }
+                dragged_idx = best.map(|(i, _)| i);
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(idx), Some(pos)) = (dragged_idx, pointer_pos) {
+                if idx < curve.points.len() {
+                    let (mut t, f) = to_values(pos);
+                    let min_neighbor = if idx == 0 {
+                        min_t
+                    } else {
+                        curve.points[idx - 1].temp_c + 2.0_f32
+                    };
+                    let max_neighbor = if idx + 1 >= curve.points.len() {
+                        max_t
+                    } else {
+                        curve.points[idx + 1].temp_c - 2.0_f32
+                    };
+                    t = t.clamp(min_neighbor, max_neighbor.max(min_neighbor));
+                    let clamped_f = f.clamp(0.0_f32, 100.0_f32);
+                    if (curve.points[idx].temp_c - t).abs() > f32::EPSILON
+                        || (curve.points[idx].fan_pct - clamped_f).abs() > f32::EPSILON
+                    {
+                        curve.points[idx].temp_c = t;
+                        curve.points[idx].fan_pct = clamped_f;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+            dragged_idx = None;
+        }
+        ui.data_mut(|d| d.insert_temp(drag_id, dragged_idx));
+
+        // Draw point handles
+        let hover_pos = response.hover_pos();
+        for (i, pt) in curve.points.iter().enumerate() {
+            let sp = to_screen(pt.temp_c, pt.fan_pct);
+            let is_active = dragged_idx == Some(i)
+                || hover_pos.map(|h| h.distance(sp) <= 13.0_f32).unwrap_or(false);
+            let rad = if is_active { 6.5_f32 } else { 5.0_f32 };
+            painter.circle_filled(
+                sp,
+                rad + 4.0_f32,
+                Color32::from_rgba_unmultiplied(STATUS_OK.r(), STATUS_OK.g(), STATUS_OK.b(), 65),
+            );
+            painter.circle_filled(sp, rad, STATUS_OK);
+            painter.circle_filled(sp, 2.2_f32, Color32::WHITE);
+
+            if is_active {
+                let tag = format!("{:.0}°C → {:.0}%", pt.temp_c, pt.fan_pct);
+                let tip_pos = Pos2::new(
+                    sp.x.clamp(plot.left() + 42.0_f32, plot.right() - 42.0_f32),
+                    (sp.y - 16.0_f32).max(plot.top() + 10.0_f32),
+                );
+                let tip_rect = Rect::from_center_size(tip_pos, Vec2::new(76.0_f32, 18.0_f32));
+                painter.rect(
+                    tip_rect,
+                    Rounding::same(4.0),
+                    BG_SURFACE,
+                    Stroke::new(1.0_f32, STATUS_OK),
+                );
+                painter.text(
+                    tip_pos,
+                    Align2::CENTER_CENTER,
+                    tag,
+                    FontId::monospace(10.0),
+                    TEXT_PRIMARY,
+                );
+            }
+        }
+    }
+
+    // Live GPU temperature + fan speed crosshair
+    if current_temp_c > 0.0_f32 {
+        let live = to_screen(current_temp_c, current_fan_pct as f32);
+        let cross_col =
+            Color32::from_rgba_unmultiplied(ACCENT_PRIMARY.r(), ACCENT_PRIMARY.g(), ACCENT_PRIMARY.b(), 95);
+        painter.line_segment(
+            [Pos2::new(live.x, plot.top()), Pos2::new(live.x, plot.bottom())],
+            Stroke::new(1.0_f32, cross_col),
+        );
+        painter.line_segment(
+            [Pos2::new(plot.left(), live.y), Pos2::new(plot.right(), live.y)],
+            Stroke::new(1.0_f32, cross_col),
+        );
+        painter.circle_filled(
+            live,
+            8.0_f32,
+            Color32::from_rgba_unmultiplied(
+                ACCENT_PRIMARY.r(),
+                ACCENT_PRIMARY.g(),
+                ACCENT_PRIMARY.b(),
+                75,
+            ),
+        );
+        painter.circle_filled(live, 4.2_f32, ACCENT_PRIMARY);
+        painter.circle_filled(live, 1.8_f32, Color32::WHITE);
+    }
+
+    changed
 }
