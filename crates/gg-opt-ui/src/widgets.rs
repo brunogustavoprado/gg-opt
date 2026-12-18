@@ -305,15 +305,12 @@ pub fn segmented_bar<T: Copy + PartialEq>(
     changed
 }
 
-/// Steam-style frameless titlebar with prominent top mode switcher (`OTIMIZAÇÃO` | `GAMING`) and FPS HUD toggle.
+/// Steam-style frameless titlebar with clean top mode switcher (`OTIMIZAÇÃO` | `GAMING`).
 pub fn steam_mode_titlebar(
     ctx: &egui::Context,
     active_idx: &mut usize,
     modes: &[&str],
-    hud_enabled: &mut bool,
-    right_pills: &[(&str, Color32)],
-) -> bool {
-    let mut hud_toggled = false;
+) {
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     egui::TopBottomPanel::top("custom_titlebar")
@@ -416,13 +413,8 @@ pub fn steam_mode_titlebar(
                 }
 
                 // Draggable spacer
-                let pills_est_w: f32 = right_pills
-                    .iter()
-                    .map(|(txt, _)| (txt.len() as f32 * 6.5_f32) + 22.0_f32)
-                    .sum();
-                let hud_pill_w = 88.0_f32;
                 let controls_w = 104.0_f32;
-                let drag_w = (ui.available_width() - pills_est_w - hud_pill_w - controls_w).max(24.0_f32);
+                let drag_w = (ui.available_width() - controls_w).max(24.0_f32);
                 let (_drag_rect, drag_resp) =
                     ui.allocate_exact_size(Vec2::new(drag_w, 40.0), Sense::click_and_drag());
                 if drag_resp.drag_started_by(egui::PointerButton::Primary) {
@@ -517,37 +509,9 @@ pub fn steam_mode_titlebar(
                     if min_resp.clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-
-                    // Quick MangoHud FPS HUD toggle pill
-                    let hud_col = if *hud_enabled { STATUS_OK } else { TEXT_MUTED };
-                    let hud_fill = if *hud_enabled {
-                        Color32::from_rgba_unmultiplied(STATUS_OK.r(), STATUS_OK.g(), STATUS_OK.b(), 26)
-                    } else {
-                        BG_SURFACE_ALT
-                    };
-                    let hud_stroke = if *hud_enabled { STATUS_OK } else { BORDER_HAIRLINE };
-                    let hud_btn = egui::Button::new(
-                        RichText::new(if *hud_enabled { "FPS HUD ON" } else { "FPS HUD" })
-                            .size(10.5)
-                            .strong()
-                            .color(hud_col),
-                    )
-                    .fill(hud_fill)
-                    .stroke(Stroke::new(1.0_f32, hud_stroke))
-                    .rounding(Rounding::same(5.0));
-                    if ui.add(hud_btn).clicked() {
-                        *hud_enabled = !*hud_enabled;
-                        hud_toggled = true;
-                    }
-
-                    for (txt, col) in right_pills.iter().rev() {
-                        badge(ui, txt, *col);
-                    }
                 });
             });
         });
-
-    hud_toggled
 }
 
 /// 240-degree precision radial arc gauge drawn directly via Painter.

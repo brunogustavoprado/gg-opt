@@ -1,7 +1,7 @@
-use crate::app::{AppMode, GamingSubTab, GgOptApp};
+use crate::app::{GamingSubTab, GgOptApp};
 use crate::icons::IconKind;
 use crate::overlay::{
-    draw_mangohud_contents, OverlayCorner, OverlayLayout,
+    draw_mangohud_contents, OverlayCorner, OverlayHotkey, OverlayLayout,
 };
 use crate::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_HOVER, BG_INSET, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT,
@@ -64,6 +64,11 @@ impl GgOptApp {
                         .monospace()
                         .color(TEXT_SECONDARY),
                     );
+                    ui.label(
+                        RichText::new(format!("Atalho: {}", self.overlay_cfg.hotkey.label()))
+                            .size(10.0)
+                            .color(TEXT_MUTED),
+                    );
                 });
 
                 ui.add_space(10.0);
@@ -93,33 +98,6 @@ impl GgOptApp {
                 .clicked()
                 {
                     self.gaming_subtab = GamingSubTab::Overlay;
-                }
-
-                ui.add_space(14.0);
-                crate::widgets::sidebar_group_label(ui, "ACESSO RÁPIDO");
-                if crate::widgets::sidebar_nav_item(
-                    ui,
-                    IconKind::GpuTuner,
-                    "GPU Tuner & Fan",
-                    Some("OC"),
-                    false,
-                )
-                .clicked()
-                {
-                    self.app_mode = AppMode::Optimization;
-                    self.active_tab = crate::app::NavTab::GpuTuner;
-                }
-                if crate::widgets::sidebar_nav_item(
-                    ui,
-                    IconKind::Display,
-                    "Monitor OC & VRR",
-                    None,
-                    false,
-                )
-                .clicked()
-                {
-                    self.app_mode = AppMode::Optimization;
-                    self.active_tab = crate::app::NavTab::DisplayOc;
                 }
             });
 
@@ -594,6 +572,41 @@ impl GgOptApp {
 
                     ui.add_space(10.0);
                     inset_box(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if pill_toggle(ui, &mut self.overlay_cfg.only_in_games).changed() {
+                                let _ = self.overlay_cfg.save();
+                            }
+                            ui.label(
+                                RichText::new("Exibir apenas dentro de jogos (oculta no Desktop/Browser)")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Atalho Global (Ligar / Desligar em qualquer tela ou jogo):")
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for hk in OverlayHotkey::all() {
+                                let active = self.overlay_cfg.hotkey == *hk;
+                                let btn = egui::Button::new(
+                                    RichText::new(hk.label())
+                                        .size(11.0)
+                                        .strong()
+                                        .color(if active { Color32::WHITE } else { TEXT_SECONDARY }),
+                                )
+                                .fill(if active { ACCENT_PRIMARY } else { BG_SURFACE_ALT })
+                                .rounding(Rounding::same(5.0));
+                                if ui.add(btn).clicked() {
+                                    self.overlay_cfg.hotkey = *hk;
+                                    let _ = self.overlay_cfg.save();
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Opacidade do Fundo:").size(12.0).color(TEXT_SECONDARY));
                             ui.add(egui::Slider::new(&mut self.overlay_cfg.opacity, 0.2..=0.96));

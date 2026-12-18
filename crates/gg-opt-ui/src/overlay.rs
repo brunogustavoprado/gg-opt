@@ -1,6 +1,6 @@
 use egui::{Align2, Color32, FontId, Margin, Pos2, Rounding, Sense, Stroke, Ui, Vec2};
 use gg_opt_telemetry::TelemetrySnapshot;
-use gg_opt_win32::fps_tracker::FpsSnapshot;
+pub use gg_opt_win32::fps_tracker::{FpsSnapshot, OverlayHotkey};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -36,6 +36,8 @@ impl OverlayCorner {
 #[serde(default)]
 pub struct OverlayConfig {
     pub enabled: bool,
+    pub only_in_games: bool,
+    pub hotkey: OverlayHotkey,
     pub layout: OverlayLayout,
     pub corner: OverlayCorner,
     pub opacity: f32,
@@ -55,6 +57,8 @@ impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            only_in_games: true,
+            hotkey: OverlayHotkey::ShiftF12,
             layout: OverlayLayout::MangoVertical,
             corner: OverlayCorner::TopLeft,
             opacity: 0.78,
@@ -119,11 +123,11 @@ impl OverlayConfig {
                 if self.show_fps {
                     rows += 1.0;
                 }
-                let graph_h = if self.show_frametime_graph { 48.0 } else { 0.0 };
-                Vec2::new(268.0 * s, (22.0 + rows * 21.0 + graph_h) * s)
+                let graph_h = if self.show_frametime_graph { 46.0 } else { 0.0 };
+                Vec2::new(260.0 * s, (18.0 + rows * 20.5 + graph_h) * s)
             }
-            OverlayLayout::MangoHorizontal => Vec2::new(660.0 * s, 44.0 * s),
-            OverlayLayout::CompactPill => Vec2::new(258.0 * s, 40.0 * s),
+            OverlayLayout::MangoHorizontal => Vec2::new(620.0 * s, 38.0 * s),
+            OverlayLayout::CompactPill => Vec2::new(246.0 * s, 36.0 * s),
         }
     }
 }
@@ -445,12 +449,28 @@ pub fn show_mangohud_viewport(
     let snap_clone = snap.clone();
     let fps_clone = fps.clone();
     ctx.show_viewport_immediate(vp_id, builder, move |ov_ctx, _class| {
+        ov_ctx.style_mut(|st| {
+            st.visuals.panel_fill = Color32::TRANSPARENT;
+            st.visuals.window_fill = Color32::TRANSPARENT;
+            st.visuals.extreme_bg_color = Color32::TRANSPARENT;
+            st.spacing.window_margin = Margin::ZERO;
+        });
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
+            .frame(
+                egui::Frame::none()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(Margin::ZERO),
+            )
             .show(ov_ctx, |ui| {
+                ui.set_min_size(size);
                 draw_mangohud_contents(ui, &cfg_clone, &snap_clone, &fps_clone);
             });
     });
+}
+
+pub fn close_mangohud_viewport(ctx: &egui::Context) {
+    let vp_id = egui::ViewportId::from_hash_of("gg_opt_mangohud_overlay");
+    ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
 }
 
 fn primary_screen_size() -> (f32, f32) {

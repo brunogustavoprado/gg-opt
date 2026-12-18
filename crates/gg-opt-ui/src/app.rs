@@ -1,5 +1,5 @@
 use crate::icons::IconKind;
-use crate::overlay::{show_mangohud_viewport, OverlayConfig};
+use crate::overlay::{close_mangohud_viewport, show_mangohud_viewport, OverlayConfig};
 use crate::panels::risk_color;
 use crate::theme::{
     ACCENT_PRIMARY, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BG_TITLEBAR,
@@ -26,7 +26,9 @@ use gg_opt_win32::display_edid::{
     clear_edid_override, hot_restart_gpu_driver, read_active_monitors_edid, MonitorInfo,
 };
 use gg_opt_win32::exterminator::{bad_process_catalog, BadProcessTarget};
-use gg_opt_win32::fps_tracker::FpsTrackerService;
+use gg_opt_win32::fps_tracker::{
+    foreground_window_game, poll_hotkey_edge, FpsTrackerService,
+};
 use gg_opt_win32::game_scanner::{scan_installed_games, DetectedGame, GamePlatform};
 use gg_opt_win32::gpu_tuner::{
     GpuCapabilities, GpuOcProfile, GpuProfilesStore, GpuTunerEngine,
@@ -249,6 +251,10 @@ pub struct GgOptApp {
     pub cover_textures: HashMap<String, Option<egui::TextureHandle>>,
     pub custom_game_title: String,
     pub custom_game_path: String,
+    pub hotkey_was_down: bool,
+    pub overlay_viewport_open: bool,
+    pub last_fg_check: Instant,
+    pub cached_fg_game: Option<String>,
 }
 
 impl GgOptApp {
@@ -368,6 +374,10 @@ impl GgOptApp {
             cover_textures: HashMap::new(),
             custom_game_title: String::new(),
             custom_game_path: String::new(),
+            hotkey_was_down: false,
+            overlay_viewport_open: false,
+            last_fg_check: Instant::now() - Duration::from_secs(5),
+            cached_fg_game: None,
         };
         app.refresh_running_exes();
         app.refresh_states();
@@ -747,6 +757,35 @@ impl GgOptApp {
 impl eframe::App for GgOptApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
+
+        // Global hotkey listener (works even in-game)
+        if poll_hotkey_edge(self.overlay_cfg.hotkey, &mut self.hotkey_was_down) {
+            self.overlay_cfg.enabled = !self.overlay_cfg.enabled;
+            let _ = self.overlay_cfg.save();
+            let state_str = if self.overlay_cfg.enabled {
+                "ativado"
+            } else {
+                "desativado"
+            };
+            self.action_logs.push(format!(
+                "Overlay FPS {} via atalho ({}).",
+                state_str,
+                self.overlay_cfg.hotkey.label()
+            ));
+        }
+
+        // Foreground game check (~350ms cadence) when `only_in_games` filter is active
+        if self.overlay_cfg.enabled && self.last_fg_check.elapsed() >= Duration::from_millis(350) {
+            self.last_fg_check = Instant::now();
+            let mut known_exes = self.telemetry.controls.get_watchlist();
+            for g in &self.games {
+                if let Some(ref exe) = g.exe_name {
+                    known_exes.push(exe.clone());
+                }
+            }
+            self.cached_fg_game = foreground_window_game(&known_exes);
+        }
+
         if self.overlay_cfg.enabled
             || self.applying
             || self.gpu_watchdog.is_some()
@@ -759,49 +798,35 @@ impl eframe::App for GgOptApp {
         {
             ctx.request_repaint_after(Duration::from_millis(60));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(500));
+            ctx.request_repaint_after(Duration::from_millis(160));
         }
 
-        // Steam-Style Top Mode Bar (`OTIMIZAÇÃO` | `GAMING`) + FPS HUD Quick Toggle
-        let admin_label = if self.sys.is_admin {
-            ("ADMIN", STATUS_OK)
-        } else {
-            ("LEITURA", STATUS_WARN)
-        };
-        let ram_pill = format!("{} GB RAM", self.sys.total_ram_gb);
-        let os_pill = format!(
-            "Win{} {}",
-            if self.sys.is_win11 { "11" } else { "10" },
-            self.sys.os_build
-        );
-        let gpu_pill = self.sys.gpu_vendor.label().to_string();
-        let pills: Vec<(&str, Color32)> = vec![
-            (admin_label.0, admin_label.1),
-            (&gpu_pill, TEXT_SECONDARY),
-            (&ram_pill, TEXT_SECONDARY),
-            (&os_pill, TEXT_SECONDARY),
-        ];
+        // Clean Steam-Style Top Mode Bar (`OTIMIZAÇÃO` | `GAMING`)
         let mut mode_idx = match self.app_mode {
             AppMode::Optimization => 0,
             AppMode::Gaming => 1,
         };
-        let mut hud_on = self.overlay_cfg.enabled;
-        if steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING"], &mut hud_on, &pills)
-        {
-            self.overlay_cfg.enabled = hud_on;
-            let _ = self.overlay_cfg.save();
-        }
+        steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING"]);
         self.app_mode = if mode_idx == 1 {
             AppMode::Gaming
         } else {
             AppMode::Optimization
         };
 
-        // Render Floating MangoHud Click-Through FPS Overlay Viewport when active
-        if self.overlay_cfg.enabled {
-            let snap_now = self.telemetry.latest();
+        // Render Floating MangoHud Overlay only when enabled AND (not restricted OR foreground game active)
+        let should_show_hud = self.overlay_cfg.enabled
+            && (!self.overlay_cfg.only_in_games || self.cached_fg_game.is_some());
+        if should_show_hud {
+            let mut snap_now = self.telemetry.latest();
+            if self.cached_fg_game.is_some() {
+                snap_now.active_game = self.cached_fg_game.clone();
+            }
             let fps_now = self.fps_tracker.latest();
             show_mangohud_viewport(ctx, &self.overlay_cfg, &snap_now, &fps_now);
+            self.overlay_viewport_open = true;
+        } else if self.overlay_viewport_open {
+            close_mangohud_viewport(ctx);
+            self.overlay_viewport_open = false;
         }
 
         // Compact Bottom Status Bar + Collapsible Activity Drawer
@@ -847,7 +872,7 @@ impl eframe::App for GgOptApp {
                             self.show_logs_drawer = !self.show_logs_drawer;
                         }
                         ui.label(
-                            RichText::new(format!("v4.0  ·  {form_str}"))
+                            RichText::new(format!("v4.1  ·  {form_str}"))
                                 .size(10.5)
                                 .color(TEXT_MUTED),
                         );

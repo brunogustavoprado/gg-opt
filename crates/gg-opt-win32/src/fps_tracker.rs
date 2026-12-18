@@ -1,8 +1,220 @@
 use crate::to_wide_null;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OverlayHotkey {
+    ShiftF12,
+    AltF12,
+    F11,
+    F10,
+    CtrlShiftO,
+}
+
+impl OverlayHotkey {
+    pub fn all() -> &'static [OverlayHotkey] {
+        &[
+            OverlayHotkey::ShiftF12,
+            OverlayHotkey::AltF12,
+            OverlayHotkey::F11,
+            OverlayHotkey::F10,
+            OverlayHotkey::CtrlShiftO,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OverlayHotkey::ShiftF12 => "Shift + F12",
+            OverlayHotkey::AltF12 => "Alt + F12",
+            OverlayHotkey::F11 => "F11",
+            OverlayHotkey::F10 => "F10",
+            OverlayHotkey::CtrlShiftO => "Ctrl + Shift + O",
+        }
+    }
+}
+
+pub fn poll_hotkey_edge(hotkey: OverlayHotkey, was_down: &mut bool) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use std::sync::OnceLock;
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+        type AsyncKeyFn = unsafe extern "system" fn(i32) -> i16;
+        static KEY_FN: OnceLock<Option<AsyncKeyFn>> = OnceLock::new();
+        let f_opt = *KEY_FN.get_or_init(|| {
+            let dll = to_wide_null("user32.dll");
+            let h = LoadLibraryW(dll.as_ptr());
+            if h.is_null() {
+                None
+            } else {
+                GetProcAddress(h, b"GetAsyncKeyState\0".as_ptr())
+                    .map(|p| std::mem::transmute_copy(&p))
+            }
+        });
+        let Some(get_key) = f_opt else {
+            return false;
+        };
+        let is_down = |vk: i32| -> bool { (get_key(vk) as u16 & 0x8000) != 0 };
+
+        const VK_SHIFT: i32 = 0x10;
+        const VK_CONTROL: i32 = 0x11;
+        const VK_MENU: i32 = 0x12;
+        const VK_F10: i32 = 0x79;
+        const VK_F11: i32 = 0x7A;
+        const VK_F12: i32 = 0x7B;
+        const VK_O: i32 = 0x4F;
+
+        let combo_down = match hotkey {
+            OverlayHotkey::ShiftF12 => is_down(VK_SHIFT) && is_down(VK_F12),
+            OverlayHotkey::AltF12 => is_down(VK_MENU) && is_down(VK_F12),
+            OverlayHotkey::F11 => is_down(VK_F11),
+            OverlayHotkey::F10 => is_down(VK_F10),
+            OverlayHotkey::CtrlShiftO => is_down(VK_CONTROL) && is_down(VK_SHIFT) && is_down(VK_O),
+        };
+        let rising = combo_down && !*was_down;
+        *was_down = combo_down;
+        rising
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hotkey, was_down);
+        false
+    }
+}
+
+/// Returns the foreground game `.exe` if the active window belongs to a known game
+/// (from installed library/watchlist) or a non-desktop/non-browser fullscreen app.
+pub fn foreground_window_game(known_game_exes: &[String]) -> Option<String> {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        use std::sync::OnceLock;
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
+            SM_CXSCREEN, SM_CYSCREEN,
+        };
+
+        type OpenProcFn = unsafe extern "system" fn(u32, i32, u32) -> *mut c_void;
+        type QueryImgFn = unsafe extern "system" fn(*mut c_void, u32, *mut u16, *mut u32) -> i32;
+        type CloseFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+        static K32: OnceLock<(Option<OpenProcFn>, Option<QueryImgFn>, Option<CloseFn>)> =
+            OnceLock::new();
+        let (open_p, query_p, close_h) = *K32.get_or_init(|| {
+            let dll = to_wide_null("kernel32.dll");
+            let h = LoadLibraryW(dll.as_ptr());
+            if h.is_null() {
+                (None, None, None)
+            } else {
+                (
+                    GetProcAddress(h, b"OpenProcess\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"QueryFullProcessImageNameW\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"CloseHandle\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                )
+            }
+        });
+
+        let (Some(open_proc), Some(query_img), Some(close_handle)) = (open_p, query_p, close_h)
+        else {
+            return None;
+        };
+
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let h_proc = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h_proc.is_null() {
+            return None;
+        }
+
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = query_img(h_proc, 0, buf.as_mut_ptr(), &mut len);
+        close_handle(h_proc);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+
+        let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe_name = std::path::Path::new(&full_path)
+            .file_name()
+            .and_then(|n| n.to_str())?
+            .to_string();
+        let low = exe_name.to_lowercase();
+
+        const IGNORED: &[&str] = &[
+            "explorer.exe",
+            "searchhost.exe",
+            "shellexperiencehost.exe",
+            "startmenuexperiencehost.exe",
+            "applicationframehost.exe",
+            "dwm.exe",
+            "lockapp.exe",
+            "taskmgr.exe",
+            "cmd.exe",
+            "powershell.exe",
+            "pwsh.exe",
+            "windowsterminal.exe",
+            "code.exe",
+            "devenv.exe",
+            "chrome.exe",
+            "msedge.exe",
+            "firefox.exe",
+            "brave.exe",
+            "opera.exe",
+            "vivaldi.exe",
+            "discord.exe",
+            "spotify.exe",
+            "steam.exe",
+            "steamwebhelper.exe",
+            "epicgameslauncher.exe",
+            "riotclientux.exe",
+            "gg-opt.exe",
+        ];
+        if IGNORED.iter().any(|x| *x == low) {
+            return None;
+        }
+
+        if known_game_exes
+            .iter()
+            .any(|g| !g.trim().is_empty() && g.trim().eq_ignore_ascii_case(&low))
+        {
+            return Some(exe_name);
+        }
+
+        // Heuristic: fullscreen exclusive/borderless non-shell app
+        let mut wr: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut wr) != 0 {
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+            if (wr.right - wr.left) >= sw - 8 && (wr.bottom - wr.top) >= sh - 8 {
+                return Some(exe_name);
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = known_game_exes;
+        None
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FpsSource {
