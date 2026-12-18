@@ -94,72 +94,12 @@ pub fn foreground_window_game(known_game_exes: &[String]) -> Option<String> {
 pub fn foreground_window_game_with_pid(known_game_exes: &[String]) -> Option<(String, u32)> {
     #[cfg(windows)]
     unsafe {
-        use std::ffi::c_void;
-        use std::sync::OnceLock;
         use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
-            SM_CXSCREEN, SM_CYSCREEN,
+            GetSystemMetrics, GetWindowRect, SM_CXSCREEN, SM_CYSCREEN,
         };
 
-        type OpenProcFn = unsafe extern "system" fn(u32, i32, u32) -> *mut c_void;
-        type QueryImgFn = unsafe extern "system" fn(*mut c_void, u32, *mut u16, *mut u32) -> i32;
-        type CloseFn = unsafe extern "system" fn(*mut c_void) -> i32;
-
-        static K32: OnceLock<(Option<OpenProcFn>, Option<QueryImgFn>, Option<CloseFn>)> =
-            OnceLock::new();
-        let (open_p, query_p, close_h) = *K32.get_or_init(|| {
-            let dll = to_wide_null("kernel32.dll");
-            let h = LoadLibraryW(dll.as_ptr());
-            if h.is_null() {
-                (None, None, None)
-            } else {
-                (
-                    GetProcAddress(h, b"OpenProcess\0".as_ptr())
-                        .map(|p| std::mem::transmute_copy(&p)),
-                    GetProcAddress(h, b"QueryFullProcessImageNameW\0".as_ptr())
-                        .map(|p| std::mem::transmute_copy(&p)),
-                    GetProcAddress(h, b"CloseHandle\0".as_ptr())
-                        .map(|p| std::mem::transmute_copy(&p)),
-                )
-            }
-        });
-
-        let (Some(open_proc), Some(query_img), Some(close_handle)) = (open_p, query_p, close_h)
-        else {
-            return None;
-        };
-
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            return None;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 || pid == std::process::id() {
-            return None;
-        }
-
-        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-        let h_proc = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h_proc.is_null() {
-            return None;
-        }
-
-        let mut buf = [0u16; 520];
-        let mut len = buf.len() as u32;
-        let ok = query_img(h_proc, 0, buf.as_mut_ptr(), &mut len);
-        close_handle(h_proc);
-        if ok == 0 || len == 0 {
-            return None;
-        }
-
-        let full_path = String::from_utf16_lossy(&buf[..len as usize]);
-        let exe_name = std::path::Path::new(&full_path)
-            .file_name()
-            .and_then(|n| n.to_str())?
-            .to_string();
+        let (hwnd, exe_name, pid) = foreground_exe_and_pid()?;
         let low = exe_name.to_lowercase();
 
         const IGNORED: &[&str] = &[
@@ -220,9 +160,108 @@ pub fn foreground_window_game_with_pid(known_game_exes: &[String]) -> Option<(St
     }
 }
 
+/// Returns `(exe_name, pid)` for any foreground non-shell application
+/// so windowed games/apps still bind a real PID to ETW when `only_in_games == false`.
+pub fn foreground_any_app_pid() -> Option<(String, u32)> {
+    #[cfg(windows)]
+    {
+        let (_hwnd, exe_name, pid) = foreground_exe_and_pid()?;
+        let low = exe_name.to_lowercase();
+        const SHELL_IGNORED: &[&str] = &[
+            "gg-opt.exe",
+            "explorer.exe",
+            "dwm.exe",
+            "searchhost.exe",
+            "shellexperiencehost.exe",
+            "startmenuexperiencehost.exe",
+            "lockapp.exe",
+        ];
+        if SHELL_IGNORED.iter().any(|x| *x == low) {
+            return None;
+        }
+        Some((exe_name, pid))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn foreground_exe_and_pid() -> Option<(windows_sys::Win32::Foundation::HWND, String, u32)> {
+    unsafe {
+        use std::ffi::c_void;
+        use std::sync::OnceLock;
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+
+        type OpenProcFn = unsafe extern "system" fn(u32, i32, u32) -> *mut c_void;
+        type QueryImgFn = unsafe extern "system" fn(*mut c_void, u32, *mut u16, *mut u32) -> i32;
+        type CloseFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+        static K32: OnceLock<(Option<OpenProcFn>, Option<QueryImgFn>, Option<CloseFn>)> =
+            OnceLock::new();
+        let (open_p, query_p, close_h) = *K32.get_or_init(|| {
+            let dll = to_wide_null("kernel32.dll");
+            let h = LoadLibraryW(dll.as_ptr());
+            if h.is_null() {
+                (None, None, None)
+            } else {
+                (
+                    GetProcAddress(h, b"OpenProcess\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"QueryFullProcessImageNameW\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"CloseHandle\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                )
+            }
+        });
+
+        let (Some(open_proc), Some(query_img), Some(close_handle)) = (open_p, query_p, close_h)
+        else {
+            return None;
+        };
+
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let h_proc = open_proc(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h_proc.is_null() {
+            return None;
+        }
+
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = query_img(h_proc, 0, buf.as_mut_ptr(), &mut len);
+        close_handle(h_proc);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+
+        let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe_name = std::path::Path::new(&full_path)
+            .file_name()
+            .and_then(|n| n.to_str())?
+            .to_string();
+        Some((hwnd, exe_name, pid))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FpsSource {
     DxgiEtw,
+    DxgKrnlEtw,
     DwmCompositor,
 }
 
@@ -230,6 +269,7 @@ impl FpsSource {
     pub fn label(self) -> &'static str {
         match self {
             FpsSource::DxgiEtw => "DXGI PRESENT",
+            FpsSource::DxgKrnlEtw => "DXGKRNL PRESENT",
             FpsSource::DwmCompositor => "DWM COMPOSITOR",
         }
     }
@@ -250,7 +290,7 @@ impl Default for FpsSnapshot {
             fps: 0.0,
             fps_1pct_low: 0.0,
             frametime_ms: 0.0,
-            history_ms: VecDeque::with_capacity(72),
+            history_ms: VecDeque::with_capacity(96),
             source: FpsSource::DwmCompositor,
         }
     }
@@ -280,17 +320,16 @@ pub fn compute_fps_metrics(frame_deltas_ms: &[f32]) -> (f32, f32, f32) {
     let low_avg_ms: f32 = slowest[..low_count].iter().sum::<f32>() / low_count as f32;
     let low_1pct_fps = (1000.0 / low_avg_ms.max(0.1)).clamp(0.0, avg_fps);
 
-    let latest_ms = *valid.last().unwrap_or(&avg_ms);
-    (avg_fps, low_1pct_fps, latest_ms)
+    (avg_fps, low_1pct_fps, avg_ms)
 }
 
-/// Applies stall/freeze decay only when no Present/frame event arrives across >2.2s
-/// (exceeds Windows ETW's 1-second kernel buffer flush cadence so steady FPS never oscillates to 1).
+/// Applies stall/freeze decay when no Present/frame event arrives across >600ms
+/// (enabled by active 50ms ETW buffer flushing), dropping to 0 FPS on >=2.0s stalls.
 pub fn compute_fps_with_stall_decay(frame_deltas_ms: &[f32], stall_elapsed_ms: f32) -> (f32, f32, f32) {
     let (mut fps, mut low1, mut cur_ms) = compute_fps_metrics(frame_deltas_ms);
-    if stall_elapsed_ms > 2200.0 {
-        if stall_elapsed_ms >= 3500.0 {
-            return (0.0, 0.0, stall_elapsed_ms.min(999.9));
+    if stall_elapsed_ms > 600.0 {
+        if stall_elapsed_ms >= 2000.0 {
+            return (0.0, 0.0, 0.0);
         }
         let stall_fps = (1000.0 / stall_elapsed_ms).clamp(0.0, 2000.0);
         fps = if fps > 0.0 { fps.min(stall_fps) } else { stall_fps };
@@ -362,16 +401,67 @@ pub struct FpsTrackerService {
 
 struct EtwState {
     target_pid: std::sync::atomic::AtomicU32,
+    sess_handle: std::sync::atomic::AtomicU64,
+    etw_active: AtomicBool,
     qpc_freq: f64,
     inner: Mutex<EtwFramesInner>,
 }
 
-struct EtwFramesInner {
-    active_pid: u32,
+#[derive(Default)]
+struct FrameStream {
     last_qpc: i64,
     last_present: Option<Instant>,
     seq: u64,
     deltas: VecDeque<(Instant, f32)>,
+}
+
+impl FrameStream {
+    fn reset(&mut self) {
+        self.last_qpc = 0;
+        self.last_present = None;
+        self.deltas.clear();
+    }
+
+    fn record(&mut self, qpc: i64, now: Instant, qpc_freq: f64) {
+        if self.last_qpc > 0 && qpc > self.last_qpc {
+            let delta_ms = ((qpc - self.last_qpc) as f64 * 1000.0 / qpc_freq) as f32;
+            if delta_ms < 0.5 {
+                return;
+            }
+            if delta_ms <= 3000.0 {
+                if self.deltas.len() >= 320 {
+                    self.deltas.pop_front();
+                }
+                self.deltas.push_back((now, delta_ms));
+                self.seq = self.seq.wrapping_add(1);
+            }
+        }
+        self.last_qpc = qpc;
+        self.last_present = Some(now);
+    }
+
+    fn prune_old(&mut self, now: Instant, max_age: Duration) {
+        while let Some((ts, _)) = self.deltas.front() {
+            if now.duration_since(*ts) > max_age {
+                self.deltas.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn is_recent(&self, now: Instant, max_age: Duration) -> bool {
+        self.last_present
+            .map(|lp| now.saturating_duration_since(lp) <= max_age)
+            .unwrap_or(false)
+            && !self.deltas.is_empty()
+    }
+}
+
+struct EtwFramesInner {
+    active_pid: u32,
+    dxgi: FrameStream,
+    dxgkrnl: FrameStream,
 }
 
 impl FpsTrackerService {
@@ -384,13 +474,19 @@ impl FpsTrackerService {
 
         let etw_state = Arc::new(EtwState {
             target_pid: std::sync::atomic::AtomicU32::new(0),
+            sess_handle: std::sync::atomic::AtomicU64::new(0),
+            etw_active: AtomicBool::new(false),
             qpc_freq: query_qpc_freq(),
             inner: Mutex::new(EtwFramesInner {
                 active_pid: 0,
-                last_qpc: 0,
-                last_present: None,
-                seq: 0,
-                deltas: VecDeque::with_capacity(240),
+                dxgi: FrameStream {
+                    deltas: VecDeque::with_capacity(320),
+                    ..Default::default()
+                },
+                dxgkrnl: FrameStream {
+                    deltas: VecDeque::with_capacity(320),
+                    ..Default::default()
+                },
             }),
         });
 
@@ -427,6 +523,9 @@ impl FpsTrackerService {
         if prev != pid {
             if let Ok(mut g) = self.snapshot.lock() {
                 g.history_ms.clear();
+                g.fps = 0.0;
+                g.fps_1pct_low = 0.0;
+                g.frametime_ms = 0.0;
             }
         }
     }
@@ -482,6 +581,28 @@ fn query_qpc_freq() -> f64 {
 }
 
 #[cfg(windows)]
+fn flush_etw_session(sess_handle: u64) {
+    if sess_handle == 0 {
+        return;
+    }
+    unsafe {
+        use windows_sys::Win32::System::Diagnostics::Etw::{
+            ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_PROPERTIES,
+        };
+        let prop_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 128;
+        let mut buf = vec![0u8; prop_size];
+        let props = &mut *(buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
+        props.Wnode.BufferSize = prop_size as u32;
+        let _ = ControlTraceW(
+            CONTROLTRACE_HANDLE { Value: sess_handle },
+            std::ptr::null(),
+            props,
+            EVENT_TRACE_CONTROL_FLUSH,
+        );
+    }
+}
+
+#[cfg(windows)]
 fn run_dxgi_etw_consumer(
     etw_state: Arc<EtwState>,
     stop_flag: Arc<AtomicBool>,
@@ -499,6 +620,7 @@ fn run_dxgi_etw_consumer(
 
     const DXGI_GUID: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
     const D3D9_GUID: GUID = GUID::from_u128(0x783ACA0A_790E_4D7F_8451_AA850511C6B9);
+    const DXGKRNL_GUID: GUID = GUID::from_u128(0x802EC45A_1E99_4B83_9920_87C98277BA9D);
 
     #[inline]
     fn guid_eq(a: GUID, b: GUID) -> bool {
@@ -521,10 +643,11 @@ fn run_dxgi_etw_consumer(
         }
 
         let id = rec.EventHeader.EventDescriptor.Id;
-        let is_dxgi =
-            guid_eq(rec.EventHeader.ProviderId, DXGI_GUID) && matches!(id, 42 | 45 | 55);
-        let is_d3d9 = guid_eq(rec.EventHeader.ProviderId, D3D9_GUID) && id == 1;
-        if !is_dxgi && !is_d3d9 {
+        let prov = rec.EventHeader.ProviderId;
+        let is_dxgi_or_d3d9 = (guid_eq(prov, DXGI_GUID) && matches!(id, 42 | 55))
+            || (guid_eq(prov, D3D9_GUID) && id == 1);
+        let is_dxgkrnl = guid_eq(prov, DXGKRNL_GUID) && id == 184;
+        if !is_dxgi_or_d3d9 && !is_dxgkrnl {
             return;
         }
 
@@ -533,23 +656,14 @@ fn run_dxgi_etw_consumer(
         if let Ok(mut g) = state.inner.lock() {
             if g.active_pid != target_pid {
                 g.active_pid = target_pid;
-                g.last_qpc = qpc;
-                g.last_present = Some(now);
-                g.deltas.clear();
-                return;
+                g.dxgi.reset();
+                g.dxgkrnl.reset();
             }
-            if g.last_qpc > 0 && qpc > g.last_qpc {
-                let delta_ms = ((qpc - g.last_qpc) as f64 * 1000.0 / state.qpc_freq) as f32;
-                if (0.25..=3000.0).contains(&delta_ms) {
-                    if g.deltas.len() >= 240 {
-                        g.deltas.pop_front();
-                    }
-                    g.deltas.push_back((now, delta_ms));
-                    g.seq = g.seq.wrapping_add(1);
-                }
+            if is_dxgi_or_d3d9 {
+                g.dxgi.record(qpc, now, state.qpc_freq);
+            } else {
+                g.dxgkrnl.record(qpc, now, state.qpc_freq);
             }
-            g.last_qpc = qpc;
-            g.last_present = Some(now);
         }
     }
 
@@ -588,6 +702,10 @@ fn run_dxgi_etw_consumer(
         if rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS {
             return;
         }
+        etw_state
+            .sess_handle
+            .store(sess_handle.Value, Ordering::Relaxed);
+        etw_state.etw_active.store(true, Ordering::Relaxed);
 
         let _ = EnableTraceEx2(
             sess_handle,
@@ -605,6 +723,16 @@ fn run_dxgi_etw_consumer(
             EVENT_CONTROL_CODE_ENABLE_PROVIDER,
             TRACE_LEVEL_INFORMATION as u8,
             0,
+            0,
+            0,
+            std::ptr::null(),
+        );
+        let _ = EnableTraceEx2(
+            sess_handle,
+            &DXGKRNL_GUID,
+            EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+            TRACE_LEVEL_INFORMATION as u8,
+            0x40,
             0,
             0,
             std::ptr::null(),
@@ -628,6 +756,8 @@ fn run_dxgi_etw_consumer(
                 let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: old });
             }
         }
+        etw_state.etw_active.store(false, Ordering::Relaxed);
+        etw_state.sess_handle.store(0, Ordering::Relaxed);
         let _ = Arc::from_raw(ctx_raw);
         let _ = stop_flag.load(Ordering::Relaxed);
         let _ = ControlTraceW(sess_handle, std::ptr::null(), props, EVENT_TRACE_CONTROL_STOP);
@@ -644,9 +774,7 @@ fn run_fps_loop(
     unsafe {
         use windows_sys::Win32::Foundation::FreeLibrary;
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-        use windows_sys::Win32::System::Performance::{
-            QueryPerformanceCounter, QueryPerformanceFrequency,
-        };
+        use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
 
         let dwm_w = to_wide_null("dwmapi.dll");
         let h_dwm = LoadLibraryW(dwm_w.as_ptr());
@@ -662,124 +790,198 @@ fn run_fps_loop(
         QueryPerformanceFrequency(&mut qpc_freq);
         let freq_f = (qpc_freq.max(1)) as f64;
 
-        let mut prev_qpc = 0i64;
-        QueryPerformanceCounter(&mut prev_qpc);
-        let mut prev_frames: Option<u64> = None;
+        let mut prev_vblank_qpc: u64 = 0;
+        let mut prev_c_refresh: u64 = 0;
         let mut last_dwm_present = Instant::now();
-        let mut dwm_deltas: VecDeque<f32> = VecDeque::with_capacity(90);
-        let mut last_publish = Instant::now();
-        let mut last_etw_seq = 0u64;
+        let mut dwm_deltas: VecDeque<f32> = VecDeque::with_capacity(96);
+        let mut last_flush = Instant::now();
+        let mut last_graph_tick = Instant::now();
+        let mut last_metrics_tick = Instant::now() - Duration::from_millis(300);
+        let mut last_dxgi_seq = 0u64;
+        let mut last_dxgkrnl_seq = 0u64;
+        let mut cached_metrics: (f32, f32, f32, FpsSource) =
+            (0.0, 0.0, 0.0, FpsSource::DwmCompositor);
+        let mut prev_pid = 0u32;
 
         while !stop_bg.load(Ordering::Relaxed) {
             let pid = target_pid.load(Ordering::Relaxed);
             etw_state.target_pid.store(pid, Ordering::Relaxed);
+            if pid != prev_pid {
+                prev_pid = pid;
+                cached_metrics = (0.0, 0.0, 0.0, FpsSource::DxgiEtw);
+                last_metrics_tick = Instant::now() - Duration::from_millis(300);
+            }
 
-            let mut now_qpc = 0i64;
-            QueryPerformanceCounter(&mut now_qpc);
-            let elapsed_ms = ((now_qpc - prev_qpc).max(1) as f64 * 1000.0 / freq_f) as f32;
-            prev_qpc = now_qpc;
+            let etw_active = etw_state.etw_active.load(Ordering::Relaxed);
 
-            if let Some(timing_fn) = get_timing {
-                let mut info: DwmTimingInfo = std::mem::zeroed();
-                info.cb_size = std::mem::size_of::<DwmTimingInfo>() as u32;
-                let mut hr = timing_fn(0, &mut info);
-                if hr != 0 {
-                    info.cb_size = 284;
-                    hr = timing_fn(0, &mut info);
-                }
-                if hr == 0 {
-                    let cur_frames = info.c_refreshes_presented.max(info.c_frame);
-                    if let Some(pf) = prev_frames {
-                        let df = cur_frames.saturating_sub(pf);
-                        if df > 0 && df <= 32 {
-                            let per_frame_ms = (elapsed_ms / df as f32).clamp(0.4, 250.0);
-                            for _ in 0..df.min(8) {
-                                if dwm_deltas.len() >= 90 {
-                                    dwm_deltas.pop_front();
-                                }
-                                dwm_deltas.push_back(per_frame_ms);
-                            }
-                            last_dwm_present = Instant::now();
-                        }
-                    }
-                    prev_frames = Some(cur_frames);
+            // Active 50ms ETW buffer flush cuts kernel trace lag from ~1000ms down to ~50ms
+            if pid != 0 && etw_active && last_flush.elapsed() >= Duration::from_millis(50) {
+                last_flush = Instant::now();
+                let sh = etw_state.sess_handle.load(Ordering::Relaxed);
+                if sh != 0 {
+                    flush_etw_session(sh);
                 }
             }
 
-            if last_publish.elapsed() >= Duration::from_millis(65) {
-                last_publish = Instant::now();
+            // DWM composition fallback ONLY when ETW is inactive or no foreground PID is bound
+            if (!etw_active || pid == 0) && get_timing.is_some() {
+                if let Some(timing_fn) = get_timing {
+                    let mut info: DwmTimingInfo = std::mem::zeroed();
+                    info.cb_size = std::mem::size_of::<DwmTimingInfo>() as u32;
+                    let mut hr = timing_fn(0, &mut info);
+                    if hr != 0 {
+                        info.cb_size = 284;
+                        hr = timing_fn(0, &mut info);
+                    }
+                    if hr == 0 {
+                        if prev_c_refresh > 0
+                            && info.c_refresh > prev_c_refresh
+                            && info.qpc_vblank > prev_vblank_qpc
+                        {
+                            let df = info.c_refresh - prev_c_refresh;
+                            let dq = info.qpc_vblank - prev_vblank_qpc;
+                            let per_frame_ms =
+                                ((dq as f64 * 1000.0 / freq_f) / df as f64) as f32;
+                            if per_frame_ms.is_finite() {
+                                let clamped = per_frame_ms.clamp(0.4, 250.0);
+                                for _ in 0..df.min(8) {
+                                    if dwm_deltas.len() >= 96 {
+                                        dwm_deltas.pop_front();
+                                    }
+                                    dwm_deltas.push_back(clamped);
+                                }
+                                last_dwm_present = Instant::now();
+                            }
+                        }
+                        prev_c_refresh = info.c_refresh;
+                        prev_vblank_qpc = info.qpc_vblank;
+                    }
+                }
+            }
 
-                // Prefer real per-game DXGI/D3D9 ETW Present timings when targeted and active
-                let mut new_etw_samples: Vec<f32> = Vec::new();
-                let mut etw_stall_ms = 0.0_f32;
-                let etw_metrics = if pid != 0 {
-                    etw_state.inner.lock().ok().and_then(|mut g| {
+            // 30Hz smooth graph feed + 4Hz (250ms) MangoHud numeric cadence
+            if last_graph_tick.elapsed() >= Duration::from_millis(33) {
+                last_graph_tick = Instant::now();
+                let due_metrics = last_metrics_tick.elapsed() >= Duration::from_millis(250);
+                if due_metrics {
+                    last_metrics_tick = Instant::now();
+                }
+
+                let mut new_samples: Vec<f32> = Vec::new();
+
+                if pid != 0 && etw_active {
+                    if let Ok(mut g) = etw_state.inner.lock() {
                         let now = Instant::now();
-                        while let Some((ts, _)) = g.deltas.front() {
-                            if g.deltas.len() > 8 && now.duration_since(*ts) > Duration::from_millis(1800) {
-                                g.deltas.pop_front();
-                            } else {
-                                break;
-                            }
-                        }
-                        if g.active_pid == pid && !g.deltas.is_empty() {
-                            let new_cnt = (g.seq.wrapping_sub(last_etw_seq) as usize).min(g.deltas.len());
-                            if new_cnt > 0 {
-                                let skip = g.deltas.len().saturating_sub(new_cnt);
-                                new_etw_samples.extend(g.deltas.iter().skip(skip).map(|(_, ms)| *ms));
-                                last_etw_seq = g.seq;
-                            }
-                            let slice: Vec<f32> = g.deltas.iter().map(|(_, ms)| *ms).collect();
-                            etw_stall_ms = g
-                                .last_present
-                                .map(|lp| lp.elapsed().as_secs_f32() * 1000.0)
-                                .unwrap_or(0.0);
-                            Some(compute_fps_with_stall_decay(&slice, etw_stall_ms))
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    None
-                };
+                        g.dxgi.prune_old(now, Duration::from_millis(2500));
+                        g.dxgkrnl.prune_old(now, Duration::from_millis(2500));
 
-                let (fps, low1, cur_ms, source) = if let Some((f, l1, cm)) = etw_metrics {
-                    (f, l1, cm, FpsSource::DxgiEtw)
-                } else {
+                        let use_dxgi = g.active_pid == pid
+                            && g.dxgi.is_recent(now, Duration::from_millis(1200));
+                        let use_dxgkrnl = !use_dxgi
+                            && g.active_pid == pid
+                            && g.dxgkrnl.is_recent(now, Duration::from_millis(1200));
+
+                        let (active_source, chosen) = if use_dxgi {
+                            (FpsSource::DxgiEtw, Some((&mut g.dxgi, &mut last_dxgi_seq)))
+                        } else if use_dxgkrnl {
+                            (
+                                FpsSource::DxgKrnlEtw,
+                                Some((&mut g.dxgkrnl, &mut last_dxgkrnl_seq)),
+                            )
+                        } else if g.active_pid == pid && !g.dxgi.deltas.is_empty() {
+                            (FpsSource::DxgiEtw, Some((&mut g.dxgi, &mut last_dxgi_seq)))
+                        } else if g.active_pid == pid && !g.dxgkrnl.deltas.is_empty() {
+                            (
+                                FpsSource::DxgKrnlEtw,
+                                Some((&mut g.dxgkrnl, &mut last_dxgkrnl_seq)),
+                            )
+                        } else {
+                            (FpsSource::DxgiEtw, None)
+                        };
+
+                        if let Some((stream, last_seq)) = chosen {
+                            let avail = (stream.seq.wrapping_sub(*last_seq) as usize)
+                                .min(stream.deltas.len());
+                            if avail > 0 {
+                                let take = avail.min(4);
+                                let skip = stream.deltas.len().saturating_sub(avail);
+                                new_samples.extend(
+                                    stream.deltas.iter().skip(skip).take(take).map(|(_, ms)| *ms),
+                                );
+                                *last_seq = (*last_seq).wrapping_add(take as u64);
+                            }
+
+                            if due_metrics {
+                                let stall_ms = stream
+                                    .last_present
+                                    .map(|lp| lp.elapsed().as_secs_f32() * 1000.0)
+                                    .unwrap_or(9999.0);
+                                let win_500: Vec<f32> = stream
+                                    .deltas
+                                    .iter()
+                                    .filter(|(ts, _)| {
+                                        now.saturating_duration_since(*ts)
+                                            <= Duration::from_millis(500)
+                                    })
+                                    .map(|(_, ms)| *ms)
+                                    .collect();
+                                let avg_slice: Vec<f32> = if win_500.len() >= 3 {
+                                    win_500
+                                } else {
+                                    stream.deltas.iter().map(|(_, ms)| *ms).collect()
+                                };
+                                let win_2000: Vec<f32> = stream
+                                    .deltas
+                                    .iter()
+                                    .filter(|(ts, _)| {
+                                        now.saturating_duration_since(*ts)
+                                            <= Duration::from_millis(2000)
+                                    })
+                                    .map(|(_, ms)| *ms)
+                                    .collect();
+
+                                let (fps, _, avg_ms) =
+                                    compute_fps_with_stall_decay(&avg_slice, stall_ms);
+                                let (_, mut low1, _) =
+                                    compute_fps_with_stall_decay(&win_2000, stall_ms);
+                                if low1 > fps {
+                                    low1 = fps;
+                                }
+                                cached_metrics = (fps, low1, avg_ms, active_source);
+                            }
+                        } else if due_metrics {
+                            cached_metrics = (0.0, 0.0, 0.0, active_source);
+                        }
+                    }
+                } else if due_metrics {
                     let slice: Vec<f32> = dwm_deltas.iter().copied().collect();
                     let stall_ms = last_dwm_present.elapsed().as_secs_f32() * 1000.0;
                     let (f, l1, cm) = compute_fps_with_stall_decay(&slice, stall_ms);
-                    (f, l1, cm, FpsSource::DwmCompositor)
-                };
+                    cached_metrics = (f, l1, cm, FpsSource::DwmCompositor);
+                }
 
                 if let Ok(mut g) = snap_bg.lock() {
-                    g.fps = fps;
-                    g.fps_1pct_low = low1;
-                    g.frametime_ms = cur_ms;
-                    g.source = source;
-                    if source == FpsSource::DxgiEtw {
-                        for ms in new_etw_samples {
-                            if g.history_ms.len() >= 72 {
+                    g.fps = cached_metrics.0;
+                    g.fps_1pct_low = cached_metrics.1;
+                    g.frametime_ms = cached_metrics.2;
+                    g.source = cached_metrics.3;
+                    if pid != 0 && etw_active {
+                        for ms in new_samples {
+                            if g.history_ms.len() >= 96 {
                                 g.history_ms.pop_front();
                             }
                             g.history_ms.push_back(ms);
                         }
-                        if etw_stall_ms > 2200.0 && cur_ms > 0.1 {
-                            if g.history_ms.len() >= 72 {
-                                g.history_ms.pop_front();
-                            }
-                            g.history_ms.push_back(cur_ms);
-                        }
-                    } else if cur_ms > 0.1 {
-                        if g.history_ms.len() >= 72 {
+                    } else if let Some(&last_dwm) = dwm_deltas.back() {
+                        if g.history_ms.len() >= 96 {
                             g.history_ms.pop_front();
                         }
-                        g.history_ms.push_back(cur_ms);
+                        g.history_ms.push_back(last_dwm);
                     }
                 }
             }
 
-            std::thread::sleep(Duration::from_millis(12));
+            std::thread::sleep(Duration::from_millis(16));
         }
 
         if !h_dwm.is_null() {
@@ -820,27 +1022,29 @@ mod tests {
         let mut frames = vec![8.33_f32; 98]; // ~120 FPS
         frames.push(20.0_f32); // 50 FPS spike
         frames.push(20.0_f32);
-        let (avg, low1, latest) = compute_fps_metrics(&frames);
+        let (avg, low1, avg_ms) = compute_fps_metrics(&frames);
         assert!(avg > 110.0 && avg < 120.0);
         assert!(low1 <= 52.0);
-        assert!((latest - 20.0).abs() < 0.01);
+        let expected_ms = 1000.0 / avg;
+        assert!((avg_ms - expected_ms).abs() < 0.05);
     }
 
     #[test]
     fn stutter_decay_drops_fps_when_presents_stall() {
         let frames = vec![8.33_f32; 30]; // ~120 FPS normal
-        // Normal 1s ETW kernel buffer flush latency (~950ms) must NOT drop steady FPS to 1
-        let (fps_batch, _, _) = compute_fps_with_stall_decay(&frames, 950.0);
+        // Normal <500ms interval with active 50ms ETW flush must NOT drop steady FPS
+        let (fps_batch, _, _) = compute_fps_with_stall_decay(&frames, 450.0);
         assert!(fps_batch > 115.0);
 
-        // Genuine 2.5s stall drops smoothly
-        let (fps_stall, low_stall, ms_stall) = compute_fps_with_stall_decay(&frames, 2500.0);
-        assert!((fps_stall - 0.4).abs() < 0.05);
-        assert!((low_stall - 0.4).abs() < 0.05);
-        assert!((ms_stall - 2500.0).abs() < 0.05);
+        // Genuine 1.0s stall drops smoothly to ~1.0 FPS
+        let (fps_stall, low_stall, ms_stall) = compute_fps_with_stall_decay(&frames, 1000.0);
+        assert!((fps_stall - 1.0).abs() < 0.05);
+        assert!((low_stall - 1.0).abs() < 0.05);
+        assert!((ms_stall - 1000.0).abs() < 0.05);
 
-        // Full >3.5s freeze reports 0 FPS
-        let (fps_freeze, _, _) = compute_fps_with_stall_decay(&frames, 3600.0);
+        // Full >=2.0s freeze reports 0 FPS and 0ms
+        let (fps_freeze, _, ms_freeze) = compute_fps_with_stall_decay(&frames, 2100.0);
         assert_eq!(fps_freeze, 0.0);
+        assert_eq!(ms_freeze, 0.0);
     }
 }

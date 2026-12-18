@@ -27,7 +27,7 @@ use gg_opt_win32::display_edid::{
 };
 use gg_opt_win32::exterminator::{bad_process_catalog, BadProcessTarget};
 use gg_opt_win32::fps_tracker::{
-    foreground_window_game_with_pid, poll_hotkey_edge, FpsTrackerService,
+    foreground_any_app_pid, foreground_window_game_with_pid, poll_hotkey_edge, FpsTrackerService,
 };
 use gg_opt_win32::game_scanner::{scan_installed_games, DetectedGame, GamePlatform};
 use gg_opt_win32::gpu_tuner::{
@@ -44,8 +44,9 @@ use gg_opt_win32::process::{
 use gg_opt_win32::restore::create_restore_point;
 use gg_opt_win32::tray::{SystemTrayService, TrayAction};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +255,7 @@ pub struct GgOptApp {
     pub custom_game_path: String,
     pub hotkey_was_down: bool,
     pub overlay_viewport_open: bool,
+    pub overlay_visible_flag: Arc<AtomicBool>,
     pub last_fg_check: Instant,
     pub cached_fg_game: Option<String>,
     pub tray: SystemTrayService,
@@ -262,10 +264,19 @@ pub struct GgOptApp {
 
 impl GgOptApp {
     pub fn new(ctx: egui::Context) -> Self {
-        let wake_ctx = ctx;
+        let wake_ctx = ctx.clone();
         let tray = SystemTrayService::start(Box::new(move || {
             wake_ctx.request_repaint();
         }));
+        let overlay_visible_flag = Arc::new(AtomicBool::new(false));
+        let pacer_flag = Arc::clone(&overlay_visible_flag);
+        let pacer_ctx = ctx;
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(33));
+            if pacer_flag.load(Ordering::Relaxed) {
+                pacer_ctx.request_repaint();
+            }
+        });
         let sys = detect_system_context();
         let telemetry = TelemetryService::start();
         let gpu_engine = telemetry.gpu_engine.clone();
@@ -383,6 +394,7 @@ impl GgOptApp {
             custom_game_path: String::new(),
             hotkey_was_down: false,
             overlay_viewport_open: false,
+            overlay_visible_flag,
             last_fg_check: Instant::now() - Duration::from_secs(5),
             cached_fg_game: None,
             tray,
@@ -833,12 +845,26 @@ impl eframe::App for GgOptApp {
                 self.fps_tracker.set_target_pid(pid);
             } else {
                 self.cached_fg_game = None;
-                self.fps_tracker.set_target_pid(0);
+                if !self.overlay_cfg.only_in_games {
+                    if let Some((_exe, pid)) = foreground_any_app_pid() {
+                        self.fps_tracker.set_target_pid(pid);
+                    } else {
+                        self.fps_tracker.set_target_pid(0);
+                    }
+                } else {
+                    self.fps_tracker.set_target_pid(0);
+                }
             }
         }
 
-        if self.overlay_cfg.enabled
-            || self.applying
+        let should_show_hud = self.overlay_cfg.enabled
+            && (!self.overlay_cfg.only_in_games || self.cached_fg_game.is_some());
+        self.overlay_visible_flag
+            .store(should_show_hud, Ordering::Relaxed);
+
+        if should_show_hud {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else if self.applying
             || self.gpu_watchdog.is_some()
             || self
                 .gpu_stability_test
@@ -869,8 +895,6 @@ impl eframe::App for GgOptApp {
         };
 
         // Render Floating MangoHud Overlay only when enabled AND (not restricted OR foreground game active)
-        let should_show_hud = self.overlay_cfg.enabled
-            && (!self.overlay_cfg.only_in_games || self.cached_fg_game.is_some());
         if should_show_hud {
             let mut snap_now = self.telemetry.latest();
             if self.cached_fg_game.is_some() {

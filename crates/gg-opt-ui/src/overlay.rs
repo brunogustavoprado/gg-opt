@@ -288,6 +288,7 @@ pub fn draw_mangohud_contents(
                     if cfg.show_fps {
                         let api_tag = match fps.source {
                             gg_opt_win32::fps_tracker::FpsSource::DxgiEtw => "DX",
+                            gg_opt_win32::fps_tracker::FpsSource::DxgKrnlEtw => "VK/GL",
                             gg_opt_win32::fps_tracker::FpsSource::DwmCompositor => "FPS",
                         };
                         let val = if cfg.show_1pct_low {
@@ -357,18 +358,28 @@ fn draw_frametime_spark(ui: &mut Ui, history: &std::collections::VecDeque<f32>, 
         return;
     }
     let n = history.len();
-    let max_ms = history
-        .iter()
+    let mut sorted: Vec<f32> = history.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p95_or_peak = sorted
+        .get((sorted.len().saturating_mul(95) / 100).min(sorted.len().saturating_sub(1)))
         .copied()
-        .fold(33.3_f32, f32::max)
-        .clamp(20.0, 120.0);
+        .unwrap_or(16.6);
+    let max_ms = if p95_or_peak <= 22.0 {
+        25.0_f32
+    } else if p95_or_peak <= 30.0 {
+        33.3_f32
+    } else if p95_or_peak <= 46.0 {
+        50.0_f32
+    } else {
+        100.0_f32
+    };
 
     let pts: Vec<(Pos2, f32)> = history
         .iter()
         .enumerate()
         .map(|(i, ms)| {
             let tx = i as f32 / (n - 1).max(1) as f32;
-            let ty = (*ms / max_ms).clamp(0.06, 0.94);
+            let ty = (*ms / max_ms).clamp(0.05, 0.94);
             let p = Pos2::new(
                 rect.left() + 1.0 + tx * (rect.width() - 2.0),
                 rect.bottom() - 2.0 - ty * (rect.height() - 4.0),
@@ -379,9 +390,9 @@ fn draw_frametime_spark(ui: &mut Ui, history: &std::collections::VecDeque<f32>, 
 
     for w in pts.windows(2) {
         let ms = w[1].1;
-        let col = if ms <= 18.0 {
+        let col = if ms <= 25.0 {
             MANGO_FT
-        } else if ms <= 32.0 {
+        } else if ms <= 40.0 {
             Color32::from_rgb(255, 196, 48)
         } else {
             MANGO_FPS
@@ -439,6 +450,7 @@ pub fn show_mangohud_viewport(
     let snap_clone = snap.clone();
     let fps_clone = fps.clone();
     ctx.show_viewport_immediate(vp_id, builder, move |ov_ctx, _class| {
+        ov_ctx.request_repaint_after(std::time::Duration::from_millis(33));
         ov_ctx.style_mut(|st| {
             st.visuals.panel_fill = Color32::TRANSPARENT;
             st.visuals.window_fill = Color32::TRANSPARENT;
