@@ -937,13 +937,19 @@ fn render_active_call_stage(
                 _ => {}
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let perm_txt = if snap.turn_perm_confirmed {
+                    "TURN OK"
+                } else {
+                    "Sync TURN..."
+                };
                 let ping_txt = snap
                     .turn_latency_ms
                     .map(|ms| format!(" · {ms} ms"))
                     .unwrap_or_default();
                 ui.label(
                     RichText::new(format!(
-                        "{} kHz · ↑{} ↓{}{}",
+                        "{} · {} kHz · ↑{} ↓{}{}",
+                        perm_txt,
                         snap.voice_cfg.quality.sample_rate() / 1000,
                         snap.packets_sent,
                         snap.packets_recv,
@@ -951,7 +957,11 @@ fn render_active_call_stage(
                     ))
                     .size(11.0)
                     .monospace()
-                    .color(TEXT_MUTED),
+                    .color(if snap.turn_perm_confirmed {
+                        STATUS_OK
+                    } else {
+                        STATUS_WARN
+                    }),
                 );
             });
         });

@@ -436,6 +436,7 @@ pub struct SpeakeSnapshot {
     pub supabase_latency_ms: Option<u32>,
     pub supabase_error: Option<String>,
     pub turn_ready: bool,
+    pub turn_perm_confirmed: bool,
     pub turn_relay_addr: Option<String>,
     pub turn_latency_ms: Option<u32>,
     pub turn_status: String,
@@ -1036,7 +1037,7 @@ pub fn build_turn_refresh_request(
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&TURN_COOKIE);
     buf.extend_from_slice(&tx_id);
-    push_stun_attr(&mut buf, ATTR_LIFETIME, &600u32.to_be_bytes());
+    push_stun_attr(&mut buf, ATTR_LIFETIME, &300u32.to_be_bytes());
     push_stun_attr(&mut buf, ATTR_USERNAME, user.as_bytes());
     push_stun_attr(&mut buf, ATTR_REALM, realm.as_bytes());
     push_stun_attr(&mut buf, ATTR_NONCE, nonce.as_bytes());
@@ -1094,12 +1095,15 @@ pub fn build_stun_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
 pub enum TurnMessage {
     AllocateOk {
         relayed_addr: SocketAddr,
+        lifetime_secs: u32,
     },
     BindingOk {
         tx_id: [u8; 12],
     },
     CreatePermOk,
-    RefreshOk,
+    RefreshOk {
+        lifetime_secs: u32,
+    },
     AuthChallenge {
         realm: String,
         nonce: String,
@@ -1132,6 +1136,7 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
     let mut realm: Option<String> = None;
     let mut nonce: Option<String> = None;
     let mut err_code: Option<u16> = None;
+    let mut lifetime: Option<u32> = None;
 
     while pos + 4 <= end {
         let attr_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
@@ -1147,6 +1152,9 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
             ATTR_DATA => data_payload = Some(val.to_vec()),
             ATTR_REALM => realm = Some(String::from_utf8_lossy(val).into_owned()),
             ATTR_NONCE => nonce = Some(String::from_utf8_lossy(val).into_owned()),
+            ATTR_LIFETIME if val.len() >= 4 => {
+                lifetime = Some(u32::from_be_bytes([val[0], val[1], val[2], val[3]]));
+            }
             ATTR_ERROR_CODE if val.len() >= 4 => {
                 err_code = Some(((val[2] & 0x07) as u16) * 100 + val[3] as u16);
             }
@@ -1157,8 +1165,13 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
 
     match msg_type {
         STUN_BINDING_RESP => Some(TurnMessage::BindingOk { tx_id }),
-        TURN_ALLOCATE_RESP => relayed.map(|r| TurnMessage::AllocateOk { relayed_addr: r }),
-        TURN_REFRESH_RESP => Some(TurnMessage::RefreshOk),
+        TURN_ALLOCATE_RESP => relayed.map(|r| TurnMessage::AllocateOk {
+            relayed_addr: r,
+            lifetime_secs: lifetime.unwrap_or(240),
+        }),
+        TURN_REFRESH_RESP => Some(TurnMessage::RefreshOk {
+            lifetime_secs: lifetime.unwrap_or(240),
+        }),
         TURN_CREATE_PERM_RESP => Some(TurnMessage::CreatePermOk),
         TURN_ALLOCATE_ERR | TURN_REFRESH_ERR | TURN_CREATE_PERM_ERR => match (realm, nonce) {
             (Some(r), Some(n)) => Some(TurnMessage::AuthChallenge { realm: r, nonce: n }),
@@ -1834,6 +1847,7 @@ struct SpeakeShared {
     supabase_reconnect_gen: u64,
     presence_dirty: bool,
     turn_ready: bool,
+    turn_perm_confirmed: bool,
     turn_relay_addr: Option<String>,
     turn_latency_ms: Option<u32>,
     turn_status: String,
@@ -1891,6 +1905,7 @@ impl SpeakeService {
             supabase_reconnect_gen: 1,
             presence_dirty: false,
             turn_ready: false,
+            turn_perm_confirmed: false,
             turn_relay_addr: None,
             turn_latency_ms: None,
             turn_status,
@@ -1963,6 +1978,7 @@ impl SpeakeService {
             supabase_latency_ms: g.supabase_latency_ms,
             supabase_error: g.supabase_error.clone(),
             turn_ready: g.turn_ready,
+            turn_perm_confirmed: g.turn_perm_confirmed,
             turn_relay_addr: g.turn_relay_addr.clone(),
             turn_latency_ms: g.turn_latency_ms,
             turn_status: g.turn_status.clone(),
@@ -3167,6 +3183,30 @@ fn run_supabase_loop(
                                                 }
                                             }
                                         }
+                                        "CALL_RELAY" => {
+                                            if !s.relay_addr.is_empty() {
+                                                if let Ok(sa) = s.relay_addr.parse::<SocketAddr>() {
+                                                    match &mut g.call_state {
+                                                        CallState::Active {
+                                                            friend_id,
+                                                            peer_relay_addr,
+                                                            ..
+                                                        } if friend_id == &fid => {
+                                                            *peer_relay_addr = s.relay_addr.clone();
+                                                            g.turn_permission_target = Some(sa);
+                                                        }
+                                                        CallState::IncomingRing {
+                                                            friend_id,
+                                                            relay_addr,
+                                                            ..
+                                                        } if friend_id == &fid => {
+                                                            *relay_addr = s.relay_addr.clone();
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            }
+                                        }
                                         "CALL_HANGUP" => {
                                             let matching = match &g.call_state {
                                                 CallState::Active { peer_tag, .. } => {
@@ -3213,8 +3253,11 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
     let mut realm = String::new();
     let mut nonce = String::new();
     let mut relayed_addr: Option<SocketAddr> = None;
+    let mut alloc_lifetime_secs: u32 = 240;
     let mut last_alloc_try = Instant::now() - Duration::from_secs(30);
     let mut last_refresh = Instant::now();
+    let mut refresh_pending_since: Option<Instant> = None;
+    let mut refresh_attempts: u8 = 0;
     let mut last_perm_addr: Option<SocketAddr> = None;
     let mut perm_confirmed_for: Option<SocketAddr> = None;
     let mut last_perm_sent = Instant::now() - Duration::from_secs(300);
@@ -3246,12 +3289,16 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                 None
             };
             sock = UdpSocket::bind("0.0.0.0:0").ok().inspect(|s| {
-                let _ = s.set_read_timeout(Some(Duration::from_millis(12)));
+                let _ = s.set_nonblocking(true);
             });
             realm.clear();
             nonce.clear();
             relayed_addr = None;
+            alloc_lifetime_secs = 240;
             last_alloc_try = Instant::now() - Duration::from_secs(30);
+            last_refresh = Instant::now();
+            refresh_pending_since = None;
+            refresh_attempts = 0;
             last_perm_addr = None;
             perm_confirmed_for = None;
             last_ping_sent = Instant::now() - Duration::from_secs(10);
@@ -3260,6 +3307,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             if cfg.is_turn_configured() && turn_sa.is_none() {
                 if let Ok(mut g) = shared.lock() {
                     g.turn_ready = false;
+                    g.turn_perm_confirmed = false;
                     g.turn_relay_addr = None;
                     g.turn_latency_ms = None;
                     g.turn_status = "Host TURN inválido / DNS falhou".into();
@@ -3271,6 +3319,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             std::thread::sleep(Duration::from_millis(200));
             continue;
         };
+
+        let mut did_io = false;
 
         // 1. Allocate TURN relay if needed
         if relayed_addr.is_none() && last_alloc_try.elapsed() >= Duration::from_secs(3) {
@@ -3289,27 +3339,63 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                 None
             };
             let req = build_turn_allocate_request(tx, creds);
-            let _ = udp.send_to(&req, srv_sa);
+            if udp.send_to(&req, srv_sa).is_ok() {
+                did_io = true;
+            }
         }
 
-        // 2. Refresh TURN allocation every 240s
-        if relayed_addr.is_some()
-            && !realm.is_empty()
-            && !nonce.is_empty()
-            && last_refresh.elapsed() >= Duration::from_secs(240)
-        {
-            last_refresh = Instant::now();
-            let mut tx = [0u8; 12];
-            tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
-            tx[8..12].copy_from_slice(b"TRNR");
-            let req = build_turn_refresh_request(
-                tx,
-                &cfg.turn_username,
-                &cfg.turn_credential,
-                &realm,
-                &nonce,
-            );
-            let _ = udp.send_to(&req, srv_sa);
+        // 2. Refresh TURN allocation proactively at half-lifetime (<=110s) and recover dead allocations
+        let refresh_interval = Duration::from_secs((alloc_lifetime_secs / 2).clamp(45, 110) as u64);
+        if relayed_addr.is_some() && !realm.is_empty() && !nonce.is_empty() {
+            if let Some(pending_at) = refresh_pending_since {
+                if pending_at.elapsed() >= Duration::from_secs(4) {
+                    if refresh_attempts < 3 {
+                        refresh_attempts = refresh_attempts.saturating_add(1);
+                        refresh_pending_since = Some(Instant::now());
+                        let mut tx = [0u8; 12];
+                        tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                        tx[8..12].copy_from_slice(b"TRNR");
+                        let req = build_turn_refresh_request(
+                            tx,
+                            &cfg.turn_username,
+                            &cfg.turn_credential,
+                            &realm,
+                            &nonce,
+                        );
+                        if udp.send_to(&req, srv_sa).is_ok() {
+                            did_io = true;
+                        }
+                    } else {
+                        // Allocation timed out across 3 refresh attempts -> re-allocate immediately
+                        relayed_addr = None;
+                        perm_confirmed_for = None;
+                        refresh_pending_since = None;
+                        refresh_attempts = 0;
+                        last_alloc_try = Instant::now() - Duration::from_secs(30);
+                        if let Ok(mut g) = shared.lock() {
+                            g.turn_ready = false;
+                            g.turn_perm_confirmed = false;
+                            g.turn_status = "Reconectando Relay TURN...".into();
+                        }
+                    }
+                }
+            } else if last_refresh.elapsed() >= refresh_interval {
+                refresh_attempts = 1;
+                refresh_pending_since = Some(Instant::now());
+                let mut tx = [0u8; 12];
+                tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                tx[8..12].copy_from_slice(b"TRNR");
+                let req = build_turn_refresh_request(
+                    tx,
+                    &cfg.turn_username,
+                    &cfg.turn_credential,
+                    &realm,
+                    &nonce,
+                );
+                if udp.send_to(&req, srv_sa).is_ok() {
+                    did_io = true;
+                }
+            }
         }
 
         // 3. CreatePermission whenever active call peer relay address changes, retry until confirmed, or refresh every 60s
@@ -3332,7 +3418,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                             &realm,
                             &nonce,
                         );
-                        let _ = udp.send_to(&req, srv_sa);
+                        if udp.send_to(&req, srv_sa).is_ok() {
+                            did_io = true;
+                        }
                     }
                 } else if last_perm_sent.elapsed() >= Duration::from_secs(60) {
                     last_perm_addr = Some(peer_sa);
@@ -3348,12 +3436,17 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         &realm,
                         &nonce,
                     );
-                    let _ = udp.send_to(&req, srv_sa);
+                    if udp.send_to(&req, srv_sa).is_ok() {
+                        did_io = true;
+                    }
                 }
             }
-        } else {
+        } else if last_perm_addr.is_some() || perm_confirmed_for.is_some() {
             last_perm_addr = None;
             perm_confirmed_for = None;
+            if let Ok(mut g) = shared.lock() {
+                g.turn_perm_confirmed = false;
+            }
         }
 
         // 3b. Measure real UDP voice RTT every 5s via STUN Binding Request
@@ -3365,6 +3458,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             let req = build_stun_binding_request(tx);
             if udp.send_to(&req, srv_sa).is_ok() {
                 pending_ping = Some((tx, Instant::now()));
+                did_io = true;
             }
         }
 
@@ -3383,6 +3477,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                 tx[8..12].copy_from_slice(b"TRNS");
                 if let Some(ind) = build_turn_send_indication(tx, peer_sa, &voice_payload) {
                     if udp.send_to(&ind, srv_sa).is_ok() {
+                        did_io = true;
                         if let Ok(mut g) = shared.lock() {
                             g.packets_sent = g.packets_sent.saturating_add(1);
                         }
@@ -3391,14 +3486,12 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             }
         }
 
-        // 5. Receive TURN responses & Data Indications (12ms initial timeout, then drain burst up to 16 packets)
-        for recv_idx in 0..16 {
-            if recv_idx == 1 {
-                let _ = udp.set_nonblocking(true);
-            }
+        // 5. Receive TURN responses & Data Indications (non-blocking burst up to 32 packets)
+        for _ in 0..32 {
             let Ok((n, _)) = udp.recv_from(&mut recv_buf) else {
                 break;
             };
+            did_io = true;
             if let Some(msg) = parse_turn_message(&recv_buf[..n]) {
                 match msg {
                     TurnMessage::AuthChallenge {
@@ -3409,6 +3502,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         nonce = nc;
                         if relayed_addr.is_some() {
                             last_refresh = Instant::now();
+                            refresh_pending_since = Some(Instant::now());
                             let mut tx_r = [0u8; 12];
                             tx_r[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
                             tx_r[8..12].copy_from_slice(b"TRNR");
@@ -3448,30 +3542,75 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                             let _ = udp.send_to(&req, srv_sa);
                         }
                     }
-                    TurnMessage::AllocateOk { relayed_addr: rel } => {
+                    TurnMessage::AllocateOk {
+                        relayed_addr: rel,
+                        lifetime_secs,
+                    } => {
                         relayed_addr = Some(rel);
+                        if lifetime_secs > 0 {
+                            alloc_lifetime_secs = lifetime_secs;
+                        }
                         perm_confirmed_for = None;
                         last_refresh = Instant::now();
+                        refresh_pending_since = None;
+                        refresh_attempts = 0;
                         last_ping_sent = Instant::now() - Duration::from_secs(10);
                         let rel_str = rel.to_string();
                         if let Ok(mut g) = shared.lock() {
-                            if g.turn_relay_addr.as_deref() != Some(rel_str.as_str()) {
+                            let changed = g.turn_relay_addr.as_deref() != Some(rel_str.as_str());
+                            if changed {
                                 g.presence_dirty = true;
                             }
                             g.turn_ready = true;
-                            g.turn_relay_addr = Some(rel_str);
+                            g.turn_perm_confirmed = false;
+                            g.turn_relay_addr = Some(rel_str.clone());
                             g.turn_status = format!("Relay TURN Ativo ({rel})");
+                            if changed {
+                                let target_tag = match &g.call_state {
+                                    CallState::Active { peer_tag, .. } => Some(peer_tag.clone()),
+                                    CallState::OutgoingRing { friend_id, .. } => g
+                                        .persist
+                                        .friends
+                                        .iter()
+                                        .find(|f| &f.id == friend_id)
+                                        .map(|f| f.tag.clone()),
+                                    _ => None,
+                                };
+                                if let Some(to_tag) = target_tag {
+                                    g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                                        to_tag,
+                                        kind: "CALL_RELAY".into(),
+                                        relay_addr: rel_str,
+                                    });
+                                }
+                            }
                         }
                     }
                     TurnMessage::CreatePermOk => {
                         perm_confirmed_for = last_perm_addr;
+                        if let Ok(mut g) = shared.lock() {
+                            g.turn_perm_confirmed = perm_confirmed_for.is_some();
+                        }
                     }
-                    TurnMessage::RefreshOk => {}
+                    TurnMessage::RefreshOk { lifetime_secs } => {
+                        if lifetime_secs > 0 {
+                            alloc_lifetime_secs = lifetime_secs;
+                        }
+                        last_refresh = Instant::now();
+                        refresh_pending_since = None;
+                        refresh_attempts = 0;
+                    }
                     TurnMessage::Error { code, .. } => {
                         if matches!(code, 437 | 401 | 438) {
                             relayed_addr = None;
                             perm_confirmed_for = None;
+                            refresh_pending_since = None;
+                            refresh_attempts = 0;
                             last_alloc_try = Instant::now() - Duration::from_secs(30);
+                            if let Ok(mut g) = shared.lock() {
+                                g.turn_ready = false;
+                                g.turn_perm_confirmed = false;
+                            }
                         }
                     }
                     TurnMessage::BindingOk { tx_id } => {
@@ -3509,7 +3648,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                 }
             }
         }
-        let _ = udp.set_nonblocking(false);
+        if !did_io {
+            std::thread::sleep(Duration::from_millis(4));
+        }
     }
 }
 
@@ -4216,6 +4357,37 @@ mod tests {
                 code: 437
             })
         );
+
+        let peer: SocketAddr = "51.158.147.206:45000".parse().unwrap();
+        let mut alloc_ok = Vec::new();
+        alloc_ok.extend_from_slice(&TURN_ALLOCATE_RESP.to_be_bytes());
+        alloc_ok.extend_from_slice(&0u16.to_be_bytes());
+        alloc_ok.extend_from_slice(&TURN_COOKIE);
+        alloc_ok.extend_from_slice(b"ALLOC_OK_123");
+        push_stun_attr(&mut alloc_ok, ATTR_XOR_RELAYED_ADDR, &encode_xor_ipv4(peer).unwrap());
+        push_stun_attr(&mut alloc_ok, ATTR_LIFETIME, &240u32.to_be_bytes());
+        let alloc_len = (alloc_ok.len() - 20) as u16;
+        alloc_ok[2..4].copy_from_slice(&alloc_len.to_be_bytes());
+        assert_eq!(
+            parse_turn_message(&alloc_ok),
+            Some(TurnMessage::AllocateOk {
+                relayed_addr: peer,
+                lifetime_secs: 240,
+            })
+        );
+
+        let mut ref_ok = Vec::new();
+        ref_ok.extend_from_slice(&TURN_REFRESH_RESP.to_be_bytes());
+        ref_ok.extend_from_slice(&0u16.to_be_bytes());
+        ref_ok.extend_from_slice(&TURN_COOKIE);
+        ref_ok.extend_from_slice(b"REFR_OK_1234");
+        push_stun_attr(&mut ref_ok, ATTR_LIFETIME, &240u32.to_be_bytes());
+        let ref_len = (ref_ok.len() - 20) as u16;
+        ref_ok[2..4].copy_from_slice(&ref_len.to_be_bytes());
+        assert_eq!(
+            parse_turn_message(&ref_ok),
+            Some(TurnMessage::RefreshOk { lifetime_secs: 240 })
+        );
     }
 
     #[test]
@@ -4257,6 +4429,7 @@ mod tests {
             supabase_reconnect_gen: 1,
             presence_dirty: false,
             turn_ready: false,
+            turn_perm_confirmed: false,
             turn_relay_addr: Some("51.158.147.206:40000".into()),
             turn_latency_ms: None,
             turn_status: String::new(),
