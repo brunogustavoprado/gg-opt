@@ -1,0 +1,8 @@
+[package]
+name = "gg-opt-telemetry"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gg-opt-win32 = { path = "../gg-opt-win32" }
+windows-sys.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "gg-opt-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "gg-opt"
+path = "src/main.rs"
+
+[dependencies]
+gg-opt-core = { path = "../gg-opt-core" }
+gg-opt-win32 = { path = "../gg-opt-win32" }
+gg-opt-sysinfo = { path = "../gg-opt-sysinfo" }
+gg-opt-tweaks = { path = "../gg-opt-tweaks" }
+gg-opt-ui = { path = "../gg-opt-ui" }
+eframe.workspace = true
+windows-sys.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

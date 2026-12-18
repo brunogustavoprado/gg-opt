@@ -1,0 +1,10 @@
+[package]
+name = "gg-opt-tweaks"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gg-opt-core = { path = "../gg-opt-core" }
+gg-opt-win32 = { path = "../gg-opt-win32" }
+gg-opt-sysinfo = { path = "../gg-opt-sysinfo" }
+serde.workspace = true

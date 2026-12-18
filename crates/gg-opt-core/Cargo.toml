@@ -1,0 +1,12 @@
+[package]
+name = "gg-opt-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gg-opt-win32 = { path = "../gg-opt-win32" }
+gg-opt-sysinfo = { path = "../gg-opt-sysinfo" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

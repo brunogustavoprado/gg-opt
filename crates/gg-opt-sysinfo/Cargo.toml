@@ -1,0 +1,9 @@
+[package]
+name = "gg-opt-sysinfo"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gg-opt-win32 = { path = "../gg-opt-win32" }
+windows-sys.workspace = true
+serde.workspace = true

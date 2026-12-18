@@ -1,0 +1,303 @@
+use crate::registry::{self, RegHive, RegValue};
+use crate::{Result, Win32Error};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    pub monitor_id: String,
+    pub instance_id: String,
+    pub reg_device_params_path: String,
+    pub has_edid: bool,
+    pub has_override: bool,
+    pub base_edid: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CvtTiming {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: f64,
+    pub h_blank: u32,
+    pub h_front_porch: u32,
+    pub h_sync: u32,
+    pub v_blank: u32,
+    pub v_front_porch: u32,
+    pub v_sync: u32,
+    pub h_total: u32,
+    pub v_total: u32,
+    pub pixel_clock_mhz: f64,
+}
+
+/// Pure VESA CVT-RB2 reduced-blanking calculator (HBlank = 80px, 1 kHz clock step).
+pub fn calculate_cvt_rb2(width: u32, height: u32, refresh_hz: f64) -> CvtTiming {
+    let h_blank = 80u32;
+    let h_front_porch = 8u32;
+    let h_sync = 32u32;
+    let h_total = width + h_blank;
+
+    let v_front_porch = 3u32;
+    let v_sync = 8u32; // standard RB2 default
+    // Minimum vertical blanking time in CVT-RB2 is 460 us
+    let est_h_period_us = ((1_000_000.0 / refresh_hz) - 460.0) / height as f64;
+    let min_vbi_lines = ((460.0 / est_h_period_us).ceil() as u32).max(v_front_porch + v_sync + 6);
+    let v_blank = min_vbi_lines;
+    let v_total = height + v_blank;
+
+    let raw_pclk_hz = h_total as f64 * v_total as f64 * refresh_hz;
+    let pixel_clock_mhz = (raw_pclk_hz / 1000.0).floor() / 1000.0;
+
+    CvtTiming {
+        width,
+        height,
+        refresh_hz,
+        h_blank,
+        h_front_porch,
+        h_sync,
+        v_blank,
+        v_front_porch,
+        v_sync,
+        h_total,
+        v_total,
+        pixel_clock_mhz,
+    }
+}
+
+/// Quick Frame Transport (QFT) Large Vertical Total calculator:
+/// keeps the native max refresh pixel clock while expanding vertical blanking for lower target_hz.
+pub fn calculate_qft_lvt(width: u32, height: u32, native_max_hz: f64, target_hz: f64) -> CvtTiming {
+    let native = calculate_cvt_rb2(width, height, native_max_hz);
+    let native_pclk_hz = native.pixel_clock_mhz * 1_000_000.0;
+    let v_total_qft = ((native_pclk_hz / (native.h_total as f64 * target_hz)).floor() as u32)
+        .max(native.v_total);
+    let v_blank = v_total_qft.saturating_sub(height);
+    let v_sync = native.v_sync;
+    let v_back_porch = 6u32;
+    let v_front_porch = v_blank.saturating_sub(v_sync + v_back_porch).max(3);
+    let actual_pclk_mhz =
+        ((native.h_total as f64 * v_total_qft as f64 * target_hz) / 1000.0).floor() / 1000.0;
+
+    CvtTiming {
+        width,
+        height,
+        refresh_hz: target_hz,
+        h_blank: native.h_blank,
+        h_front_porch: native.h_front_porch,
+        h_sync: native.h_sync,
+        v_blank,
+        v_front_porch,
+        v_sync,
+        h_total: native.h_total,
+        v_total: v_total_qft,
+        pixel_clock_mhz: actual_pclk_mhz,
+    }
+}
+
+/// Recomputes byte 127 checksum so sum of all 128 bytes mod 256 == 0.
+pub fn fix_edid_checksum(block: &mut [u8; 128]) {
+    let sum: u32 = block[..127].iter().map(|&b| b as u32).sum();
+    block[127] = ((256 - (sum % 256)) % 256) as u8;
+}
+
+pub fn verify_edid_checksum(block: &[u8]) -> bool {
+    if block.len() != 128 {
+        return false;
+    }
+    let sum: u32 = block.iter().map(|&b| b as u32).sum();
+    sum.is_multiple_of(256)
+}
+
+/// Encodes a CvtTiming into an 18-byte EDID Detailed Timing Descriptor (DTD)
+/// and injects it into Descriptor Slot 0 (offset 54) of the 128-byte base EDID block.
+pub fn build_edid_override_block(base_edid: &[u8], timing: &CvtTiming) -> Result<[u8; 128]> {
+    if base_edid.len() < 128 {
+        return Err(Win32Error::InvalidInput(
+            "Base EDID must be at least 128 bytes".into(),
+        ));
+    }
+    let mut block = [0u8; 128];
+    block.copy_from_slice(&base_edid[..128]);
+
+    // Pixel clock in 10 kHz units (capped at 655.35 MHz for standard 18-byte EDID DTD)
+    let pclk_10khz = ((timing.pixel_clock_mhz * 100.0).round() as u32).min(0xFFFF) as u16;
+    let mut dtd = [0u8; 18];
+    dtd[0..2].copy_from_slice(&pclk_10khz.to_le_bytes());
+
+    let ha = timing.width;
+    let hb = timing.h_blank;
+    dtd[2] = (ha & 0xFF) as u8;
+    dtd[3] = (hb & 0xFF) as u8;
+    dtd[4] = ((((ha >> 8) & 0x0F) << 4) | ((hb >> 8) & 0x0F)) as u8;
+
+    let va = timing.height;
+    let vb = timing.v_blank;
+    dtd[5] = (va & 0xFF) as u8;
+    dtd[6] = (vb & 0xFF) as u8;
+    dtd[7] = ((((va >> 8) & 0x0F) << 4) | ((vb >> 8) & 0x0F)) as u8;
+
+    let hfp = timing.h_front_porch;
+    let hsw = timing.h_sync;
+    let vfp = timing.v_front_porch;
+    let vsw = timing.v_sync;
+    dtd[8] = (hfp & 0xFF) as u8;
+    dtd[9] = (hsw & 0xFF) as u8;
+    dtd[10] = (((vfp & 0x0F) << 4) | (vsw & 0x0F)) as u8;
+    dtd[11] = ((((hfp >> 8) & 0x03) << 6)
+        | (((hsw >> 8) & 0x03) << 4)
+        | (((vfp >> 4) & 0x03) << 2)
+        | ((vsw >> 4) & 0x03)) as u8;
+
+    // Preserve physical size (mm) from existing DTD0 if available
+    dtd[12] = block[54 + 12];
+    dtd[13] = block[54 + 13];
+    dtd[14] = block[54 + 14];
+    // Digital separate sync (+HSync, -VSync typical for CVT-RB)
+    dtd[17] = 0x1A;
+
+    block[54..72].copy_from_slice(&dtd);
+    fix_edid_checksum(&mut block);
+    Ok(block)
+}
+
+pub fn read_active_monitors_edid() -> Vec<MonitorInfo> {
+    let mut monitors = Vec::new();
+    let base = r"SYSTEM\CurrentControlSet\Enum\DISPLAY";
+    let Ok(ids) = registry::enum_subkeys(RegHive::Hklm, base) else {
+        return monitors;
+    };
+    for mon_id in ids {
+        let mon_path = format!(r"{base}\{mon_id}");
+        let Ok(instances) = registry::enum_subkeys(RegHive::Hklm, &mon_path) else {
+            continue;
+        };
+        for inst_id in instances {
+            let dev_params = format!(r"{mon_path}\{inst_id}\Device Parameters");
+            if let Ok(Some(RegValue::Binary(edid))) =
+                registry::read_value(RegHive::Hklm, &dev_params, "EDID")
+            {
+                let ovr_path = format!(r"{dev_params}\EDID_OVERRIDE");
+                let has_override = registry::key_exists(RegHive::Hklm, &ovr_path);
+                monitors.push(MonitorInfo {
+                    monitor_id: mon_id.clone(),
+                    instance_id: inst_id,
+                    reg_device_params_path: dev_params,
+                    has_edid: !edid.is_empty(),
+                    has_override,
+                    base_edid: edid,
+                });
+            }
+        }
+    }
+    monitors
+}
+
+pub fn write_edid_override(device_params_path: &str, block0: &[u8; 128]) -> Result<()> {
+    let ovr_path = format!(r"{device_params_path}\EDID_OVERRIDE");
+    registry::write_value(RegHive::Hklm, &ovr_path, "0", &RegValue::Binary(block0.to_vec()))
+}
+
+pub fn clear_edid_override(device_params_path: &str) -> Result<()> {
+    let ovr_path = format!(r"{device_params_path}\EDID_OVERRIDE");
+    registry::delete_key_tree(RegHive::Hklm, &ovr_path)
+}
+
+/// Native replacement for CRU's restart64.exe using SetupAPI DIF_PROPERTYCHANGE.
+pub fn hot_restart_gpu_driver() -> Result<usize> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::core::GUID;
+        use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+            SetupDiCallClassInstaller, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+            SetupDiGetClassDevsW, SetupDiSetClassInstallParamsW, DICS_DISABLE, DICS_ENABLE,
+            DICS_FLAG_GLOBAL, DIF_PROPERTYCHANGE, DIGCF_PRESENT, SP_CLASSINSTALL_HEADER,
+            SP_DEVINFO_DATA, SP_PROPCHANGE_PARAMS,
+        };
+
+        // GUID_DEVCLASS_DISPLAY = {4d36e968-e325-11ce-bfc1-08002be10318}
+        let display_guid = GUID {
+            data1: 0x4d36_e968,
+            data2: 0xe325,
+            data3: 0x11ce,
+            data4: [0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18],
+        };
+
+        let dev_info = SetupDiGetClassDevsW(
+            &display_guid,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            DIGCF_PRESENT,
+        );
+        if dev_info == INVALID_HANDLE_VALUE as isize {
+            return Err(Win32Error::Api {
+                api: "SetupDiGetClassDevsW".into(),
+                code: GetLastError(),
+            });
+        }
+
+        let mut restarted = 0usize;
+        let mut idx = 0u32;
+        loop {
+            let mut dev_data: SP_DEVINFO_DATA = std::mem::zeroed();
+            dev_data.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiEnumDeviceInfo(dev_info, idx, &mut dev_data) == 0 {
+                break;
+            }
+            for state in [DICS_DISABLE, DICS_ENABLE] {
+                let mut params = SP_PROPCHANGE_PARAMS {
+                    ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+                        cbSize: std::mem::size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+                        InstallFunction: DIF_PROPERTYCHANGE,
+                    },
+                    StateChange: state,
+                    Scope: DICS_FLAG_GLOBAL,
+                    HwProfile: 0,
+                };
+                if SetupDiSetClassInstallParamsW(
+                    dev_info,
+                    &mut dev_data,
+                    &mut params.ClassInstallHeader,
+                    std::mem::size_of::<SP_PROPCHANGE_PARAMS>() as u32,
+                ) != 0
+                {
+                    let _ = SetupDiCallClassInstaller(
+                        DIF_PROPERTYCHANGE,
+                        dev_info,
+                        &mut dev_data,
+                    );
+                }
+                if state == DICS_DISABLE {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            }
+            restarted += 1;
+            idx += 1;
+        }
+        SetupDiDestroyDeviceInfoList(dev_info);
+        Ok(restarted)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cvt_rb2_and_qft_math_and_edid_checksum() {
+        let timing = calculate_cvt_rb2(1920, 1080, 165.0);
+        assert_eq!(timing.h_total, 2000);
+        assert!(timing.v_total > 1080);
+        assert!(timing.pixel_clock_mhz > 300.0);
+
+        let qft = calculate_qft_lvt(1920, 1080, 240.0, 120.0);
+        assert!(qft.v_total > timing.v_total);
+
+        let mut base = [0u8; 128];
+        base[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+        let ovr = build_edid_override_block(&base, &timing).expect("valid override block");
+        assert!(verify_edid_checksum(&ovr));
+    }
+}

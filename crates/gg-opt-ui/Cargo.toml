@@ -1,0 +1,14 @@
+[package]
+name = "gg-opt-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gg-opt-core = { path = "../gg-opt-core" }
+gg-opt-win32 = { path = "../gg-opt-win32" }
+gg-opt-sysinfo = { path = "../gg-opt-sysinfo" }
+gg-opt-telemetry = { path = "../gg-opt-telemetry" }
+gg-opt-tweaks = { path = "../gg-opt-tweaks" }
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
