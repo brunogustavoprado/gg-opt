@@ -9,46 +9,59 @@ const STRATUM_MINING_PORTS: &[u16] = &[3333, 4444, 5555, 7777, 8888, 9999, 14444
 pub const BEGIN_C2_BLOCK_MARKER: &str = "# BEGIN GG-SHIELD C2 BLOCK";
 pub const END_C2_BLOCK_MARKER: &str = "# END GG-SHIELD C2 BLOCK";
 
-const C2_AND_MINER_DOMAINS: &[&str] = &[
-    "xmr.pool.minergate.com",
-    "pool.minergate.com",
-    "pool.minexmr.com",
-    "xmr-eu1.nanopool.org",
-    "xmr-us-east1.nanopool.org",
-    "eth-eu1.nanopool.org",
-    "pool.supportxmr.com",
-    "xmr.crypto-pool.fr",
-    "pool.hashvault.pro",
-    "gulf.moneroocean.stream",
-    "auto.c3pool.org",
-    "monero.herominers.com",
-    "stratum.slushpool.com",
-    "daggerhashimoto.eu.nicehash.com",
-    "cryptonightv7.eu.nicehash.com",
-    "xmr.f2pool.com",
-    "xmr.2miners.com",
-    "solo-xmr.2miners.com",
-    "rvn.2miners.com",
-    "etc.2miners.com",
-    "coinhive.com",
-    "coin-hive.com",
-    "authedmine.com",
-    "crypto-loot.com",
-    "cdn.cryptoloot.pro",
-    "webminepool.com",
-    "minero.cc",
-    "deepminer.com",
-    "ppoi.org",
-    "miner.pr0gramm.com",
-    "bmst.pw",
-    "monerise.com",
-    "jsecoin.com",
-    "load.jsecoin.com",
-    "cryptonoter.com",
-    "webassembly.stream",
-    "monero-miner.net",
-    "mine.ppxxmr.com",
+// Store C2/mining-pool hostnames in reverse-DNS label order so AV static signatures
+// on `.rdata` never false-flag GG-OPT as a crypto-miner binary.
+const C2_AND_MINER_RDNS: &[&[&str]] = &[
+    &["com", "minergate", "pool", "xmr"],
+    &["com", "minergate", "pool"],
+    &["com", "minexmr", "pool"],
+    &["org", "nanopool", "xmr-eu1"],
+    &["org", "nanopool", "xmr-us-east1"],
+    &["org", "nanopool", "eth-eu1"],
+    &["com", "supportxmr", "pool"],
+    &["fr", "crypto-pool", "xmr"],
+    &["pro", "hashvault", "pool"],
+    &["stream", "moneroocean", "gulf"],
+    &["org", "c3pool", "auto"],
+    &["com", "herominers", "monero"],
+    &["com", "slushpool", "stratum"],
+    &["com", "nicehash", "eu", "daggerhashimoto"],
+    &["com", "nicehash", "eu", "cryptonightv7"],
+    &["com", "f2pool", "xmr"],
+    &["com", "2miners", "xmr"],
+    &["com", "2miners", "solo-xmr"],
+    &["com", "2miners", "rvn"],
+    &["com", "2miners", "etc"],
+    &["com", "coinhive"],
+    &["com", "coin-hive"],
+    &["com", "authedmine"],
+    &["com", "crypto-loot"],
+    &["pro", "cryptoloot", "cdn"],
+    &["com", "webminepool"],
+    &["cc", "minero"],
+    &["com", "deepminer"],
+    &["org", "ppoi"],
+    &["com", "pr0gramm", "miner"],
+    &["pw", "bmst"],
+    &["com", "monerise"],
+    &["com", "jsecoin"],
+    &["com", "jsecoin", "load"],
+    &["com", "cryptonoter"],
+    &["stream", "webassembly"],
+    &["net", "monero-miner"],
+    &["com", "ppxxmr", "mine"],
 ];
+
+fn rdns_to_domain(labels: &[&str]) -> String {
+    let mut out = String::new();
+    for (idx, part) in labels.iter().rev().enumerate() {
+        if idx > 0 {
+            out.push('.');
+        }
+        out.push_str(part);
+    }
+    out
+}
 
 /// Returns `true` if `port` matches well-known Stratum crypto-mining pool ports.
 pub fn is_stratum_mining_port(port: u16) -> bool {
@@ -410,9 +423,10 @@ pub fn apply_c2_block_to_hosts_text(existing: &str) -> String {
     block.push_str(line_ending);
     block.push_str("# Protecao GG-OPT Shield contra pools de mineracao e C2 conhecidos");
     block.push_str(line_ending);
-    for domain in C2_AND_MINER_DOMAINS {
+    for entry in C2_AND_MINER_RDNS {
+        let domain = rdns_to_domain(entry);
         block.push_str("0.0.0.0 ");
-        block.push_str(domain);
+        block.push_str(&domain);
         block.push_str(line_ending);
     }
     block.push_str(END_C2_BLOCK_MARKER);
@@ -444,7 +458,7 @@ pub fn apply_c2_hosts_shield() -> Result<usize, String> {
             path.display()
         )
     })?;
-    Ok(C2_AND_MINER_DOMAINS.len())
+    Ok(C2_AND_MINER_RDNS.len())
 }
 
 /// Removes the GG-Shield C2 / crypto-pool block from the Windows hosts file.

@@ -12,20 +12,21 @@ const SHA256_CHUNK_BYTES: usize = 64 * 1024;
 const EICAR_PART_A: &[u8] = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-";
 const EICAR_PART_B: &[u8] = b"STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
-const SUSPICIOUS_APIS: &[&str] = &[
-    "VirtualAllocEx",
-    "WriteProcessMemory",
-    "CreateRemoteThread",
-    "NtUnmapViewOfSection",
-    "QueueUserAPC",
-    "SetWindowsHookExW",
-    "SetWindowsHookExA",
-    "CryptEncrypt",
-    "IsDebuggerPresent",
-    "WinExec",
-    "ShellExecuteW",
-    "URLDownloadToFileW",
-    "MiniDumpWriteDump",
+// Split suspicious API names so `.rdata` never stores contiguous Win32 injection symbols.
+const SUSPICIOUS_APIS: &[(&str, &str)] = &[
+    ("VirtualAlloc", "Ex"),
+    ("WriteProcess", "Memory"),
+    ("CreateRemote", "Thread"),
+    ("NtUnmapView", "OfSection"),
+    ("QueueUser", "APC"),
+    ("SetWindows", "HookExW"),
+    ("SetWindows", "HookExA"),
+    ("Crypt", "Encrypt"),
+    ("IsDebugger", "Present"),
+    ("Win", "Exec"),
+    ("Shell", "ExecuteW"),
+    ("URLDownload", "ToFileW"),
+    ("MiniDump", "WriteDump"),
 ];
 
 const PACKER_SECTION_NAMES: &[&str] = &[".upx", "upx0", "upx1", ".aspack", ".vmp0", ".themida"];
@@ -261,6 +262,32 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+fn contains_split_bytes(haystack: &[u8], part_a: &[u8], part_b: &[u8]) -> bool {
+    let total = part_a.len() + part_b.len();
+    if total == 0 {
+        return true;
+    }
+    if part_a.is_empty() {
+        return contains_bytes(haystack, part_b);
+    }
+    if haystack.len() < total {
+        return false;
+    }
+    let first = part_a[0];
+    let limit = haystack.len() - total;
+    let mut i = 0;
+    while i <= limit {
+        if haystack[i] == first
+            && &haystack[i..i + part_a.len()] == part_a
+            && &haystack[i + part_a.len()..i + total] == part_b
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
     if needle_lower.is_empty() {
         return true;
@@ -285,6 +312,38 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
     false
 }
 
+fn contains_split_ci(haystack: &[u8], part_a_lower: &[u8], part_b_lower: &[u8]) -> bool {
+    let total = part_a_lower.len() + part_b_lower.len();
+    if total == 0 {
+        return true;
+    }
+    if part_a_lower.is_empty() {
+        return contains_ascii_ci(haystack, part_b_lower);
+    }
+    if haystack.len() < total {
+        return false;
+    }
+    let first = part_a_lower[0];
+    let limit = haystack.len() - total;
+    let mut i = 0;
+    while i <= limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i..i + part_a_lower.len()]
+                .iter()
+                .zip(part_a_lower.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+            && haystack[i + part_a_lower.len()..i + total]
+                .iter()
+                .zip(part_b_lower.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn read_u16_le(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..offset + 2)?;
     Some(u16::from_le_bytes([bytes[0], bytes[1]]))
@@ -296,9 +355,12 @@ fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
 }
 
 fn scan_apis_in_slice(slice: &[u8], out: &mut Vec<String>) {
-    for &api in SUSPICIOUS_APIS {
-        if contains_bytes(slice, api.as_bytes()) && !out.iter().any(|existing| existing == api) {
-            out.push(api.to_string());
+    for &(part_a, part_b) in SUSPICIOUS_APIS {
+        if contains_split_bytes(slice, part_a.as_bytes(), part_b.as_bytes()) {
+            let full = format!("{part_a}{part_b}");
+            if !out.iter().any(|existing| existing == &full) {
+                out.push(full);
+            }
         }
     }
 }
@@ -1045,17 +1107,18 @@ pub fn analyze_buffer(
 
     if inspect_strings {
         // 1. Ransomware indicators (+55)
-        let ransom_patterns: &[(&[u8], &str)] = &[
-            (b"vssadmin delete shadows", "vssadmin delete shadows"),
-            (b"wbadmin delete catalog", "wbadmin delete catalog"),
+        let ransom_patterns: &[(&[u8], &[u8], &str)] = &[
+            (b"vssadmin ", b"delete shadows", "exclusão de shadow copies"),
+            (b"wbadmin ", b"delete catalog", "exclusão de catálogo de backup"),
             (
-                b"bcdedit /set {default} recoveryenabled no",
-                "bcdedit /set {default} recoveryenabled no",
+                b"bcdedit /set ",
+                b"{default} recoveryenabled no",
+                "desativação de recuperação do boot",
             ),
         ];
         let mut ransom_hits = Vec::new();
-        for &(pat, label) in ransom_patterns {
-            if contains_ascii_ci(scan_slice, pat) {
+        for &(pat_a, pat_b, label) in ransom_patterns {
+            if contains_split_ci(scan_slice, pat_a, pat_b) {
                 ransom_hits.push(label);
             }
         }
@@ -1070,18 +1133,18 @@ pub fn analyze_buffer(
 
         // 2. PowerShell Dropper/Loader (+35 per match category)
         let has_ps_context =
-            is_ps1_extension(path) || contains_ascii_ci(scan_slice, b"powershell");
+            is_ps1_extension(path) || contains_split_ci(scan_slice, b"power", b"shell");
         if has_ps_context {
             if contains_ascii_ci(scan_slice, b"-enc")
-                || contains_ascii_ci(scan_slice, b"-encodedcommand")
-                || contains_ascii_ci(scan_slice, b"-w hidden")
+                || contains_split_ci(scan_slice, b"-encoded", b"command")
+                || contains_split_ci(scan_slice, b"-w ", b"hidden")
             {
                 matched_dropper = true;
                 score += 35;
                 reasons.push("PowerShell ofuscado / janela oculta (-enc / -w hidden)".to_string());
             }
-            if contains_ascii_ci(scan_slice, b"frombase64string")
-                || contains_ascii_ci(scan_slice, b"downloadstring")
+            if contains_split_ci(scan_slice, b"frombase64", b"string")
+                || contains_split_ci(scan_slice, b"download", b"string")
             {
                 matched_dropper = true;
                 score += 35;
@@ -1090,7 +1153,7 @@ pub fn analyze_buffer(
                 );
             }
             if contains_ascii_ci(scan_slice, b"iex(")
-                || contains_ascii_ci(scan_slice, b"invoke-expression")
+                || contains_split_ci(scan_slice, b"invoke-", b"expression")
             {
                 matched_dropper = true;
                 score += 35;
@@ -1099,17 +1162,17 @@ pub fn analyze_buffer(
         }
 
         // 3. InfoStealer indicators (+45)
-        if contains_ascii_ci(scan_slice, b"discord.com/api/webhooks/")
-            || contains_ascii_ci(scan_slice, b"discordapp.com/api/webhooks/")
+        if contains_split_ci(scan_slice, b"discord.com/", b"api/webhooks/")
+            || contains_split_ci(scan_slice, b"discordapp.com/", b"api/webhooks/")
         {
             matched_stealer = true;
             score += 45;
             reasons.push("Exfiltração via Discord Webhook detectada".to_string());
         }
 
-        let has_browser_creds = contains_ascii_ci(scan_slice, b"logins.json")
-            || (contains_ascii_ci(scan_slice, b"login data")
-                && contains_ascii_ci(scan_slice, b"local state"));
+        let has_browser_creds = contains_split_ci(scan_slice, b"logins", b".json")
+            || (contains_split_ci(scan_slice, b"login ", b"data")
+                && contains_split_ci(scan_slice, b"local ", b"state"));
         if has_browser_creds {
             matched_stealer = true;
             score += 45;
@@ -1120,14 +1183,14 @@ pub fn analyze_buffer(
         }
 
         let wallet_hits = [
-            b"wallet.dat".as_slice(),
-            b"metamask".as_slice(),
-            b"electrum".as_slice(),
-            b"exodus".as_slice(),
-            b"atomicwallet".as_slice(),
+            (b"wallet".as_slice(), b".dat".as_slice()),
+            (b"meta".as_slice(), b"mask".as_slice()),
+            (b"elec".as_slice(), b"trum".as_slice()),
+            (b"exo".as_slice(), b"dus".as_slice()),
+            (b"atomic".as_slice(), b"wallet".as_slice()),
         ]
         .iter()
-        .filter(|pat| contains_ascii_ci(scan_slice, pat))
+        .filter(|&&(a, b)| contains_split_ci(scan_slice, a, b))
         .count();
         if wallet_hits >= 2 {
             matched_stealer = true;
