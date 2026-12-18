@@ -310,7 +310,8 @@ pub fn steam_mode_titlebar(
     ctx: &egui::Context,
     active_idx: &mut usize,
     modes: &[&str],
-) {
+) -> bool {
+    let mut close_clicked = false;
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     egui::TopBottomPanel::top("custom_titlebar")
@@ -460,7 +461,7 @@ pub fn steam_mode_titlebar(
                         );
                     }
                     if close_resp.clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        close_clicked = true;
                     }
 
                     // Maximize (□)
@@ -512,6 +513,8 @@ pub fn steam_mode_titlebar(
                 });
             });
         });
+
+    close_clicked
 }
 
 /// 240-degree precision radial arc gauge drawn directly via Painter.

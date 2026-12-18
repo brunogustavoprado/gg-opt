@@ -13,6 +13,7 @@ pub mod process;
 pub mod registry;
 pub mod restore;
 pub mod services;
+pub mod tray;
 
 use thiserror::Error;
 

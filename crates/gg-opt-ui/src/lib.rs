@@ -21,7 +21,7 @@ pub fn run_gui() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             theme::apply_carbon_theme(&cc.egui_ctx);
-            Ok(Box::new(app::GgOptApp::new()))
+            Ok(Box::new(app::GgOptApp::new(cc.egui_ctx.clone())))
         }),
     )
 }

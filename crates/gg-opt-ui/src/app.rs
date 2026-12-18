@@ -42,6 +42,7 @@ use gg_opt_win32::process::{
     kill_explorer, launch_explorer, list_processes_detailed, DetailedProcess,
 };
 use gg_opt_win32::restore::create_restore_point;
+use gg_opt_win32::tray::{SystemTrayService, TrayAction};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver};
@@ -255,10 +256,16 @@ pub struct GgOptApp {
     pub overlay_viewport_open: bool,
     pub last_fg_check: Instant,
     pub cached_fg_game: Option<String>,
+    pub tray: SystemTrayService,
+    pub force_quit: bool,
 }
 
 impl GgOptApp {
-    pub fn new() -> Self {
+    pub fn new(ctx: egui::Context) -> Self {
+        let wake_ctx = ctx;
+        let tray = SystemTrayService::start(Box::new(move || {
+            wake_ctx.request_repaint();
+        }));
         let sys = detect_system_context();
         let telemetry = TelemetryService::start();
         let gpu_engine = telemetry.gpu_engine.clone();
@@ -378,6 +385,8 @@ impl GgOptApp {
             overlay_viewport_open: false,
             last_fg_check: Instant::now() - Duration::from_secs(5),
             cached_fg_game: None,
+            tray,
+            force_quit: false,
         };
         app.refresh_running_exes();
         app.refresh_states();
@@ -758,6 +767,35 @@ impl eframe::App for GgOptApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
 
+        // System Tray actions (Open, Toggle HUD, Exit)
+        while let Some(act) = self.tray.try_recv() {
+            match act {
+                TrayAction::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::ToggleOverlay => {
+                    self.overlay_cfg.enabled = !self.overlay_cfg.enabled;
+                    let _ = self.overlay_cfg.save();
+                }
+                TrayAction::ExitApp => {
+                    self.force_quit = true;
+                    if self.overlay_viewport_open {
+                        close_mangohud_viewport(ctx);
+                        self.overlay_viewport_open = false;
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
+        // Intercept OS close (Alt+F4 / taskbar close) to minimize to System Tray unless exiting cleanly
+        if ctx.input(|i| i.viewport().close_requested()) && !self.force_quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
         // Global hotkey listener (works even in-game)
         if poll_hotkey_edge(self.overlay_cfg.hotkey, &mut self.hotkey_was_down) {
             self.overlay_cfg.enabled = !self.overlay_cfg.enabled;
@@ -806,7 +844,11 @@ impl eframe::App for GgOptApp {
             AppMode::Optimization => 0,
             AppMode::Gaming => 1,
         };
-        steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING"]);
+        if steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING"]) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.action_logs
+                .push("GG-OPT minimizado para a Bandeja do Sistema.".into());
+        }
         self.app_mode = if mode_idx == 1 {
             AppMode::Gaming
         } else {
@@ -872,7 +914,7 @@ impl eframe::App for GgOptApp {
                             self.show_logs_drawer = !self.show_logs_drawer;
                         }
                         ui.label(
-                            RichText::new(format!("v4.1  ·  {form_str}"))
+                            RichText::new(format!("v4.3  ·  {form_str}"))
                                 .size(10.5)
                                 .color(TEXT_MUTED),
                         );
