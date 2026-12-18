@@ -37,6 +37,7 @@
     send: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
     copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     image: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
+    trophy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`,
   };
 
   // ---------------- Reactive Client State ----------------
@@ -73,11 +74,14 @@
     shieldSubtab: "overview", // overview | findings | quarantine
     // Green Games
     green: null,
-    greenSubtab: "store", // store | downloads | sources
+    greenSubtab: "store", // store | achievements | downloads | sources
     greenSearch: "",
     greenSelectedId: null,
     greenPage: 0,
     greenCoverCache: new Map(),
+    greenAch: null,
+    greenAchFilter: "all", // all | unlocked | locked
+    greenAchGameId: null,
   };
 
   const esc = (s) =>
@@ -235,6 +239,48 @@
     el.textContent = msg;
     root.appendChild(el);
     setTimeout(() => el.remove(), 3800);
+  }
+
+  function playAchievementChime() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const now = ctx.currentTime;
+      [587.33, 880.0].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + i * 0.11);
+        gain.gain.setValueAtTime(0.0001, now + i * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.09, now + i * 0.11 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.11 + 0.42);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.11);
+        osc.stop(now + i * 0.11 + 0.45);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 900);
+    } catch (_) {}
+  }
+
+  function showAchievementToast(t) {
+    const root = document.getElementById("ach-toast-container");
+    if (!root) return;
+    playAchievementChime();
+    const el = document.createElement("div");
+    el.className = "ach-toast";
+    const pctStr = t.global_pct > 0 ? ` · ${t.global_pct.toFixed(1)}% global` : "";
+    el.innerHTML = `
+      <div class="ach-toast-icon">${SVG.trophy}</div>
+      <div style="min-width:0;flex:1;">
+        <div class="ach-toast-eyebrow">Conquista Desbloqueada</div>
+        <div class="ach-toast-title">${esc(t.display_name || t.api_name)}</div>
+        <div class="ach-toast-sub">${esc(t.game_title || "Green Games")}${pctStr}</div>
+      </div>
+    `;
+    root.appendChild(el);
+    setTimeout(() => el.remove(), 6000);
   }
 
   function showModal(html, onBind) {
@@ -1456,16 +1502,125 @@
   }
 
   // ============================================================================
-  // RENDER TAB 5: GREEN GAMES (STEAM STORE x BIT-TORRENT EMBEDDED)
+  // RENDER TAB 5: GREEN GAMES (STEAM STORE x BIT-TORRENT EMBEDDED + ACHIEVEMENTS)
   // ============================================================================
   function renderGreenGames(ws) {
-    const gr = state.green || { games: [], installed: {}, downloads: {}, catalog_url: "", local_json_path: "", download_dir: "", syncing: false, sample_json: "" };
+    const gr = state.green || { games: [], installed: {}, downloads: {}, download_dir: "", syncing: false, achievements_summary: {} };
     const dls = Object.values(gr.downloads || {});
     const activeDlCount = dls.filter((d) => ["downloading", "fetching", "paused"].includes(d.state)).length;
     const totalDownBps = dls.filter((d) => d.state === "downloading").reduce((a, b) => a + (b.download_speed_bps || 0), 0);
+    const achSummary = gr.achievements_summary || {};
+    let totalAchUnlocked = 0;
+    let totalAchAll = 0;
+    Object.values(achSummary).forEach((pair) => {
+      if (Array.isArray(pair)) {
+        totalAchUnlocked += pair[0] || 0;
+        totalAchAll += pair[1] || 0;
+      }
+    });
+
+    const allGames = gr.games || [];
+    const selectedGame =
+      allGames.find((g) => g.id === (state.greenAchGameId || state.greenSelectedId)) ||
+      allGames.find((g) => Boolean((gr.installed || {})[g.id])) ||
+      allGames[0] ||
+      null;
 
     let bodyHtml = "";
-    if (state.greenSubtab === "downloads") {
+    if (state.greenSubtab === "achievements") {
+      const ach = state.greenAch;
+      const items = (ach && ach.items) || [];
+      const filteredItems = items.filter((it) => {
+        if (state.greenAchFilter === "unlocked") return it.unlocked;
+        if (state.greenAchFilter === "locked") return !it.unlocked;
+        return true;
+      });
+      const pct = ach ? Math.round(ach.pct || 0) : 0;
+      const saveCount = ach && Array.isArray(ach.save_paths_found) ? ach.save_paths_found.length : 0;
+
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group">
+            <div class="page-icon green">${SVG.trophy}</div>
+            <div>
+              <div class="page-title">Conquistas Steam Automáticas</div>
+              <div class="page-subtitle">Busca conquistas da Steam pelo título do catálogo e sincroniza automaticamente com o save local do jogador.</div>
+            </div>
+          </div>
+          ${selectedGame ? `
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="gr-ach-select" class="input-field" style="width:230px;">
+                ${allGames.map((g) => `<option value="${esc(g.id)}" ${selectedGame.id === g.id ? "selected" : ""}>${esc(g.title)}</option>`).join("")}
+              </select>
+              <button class="btn btn-emerald" id="btn-gr-ach-sync">${SVG.refresh}<span>Sincronizar Save</span></button>
+            </div>
+          ` : ""}
+        </div>
+
+        ${!selectedGame ? `
+          <div class="card" style="color:var(--text-secondary);">
+            Nenhum jogo carregado ainda. Sincronize o catálogo oficial Green Cloud para visualizar e monitorar conquistas automaticamente.
+          </div>
+        ` : `
+          <div class="card card-emerald ach-summary-card">
+            <div class="ach-summary-top">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                  <strong style="font-size:16px;">${esc(selectedGame.title)}</strong>
+                  ${ach && ach.app_id ? `<span class="pill-badge ok">Steam AppID ${ach.app_id}</span>` : `<span class="pill-badge">${ach && ach.loading ? "Buscando na Steam..." : "Aguardando schema Steam"}</span>`}
+                  <span class="pill-badge ${saveCount > 0 ? "ok" : ""}">${saveCount > 0 ? `${saveCount} save(s) sincronizado(s)` : "Monitorando pasta de saves"}</span>
+                </div>
+                <div style="font-size:12px;color:var(--text-secondary);">
+                  ${ach ? `${ach.unlocked_count} de ${ach.total} conquistas desbloqueadas · Monitoramento ativo em segundo plano (3s)` : "Carregando conquistas..."}
+                </div>
+              </div>
+              <div class="ach-pct-big">${pct}%</div>
+            </div>
+            <div class="progress-track"><div class="progress-fill green" style="width:${Math.min(100, pct)}%"></div></div>
+            ${saveCount > 0 ? `<div style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Save: ${esc(ach.save_paths_found[0])}</div>` : ""}
+          </div>
+
+          <div class="ach-filter-row">
+            <div style="display:flex;gap:8px;">
+              <button class="btn ${state.greenAchFilter === "all" ? "btn-emerald" : ""}" data-ach-filter="all">Todas (${items.length})</button>
+              <button class="btn ${state.greenAchFilter === "unlocked" ? "btn-emerald" : ""}" data-ach-filter="unlocked">Desbloqueadas (${items.filter((x) => x.unlocked).length})</button>
+              <button class="btn ${state.greenAchFilter === "locked" ? "btn-emerald" : ""}" data-ach-filter="locked">Bloqueadas (${items.filter((x) => !x.unlocked).length})</button>
+            </div>
+          </div>
+
+          ${ach && ach.loading && items.length === 0 ? `
+            <div class="card" style="color:var(--text-secondary);">Consultando conquistas públicas na Steam para <strong>${esc(selectedGame.title)}</strong>...</div>
+          ` : filteredItems.length === 0 ? `
+            <div class="card" style="color:var(--text-muted);">
+              ${items.length === 0 ? "Nenhuma conquista pública encontrada para este título ainda. Clique em Sincronizar Save para tentar novamente." : "Nenhuma conquista neste filtro."}
+            </div>
+          ` : `
+            <div class="ach-grid">
+              ${filteredItems.map((it) => {
+                const isRare = it.global_pct > 0 && it.global_pct < 10;
+                const unlockedDate = it.unlocked && it.unlocked_unix > 0
+                  ? new Date(it.unlocked_unix * 1000).toLocaleDateString("pt-BR")
+                  : "";
+                return `
+                  <div class="ach-card ${it.unlocked ? "unlocked" : "locked"}">
+                    <div class="ach-icon">${SVG.trophy}</div>
+                    <div class="ach-info">
+                      <div class="ach-title" title="${esc(it.display_name)}">${esc(it.display_name)}</div>
+                      <div class="ach-desc" title="${esc(it.description || it.api_name)}">${esc(it.description || it.api_name)}</div>
+                      <div class="ach-meta">
+                        <span>${it.global_pct > 0 ? `${it.global_pct.toFixed(1)}% dos jogadores` : "Conquista local"}</span>
+                        ${isRare ? `<span class="ach-rare-tag">RARA</span>` : ""}
+                        ${it.unlocked ? `<span style="color:var(--emerald);margin-left:auto;">${unlockedDate ? `Liberada ${unlockedDate}` : "Liberada"}</span>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          `}
+        `}
+      `;
+    } else if (state.greenSubtab === "downloads") {
       bodyHtml = `
         <div class="page-header"><div class="page-title-group"><div class="page-icon green">${SVG.download}</div><div><div class="page-title">Downloads BitTorrent (${dls.length})</div><div class="page-subtitle">Motor P2P embarcado — sem cliente externo necessário.</div></div></div></div>
         ${dls.length === 0 ? `<div class="card" style="color:var(--text-muted)">Nenhum download iniciado.</div>` : dls.map((d) => `
@@ -1487,28 +1642,13 @@
       `;
     } else if (state.greenSubtab === "sources") {
       bodyHtml = `
-        <div class="page-header"><div class="page-title-group"><div class="page-icon green">${SVG.globe}</div><div><div class="page-title">Fonte JSON & Pasta</div><div class="page-subtitle">Conectado ao Supabase Cloud Secret por padrão (URL protegida no servidor).</div></div></div></div>
+        <div class="page-header"><div class="page-title-group"><div class="page-icon green">${SVG.folder}</div><div><div class="page-title">Pasta & Cloud</div><div class="page-subtitle">Catálogo sincronizado automaticamente via Green Cloud Oficial.</div></div></div></div>
         ${gr.last_sync_status ? `<div class="card" style="padding:12px 16px;color:var(--emerald);font-size:12px;">${esc(gr.last_sync_status)}</div>` : ""}
         <div class="card card-emerald">
-          <h3 style="margin-bottom:4px;">Catálogo Padrão (Supabase Cloud Secret)</h3>
-          <p style="color:var(--text-secondary);font-size:12px;margin-bottom:12px;">A URL do catálogo fica oculta no servidor via Edge Function <code>green-catalog</code> + Secret <code>GREEN_CATALOG_URL</code>.</p>
+          <h3 style="margin-bottom:4px;">Catálogo Oficial Green Cloud</h3>
+          <p style="color:var(--text-secondary);font-size:12px;margin-bottom:12px;">Os jogos do estúdio são atualizados diretamente da nuvem oficial com conquistas e capas automáticas.</p>
           <div style="display:flex;gap:8px;">
-            <button class="btn btn-emerald" id="btn-gr-cloud">${gr.syncing ? "Sincronizando..." : "Sincronizar Cloud"}</button>
-            ${gr.catalog_url ? `<button class="btn" id="btn-gr-default">Voltar ao Padrão</button>` : ""}
-          </div>
-        </div>
-        <div class="card">
-          <h3 style="margin-bottom:8px;">URL Personalizada (Opcional)</h3>
-          <div style="display:flex;gap:8px;">
-            <input id="gr-url-inp" class="input-field" value="${esc(gr.catalog_url)}" placeholder="https://exemplo.com/catalogo.json" />
-            <button class="btn btn-primary" id="btn-gr-url">Sincronizar URL</button>
-          </div>
-        </div>
-        <div class="card">
-          <h3 style="margin-bottom:8px;">Arquivo JSON Local</h3>
-          <div style="display:flex;gap:8px;">
-            <input id="gr-local-inp" class="input-field" value="${esc(gr.local_json_path)}" placeholder="C:\\Users\\Voce\\Desktop\\jogos.json" />
-            <button class="btn" id="btn-gr-local">Carregar Local</button>
+            <button class="btn btn-emerald" id="btn-gr-cloud">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Atualizar Catálogo Agora"}</span></button>
           </div>
         </div>
         <div class="card">
@@ -1522,7 +1662,7 @@
       `;
     } else {
       const q = state.greenSearch.trim().toLowerCase();
-      const filtered = (gr.games || []).filter((g) => !q || `${g.title} ${g.author} ${g.genre}`.toLowerCase().includes(q));
+      const filtered = allGames.filter((g) => !q || `${g.title} ${g.author} ${g.genre}`.toLowerCase().includes(q));
       const PAGE_SIZE = 36;
       const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
       if (state.greenPage >= totalPages) state.greenPage = 0;
@@ -1530,10 +1670,11 @@
       const hero = filtered.find((g) => g.id === state.greenSelectedId) || filtered[0] || null;
       const heroInst = hero ? gr.installed[hero.id] : null;
       const heroDl = hero ? gr.downloads[hero.id] : null;
+      const heroAchPair = hero ? achSummary[hero.id] : null;
 
       bodyHtml = `
         <div class="page-header">
-          <div class="page-title-group"><div class="page-icon green">${SVG.gamepad}</div><div><div class="page-title">Green Games</div><div class="page-subtitle">Catálogo estilo Steam com download BitTorrent embutido e capas automáticas.</div></div></div>
+          <div class="page-title-group"><div class="page-icon green">${SVG.gamepad}</div><div><div class="page-title">Green Games</div><div class="page-subtitle">Catálogo oficial com download BitTorrent embutido, capas e conquistas Steam automáticas.</div></div></div>
           <div style="display:flex;gap:8px;align-items:center;">
             <div class="search-box" style="width:240px">${SVG.search}<input id="gr-search" placeholder="Buscar no catálogo..." value="${esc(state.greenSearch)}" /></div>
             <button class="btn btn-emerald" id="btn-gr-sync-top">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar"}</span></button>
@@ -1553,6 +1694,7 @@
                   ${hero.size ? `<span class="pill-badge">${esc(hero.size)}</span>` : ""}
                   ${hero.author ? `<span class="pill-badge">${esc(hero.author)}</span>` : ""}
                   ${hero.upload_date ? `<span class="pill-badge">${esc(fmtDate(hero.upload_date))}</span>` : ""}
+                  ${heroAchPair && heroAchPair[1] > 0 ? `<span class="pill-badge ok">${heroAchPair[0]} / ${heroAchPair[1]} Conquistas</span>` : ""}
                 </div>
                 <h2 class="hero-headline" style="margin-bottom:6px;">${esc(hero.title)}</h2>
                 ${hero.description ? `<p class="hero-desc">${esc(hero.description)}</p>` : ""}
@@ -1563,19 +1705,23 @@
                   </div>
                 ` : ""}
               </div>
-              <div style="display:flex;gap:8px;margin-top:14px;">
+              <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;">
                 ${heroInst ? `
                   <button class="btn btn-emerald" data-glaunch="${esc(hero.id)}">${SVG.play}<span>JOGAR</span></button>
+                  <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn" data-gfolder="${esc(hero.id)}">${SVG.folder}<span>Abrir Pasta</span></button>
                   <button class="btn btn-danger" data-guninstall="${esc(hero.id)}">Desinstalar</button>
                 ` : heroDl && ["downloading", "fetching"].includes(heroDl.state) ? `
                   <button class="btn" data-gpause="${esc(hero.id)}">${SVG.pause}<span>Pausar</span></button>
+                  <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
                 ` : heroDl && heroDl.state === "paused" ? `
                   <button class="btn btn-emerald" data-gresume="${esc(hero.id)}">${SVG.play}<span>Retomar</span></button>
+                  <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
                 ` : `
                   <button class="btn btn-emerald" data-gstart="${esc(hero.id)}">${SVG.download}<span>BAIXAR AGORA</span></button>
+                  <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                 `}
               </div>
             </div>
@@ -1611,11 +1757,11 @@
           <section class="cinema-hero green-store-hero">
             <div>
               <div class="hero-eyebrow">${SVG.gamepad}<span>GREEN GAMES · EMBEDDED BIT-TORRENT ENGINE</span></div>
-              <div class="hero-headline">Sua Loja Steam com Magnet Nativo</div>
-              <div class="hero-desc">${esc(gr.last_sync_status || "Conectado ao Supabase Cloud Secret por padrão. Clique para sincronizar o catálogo ou informe um JSON local.")}</div>
+              <div class="hero-headline">Sua Loja Oficial com Conquistas Automáticas</div>
+              <div class="hero-desc">${esc(gr.last_sync_status || "Conectado ao Catálogo Oficial Green Cloud. Clique para sincronizar os jogos disponíveis.")}</div>
               <div style="display:flex;gap:10px;margin-top:16px;">
                 <button class="btn btn-emerald" id="btn-gr-cloud-empty">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar Catálogo Cloud"}</span></button>
-                <button class="btn" id="btn-gr-go-src">${SVG.globe}<span>Fonte JSON & Pasta</span></button>
+                <button class="btn" id="btn-gr-go-src">${SVG.folder}<span>Pasta & Cloud</span></button>
               </div>
             </div>
           </section>
@@ -1643,9 +1789,10 @@
       <div class="split-layout">
         <aside class="side-nav">
           <div class="side-group-title">Green Games</div>
-          <button class="side-item ${state.greenSubtab === "store" ? "active-green" : ""}" data-gr-tab="store">${SVG.gamepad}<span>Loja & Catálogo</span><span class="side-badge">${(gr.games || []).length}</span></button>
+          <button class="side-item ${state.greenSubtab === "store" ? "active-green" : ""}" data-gr-tab="store">${SVG.gamepad}<span>Loja & Catálogo</span><span class="side-badge">${allGames.length}</span></button>
+          <button class="side-item ${state.greenSubtab === "achievements" ? "active-green" : ""}" data-gr-tab="achievements">${SVG.trophy}<span>Conquistas</span>${totalAchAll > 0 ? `<span class="side-badge">${totalAchUnlocked}/${totalAchAll}</span>` : ""}</button>
           <button class="side-item ${state.greenSubtab === "downloads" ? "active-green" : ""}" data-gr-tab="downloads">${SVG.download}<span>Downloads</span>${activeDlCount ? `<span class="side-badge">${activeDlCount}</span>` : ""}</button>
-          <button class="side-item ${state.greenSubtab === "sources" ? "active-green" : ""}" data-gr-tab="sources">${SVG.globe}<span>Fonte JSON & Pasta</span></button>
+          <button class="side-item ${state.greenSubtab === "sources" ? "active-green" : ""}" data-gr-tab="sources">${SVG.folder}<span>Pasta & Cloud</span></button>
           <div style="margin-top:auto;" class="card">
             <div class="stat-label">BitTorrent Engine</div>
             <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">${Object.keys(gr.installed || {}).length} instalado(s)</div>
@@ -1656,8 +1803,46 @@
       </div>
     `;
 
-    ws.querySelectorAll("[data-gr-tab]").forEach((b) => { b.onclick = () => { state.greenSubtab = b.dataset.grTab; renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gr-tab]").forEach((b) => {
+      b.onclick = async () => {
+        state.greenSubtab = b.dataset.grTab;
+        if (state.greenSubtab === "achievements" && selectedGame) {
+          state.greenAchGameId = selectedGame.id;
+          await refreshGreenAchievements(selectedGame.id, selectedGame.title);
+        }
+        renderWorkspace();
+      };
+    });
     ws.querySelectorAll("[data-gselect]").forEach((c) => { c.onclick = () => { state.greenSelectedId = c.dataset.gselect; renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gach]").forEach((b) => {
+      b.onclick = async () => {
+        state.greenAchGameId = b.dataset.gach;
+        state.greenSubtab = "achievements";
+        await refreshGreenAchievements(b.dataset.gach, b.dataset.gachTitle || "");
+        renderWorkspace();
+      };
+    });
+    ws.querySelectorAll("[data-ach-filter]").forEach((b) => {
+      b.onclick = () => { state.greenAchFilter = b.dataset.achFilter; renderWorkspace(); };
+    });
+    const achSel = document.getElementById("gr-ach-select");
+    if (achSel) achSel.onchange = async () => {
+      const g = allGames.find((x) => x.id === achSel.value);
+      if (g) {
+        state.greenAchGameId = g.id;
+        await refreshGreenAchievements(g.id, g.title);
+        renderWorkspace();
+      }
+    };
+    const achSyncBtn = document.getElementById("btn-gr-ach-sync");
+    if (achSyncBtn && selectedGame) achSyncBtn.onclick = async () => {
+      const snap = await invoke("green_sync_achievements_cmd", { gameId: selectedGame.id, title: selectedGame.title });
+      if (snap) state.greenAch = snap;
+      await refreshGreen();
+      renderWorkspace();
+      toast("Saves verificados e conquistas sincronizadas.");
+    };
+
     ws.querySelectorAll("[data-gstart]").forEach((b) => { b.onclick = async () => { await invoke("green_start_download_cmd", { gameId: b.dataset.gstart }); await refreshGreen(); renderWorkspace(); }; });
     ws.querySelectorAll("[data-gpause]").forEach((b) => { b.onclick = async () => { await invoke("green_pause_download_cmd", { gameId: b.dataset.gpause }); await refreshGreen(); renderWorkspace(); }; });
     ws.querySelectorAll("[data-gresume]").forEach((b) => { b.onclick = async () => { await invoke("green_resume_download_cmd", { gameId: b.dataset.gresume }); await refreshGreen(); renderWorkspace(); }; });
@@ -1682,12 +1867,6 @@
     if (cloudBtn) cloudBtn.onclick = syncCloud;
     const goSrc = document.getElementById("btn-gr-go-src");
     if (goSrc) goSrc.onclick = () => { state.greenSubtab = "sources"; renderWorkspace(); };
-    const defBtn = document.getElementById("btn-gr-default");
-    if (defBtn) defBtn.onclick = async () => { await invoke("green_use_cloud_default_cmd"); await refreshGreen(); renderWorkspace(); };
-    const urlBtn = document.getElementById("btn-gr-url");
-    if (urlBtn) urlBtn.onclick = async () => { await invoke("green_sync_url_cmd", { url: document.getElementById("gr-url-inp").value }); await refreshGreen(); renderWorkspace(); };
-    const locBtn = document.getElementById("btn-gr-local");
-    if (locBtn) locBtn.onclick = async () => { await invoke("green_load_local_cmd", { path: document.getElementById("gr-local-inp").value }); await refreshGreen(); renderWorkspace(); };
     const dirBtn = document.getElementById("btn-gr-dir");
     if (dirBtn) dirBtn.onclick = async () => { await invoke("green_set_download_dir_cmd", { dir: document.getElementById("gr-dir-inp").value }); await refreshGreen(); toast("Pasta de downloads salva."); };
     const openDir = document.getElementById("btn-gr-open-dir");
@@ -1751,6 +1930,11 @@
   async function refreshSpeake() { const s = await invoke("speake_snapshot_cmd"); if (s) state.speake = s; }
   async function refreshShield() { const s = await invoke("shield_snapshot_cmd"); if (s) state.shield = s; }
   async function refreshGreen() { const s = await invoke("green_snapshot_cmd"); if (s) state.green = s; }
+  async function refreshGreenAchievements(gameId, title) {
+    if (!gameId) return;
+    const snap = await invoke("green_get_achievements_cmd", { gameId, title: title || "" });
+    if (snap) state.greenAch = snap;
+  }
 
   // ---------------- Titlebar & Window Controls ----------------
   document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -1813,12 +1997,30 @@
         x.classList.toggle("active", x.dataset.tab === reqTab);
       });
     }
+    const reqSub = params.get("subtab");
+    if (reqTab === "greengames" && reqSub && ["store", "achievements", "downloads", "sources"].includes(reqSub)) {
+      state.greenSubtab = reqSub;
+    }
     renderWorkspace();
     await refreshOverview();
     await loadGames();
     setTimeout(loadGames, 1800);
 
     setInterval(refreshOverview, 800);
+    // Global live Steam-style Achievement Unlock Toast poller (works on any tab)
+    setInterval(async () => {
+      const toasts = await invoke("green_poll_achievement_toasts_cmd");
+      if (Array.isArray(toasts) && toasts.length > 0) {
+        toasts.forEach((t) => showAchievementToast(t));
+        if (state.activeTab === "greengames" && state.greenSubtab === "achievements" && state.greenAchGameId) {
+          const g = (state.green?.games || []).find((x) => x.id === state.greenAchGameId);
+          if (g) {
+            await refreshGreenAchievements(g.id, g.title);
+            renderWorkspace();
+          }
+        }
+      }
+    }, 2500);
     setInterval(async () => {
       if (
         state.activeTab === "speake" &&
@@ -1839,9 +2041,17 @@
       } else if (state.activeTab === "shield" && state.shield?.scan?.running) {
         await refreshShield();
         renderWorkspace();
-      } else if (state.activeTab === "greengames" && !document.activeElement?.matches("input")) {
+      } else if (state.activeTab === "greengames" && !document.activeElement?.matches("input,select")) {
         await refreshGreen();
-        if (state.greenSubtab === "downloads" || state.green?.syncing) renderWorkspace();
+        if (state.greenSubtab === "achievements" && state.greenAchGameId && state.greenAch?.loading) {
+          const g = (state.green?.games || []).find((x) => x.id === state.greenAchGameId);
+          if (g) {
+            await refreshGreenAchievements(g.id, g.title);
+            renderWorkspace();
+          }
+        } else if (state.greenSubtab === "downloads" || state.green?.syncing) {
+          renderWorkspace();
+        }
       }
     }, 1500);
   }

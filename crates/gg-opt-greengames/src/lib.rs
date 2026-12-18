@@ -1,3 +1,6 @@
+pub mod achievements;
+
+use achievements::{AchievementUnlockToast, AchievementsManager, GameAchievementsSnapshot};
 use gg_opt_win32::game_scanner::{launch_game, open_install_folder, DetectedGame, GamePlatform};
 use gg_opt_win32::speake::winhttp_download_bytes;
 use librqbit::api::TorrentIdOrHash;
@@ -480,6 +483,7 @@ pub struct GreenGamesService {
     shared: Arc<Mutex<GreenGamesShared>>,
     cmd_tx: UnboundedSender<EngineCmd>,
     wake_cb: Arc<dyn Fn() + Send + Sync>,
+    achievements: Arc<AchievementsManager>,
 }
 
 impl GreenGamesService {
@@ -531,23 +535,49 @@ impl GreenGamesService {
                 run_torrent_runtime(bg_shared, bg_wake, cmd_rx);
             });
 
+        let achievements = Arc::new(AchievementsManager::new());
+
+        // Background achievement watcher: monitors installed games' save/achievement files every 3s
+        let watch_shared = Arc::clone(&shared);
+        let watch_ach = Arc::clone(&achievements);
+        let _ = std::thread::Builder::new()
+            .name("gg-opt-green-ach-watch".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(3));
+                let targets: Vec<(String, String, Option<String>)> =
+                    if let Ok(g) = watch_shared.lock() {
+                        g.persist
+                            .installed
+                            .values()
+                            .map(|inst| {
+                                let title = g
+                                    .persist
+                                    .cached_games
+                                    .iter()
+                                    .find(|x| x.id == inst.game_id)
+                                    .map(|x| x.title.clone())
+                                    .unwrap_or_else(|| inst.game_id.clone());
+                                (inst.game_id.clone(), title, Some(inst.install_dir.clone()))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                for (gid, title, dir) in targets {
+                    watch_ach.ensure_schema_async(&gid, &title, dir.clone());
+                    watch_ach.sync_game_saves(&gid, &title, dir.as_deref(), true);
+                }
+            });
+
         let svc = Self {
             shared,
             cmd_tx,
             wake_cb: wake_arc,
+            achievements,
         };
 
-        // If a remote URL is saved, refresh from it; else if no local JSON is set, refresh from Green Cloud.
-        let (initial_url, initial_local) = svc
-            .shared
-            .lock()
-            .map(|g| (g.persist.catalog_url.clone(), g.persist.local_json_path.clone()))
-            .unwrap_or_default();
-        if initial_url.trim().starts_with("https://") {
-            svc.sync_from_url(&initial_url);
-        } else if initial_local.trim().is_empty() {
-            svc.sync_from_cloud();
-        }
+        // Always sync official Green Cloud catalog on startup
+        svc.sync_from_cloud();
 
         svc
     }
@@ -897,6 +927,39 @@ impl GreenGamesService {
         (self.wake_cb)();
     }
 
+    pub fn achievements_for_game(&self, game_id: &str, title: &str) -> GameAchievementsSnapshot {
+        let install_dir = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|g| g.persist.installed.get(game_id).map(|i| i.install_dir.clone()));
+        self.achievements
+            .ensure_schema_async(game_id, title, install_dir.clone());
+        self.achievements
+            .sync_game_saves(game_id, title, install_dir.as_deref(), false);
+        self.achievements.snapshot_for_game(game_id)
+    }
+
+    pub fn sync_achievements_now(&self, game_id: &str, title: &str) -> usize {
+        let install_dir = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|g| g.persist.installed.get(game_id).map(|i| i.install_dir.clone()));
+        self.achievements
+            .ensure_schema_async(game_id, title, install_dir.clone());
+        self.achievements
+            .sync_game_saves(game_id, title, install_dir.as_deref(), true)
+    }
+
+    pub fn achievements_summary(&self) -> HashMap<String, (usize, usize)> {
+        self.achievements.summary_counts()
+    }
+
+    pub fn drain_achievement_toasts(&self) -> Vec<AchievementUnlockToast> {
+        self.achievements.drain_unlock_toasts()
+    }
+
     /// Returns cached cover image file path if available on disk; otherwise starts an async download
     /// (using explicit `cover_url` first, or automatic Steam Store 600x900 cover lookup by `title`).
     pub fn ensure_cover_path(
@@ -1131,6 +1194,23 @@ fn query_steam_store(term: &str) -> Option<SteamSearchItem> {
     }
     let parsed: SteamSearchResp = serde_json::from_slice(&bytes).ok()?;
     parsed.items.into_iter().next()
+}
+
+pub(crate) fn lookup_steam_app_id(title: &str) -> Option<u64> {
+    let cleaned = clean_title_for_cover_search(title);
+    let mut item = query_steam_store(&cleaned);
+    if item.is_none() {
+        if let Some(short) = cleaned
+            .split(':')
+            .next()
+            .or_else(|| cleaned.split(" - ").next())
+            .map(|s| s.trim())
+            .filter(|s| s.len() >= 3 && *s != cleaned.as_str())
+        {
+            item = query_steam_store(short);
+        }
+    }
+    item.map(|i| i.id)
 }
 
 fn fetch_steam_cover_by_title(title: &str) -> Option<Vec<u8>> {

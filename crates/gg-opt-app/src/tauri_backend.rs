@@ -1123,6 +1123,7 @@ fn green_snapshot_cmd(state: State<'_, AppState>) -> serde_json::Value {
         "download_dir": s.download_dir,
         "last_sync_status": s.last_sync_status,
         "syncing": s.syncing,
+        "achievements_summary": state.green_games.achievements_summary(),
         "sample_json": SAMPLE_CATALOG_JSON,
     })
 }
@@ -1202,6 +1203,31 @@ fn green_get_cover_cmd(
         .green_games
         .ensure_cover_path(&game_id, &title, &cover_url)
         .and_then(|p| file_to_data_uri(&p))
+}
+
+#[tauri::command]
+fn green_get_achievements_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+    title: String,
+) -> serde_json::Value {
+    let snap = state.green_games.achievements_for_game(&game_id, &title);
+    serde_json::to_value(snap).unwrap_or(serde_json::Value::Null)
+}
+
+#[tauri::command]
+fn green_sync_achievements_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+    title: String,
+) -> usize {
+    state.green_games.sync_achievements_now(&game_id, &title)
+}
+
+#[tauri::command]
+fn green_poll_achievement_toasts_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    let list = state.green_games.drain_achievement_toasts();
+    serde_json::to_value(list).unwrap_or_else(|_| serde_json::json!([]))
 }
 
 // ---------------------------------------------------------------------------
@@ -1334,6 +1360,9 @@ pub fn run_tauri_app() -> Result<(), String> {
             green_open_folder_cmd,
             green_uninstall_cmd,
             green_get_cover_cmd,
+            green_get_achievements_cmd,
+            green_sync_achievements_cmd,
+            green_poll_achievement_toasts_cmd,
         ])
         .run(tauri::generate_context!())
         .map_err(|e| e.to_string())
