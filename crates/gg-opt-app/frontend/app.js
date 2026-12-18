@@ -82,6 +82,7 @@
     greenAch: null,
     greenAchFilter: "all", // all | unlocked | locked
     greenAchGameId: null,
+    greenDlModalGameId: null,
   };
 
   const esc = (s) =>
@@ -120,6 +121,25 @@
     const m = Math.floor(s / 60);
     const r = s % 60;
     return `${m}:${String(r).padStart(2, "0")}`;
+  };
+
+  const fmtEta = (secs) => {
+    if (!secs || !Number.isFinite(secs) || secs <= 0) return "--";
+    const s = Math.round(secs);
+    if (s >= 3600) return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+    if (s >= 60) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+    return `${s}s`;
+  };
+
+  const parseSizeText = (raw) => {
+    const cleaned = String(raw || "").trim().replace(",", ".");
+    const m = cleaned.match(/([\d.]+)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)?/i);
+    if (!m) return 0;
+    const v = parseFloat(m[1]);
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    const u = (m[2] || "b").toUpperCase();
+    const mult = u.startsWith("T") ? 1024 ** 4 : u.startsWith("G") ? 1024 ** 3 : u.startsWith("M") ? 1024 ** 2 : u.startsWith("K") ? 1024 : 1;
+    return Math.round(v * mult);
   };
 
   function parseChatMedia(rawText) {
@@ -283,9 +303,9 @@
     setTimeout(() => el.remove(), 6000);
   }
 
-  function showModal(html, onBind) {
+  function showModal(html, onBind, wide = false) {
     const root = document.getElementById("modal-root");
-    root.innerHTML = `<div class="modal-box">${html}</div>`;
+    root.innerHTML = `<div class="modal-box${wide ? " modal-wide" : ""}">${html}</div>`;
     root.classList.remove("hidden");
     root.onclick = (e) => {
       if (e.target === root) closeModal();
@@ -294,6 +314,7 @@
   }
 
   function closeModal() {
+    state.greenDlModalGameId = null;
     const root = document.getElementById("modal-root");
     root.classList.add("hidden");
     root.innerHTML = "";
@@ -343,6 +364,7 @@
     if (platformKey === "steam") return `<div class="platform-badge steam" title="Steam">${SVG.steam}</div>`;
     if (platformKey === "xbox") return `<div class="platform-badge xbox" title="Xbox">${SVG.xbox}</div>`;
     if (platformKey === "epic") return `<div class="platform-badge epic" title="Epic Games">${SVG.epic}</div>`;
+    if (platformKey === "green") return `<div class="platform-badge green" title="Green Games">${SVG.gamepad}</div>`;
     const ch = (platformKey || "G")[0].toUpperCase();
     return `<div class="platform-badge" title="${esc(platformKey)}"><span style="font-size:10px;font-weight:800">${esc(ch)}</span></div>`;
   }
@@ -394,7 +416,7 @@
     const q = state.gameSearch.trim().toLowerCase();
     const filtered = state.games.filter((g) => {
       if (state.gameFilter === "favorites" && !g.favorite) return false;
-      if (["steam", "epic", "xbox"].includes(state.gameFilter) && g.platform_key !== state.gameFilter) return false;
+      if (["steam", "epic", "xbox", "green"].includes(state.gameFilter) && g.platform_key !== state.gameFilter) return false;
       if (q && !`${g.title} ${g.platform}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -434,6 +456,7 @@
             <button class="filter-pill ${state.gameFilter === "steam" ? "active" : ""}" data-gf="steam">${SVG.steam}<span>Steam</span></button>
             <button class="filter-pill ${state.gameFilter === "epic" ? "active" : ""}" data-gf="epic">${SVG.epic}<span>Epic Games</span></button>
             <button class="filter-pill ${state.gameFilter === "xbox" ? "active" : ""}" data-gf="xbox">${SVG.xbox}<span>Xbox</span></button>
+            <button class="filter-pill ${state.gameFilter === "green" ? "active" : ""}" data-gf="green">${SVG.gamepad}<span>Green Games</span></button>
             <button class="filter-pill ${state.gameFilter === "favorites" ? "active" : ""}" data-gf="favorites">${SVG.star}<span>Favoritos</span></button>
           </div>
         </section>
@@ -464,9 +487,10 @@
                     </div>
                     <div class="game-card-body">
                       <div class="game-card-title" title="${esc(g.title)}">${esc(g.title)}</div>
-                      <div class="game-card-sub">${esc(g.size_bytes > 0 ? g.size_label : g.platform)}</div>
+                      <div class="game-card-sub">${esc(g.size_bytes > 0 ? g.size_label : g.platform)}${!g.has_exe ? ` · <span style="color:var(--amber);">Sem .exe</span>` : ""}</div>
                       <div class="game-card-footer">
-                        <button class="btn-play-emerald" data-play="${esc(g.id)}">${SVG.play}<span>Jogar</span></button>
+                        <button class="btn-play-emerald" data-play="${esc(g.id)}">${SVG.play}<span>${g.has_exe ? "Jogar" : "Escolher .exe"}</span></button>
+                        <button class="btn-manage-game" data-manage="${esc(g.id)}" title="Gerenciar jogo (Pasta, .exe, Excluir)">${SVG.sliders}</button>
                       </div>
                     </div>
                   </article>
@@ -553,13 +577,96 @@
     const emptyAdd = document.getElementById("btn-empty-add");
     if (emptyAdd) emptyAdd.onclick = openAddModal;
 
+    const openManageGameModal = (g) => {
+      let confirmDelete = false;
+      const renderModal = () => {
+        showModal(`
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <h3 style="font-size:17px;font-weight:800;">${esc(g.title)}</h3>
+                <span class="pill-badge ${g.platform_key === "green" ? "ok" : "indigo"}">${esc(g.platform)}</span>
+              </div>
+              <div style="font-size:11.5px;font-family:var(--font-mono);color:var(--text-muted);word-break:break-all;">${esc(g.install_dir || "Pasta não informada")}</div>
+            </div>
+            <button class="btn" id="mg-close">Fechar</button>
+          </div>
+
+          <div class="card" style="padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <div>
+              <div class="stat-label">Executável de Inicialização</div>
+              <div style="font-size:12.5px;margin-top:4px;color:${g.has_exe ? "var(--emerald)" : "var(--amber)"};font-family:var(--font-mono);">
+                ${g.exe_name ? esc(g.exe_name) : g.has_exe ? "Launcher da plataforma" : "Nenhum .exe vinculado"}
+              </div>
+            </div>
+            <button class="btn btn-emerald" id="mg-pick-exe">${SVG.folder}<span>Selecionar .exe</span></button>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${g.install_dir ? `<button class="btn" id="mg-open-dir" style="flex:1;">${SVG.folder}<span>Abrir Local do Arquivo</span></button>` : ""}
+            ${g.can_delete ? `<button class="btn btn-danger" id="mg-del-btn" style="flex:1;">${SVG.trash}<span>${confirmDelete ? "Confirmar Exclusão da Pasta" : "Excluir Pasta do Jogo"}</span></button>` : ""}
+          </div>
+
+          ${confirmDelete ? `
+            <div class="space-check-banner err">
+              <span>Tem certeza? Todos os arquivos dentro de <strong>${esc(g.install_dir)}</strong> serão apagados permanentemente.</span>
+            </div>
+          ` : ""}
+        `, () => {
+          document.getElementById("mg-close").onclick = closeModal;
+          const openBtn = document.getElementById("mg-open-dir");
+          if (openBtn) openBtn.onclick = () => invoke("open_folder_cmd", { path: g.install_dir });
+          const pickBtn = document.getElementById("mg-pick-exe");
+          if (pickBtn) pickBtn.onclick = async () => {
+            const chosen = await invoke("pick_exe_file_cmd", { initialDir: g.install_dir || null });
+            if (!chosen) return;
+            try {
+              const msg = await invoke("set_game_exe_cmd", { gameId: g.id, exePath: chosen });
+              toast(msg || "Executável vinculado.");
+              await loadGames();
+              closeModal();
+            } catch (err) { toast(String(err), true); }
+          };
+          const delBtn = document.getElementById("mg-del-btn");
+          if (delBtn) delBtn.onclick = async () => {
+            if (!confirmDelete) {
+              confirmDelete = true;
+              renderModal();
+              return;
+            }
+            try {
+              const msg = await invoke("delete_game_folder_cmd", { gameId: g.id });
+              toast(msg || "Pasta do jogo excluída.");
+              closeModal();
+              await loadGames();
+              await refreshGreen();
+            } catch (err) { toast(String(err), true); }
+          };
+        }, true);
+      };
+      renderModal();
+    };
+
     ws.querySelectorAll("[data-play]").forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        const g = state.games.find((x) => x.id === btn.dataset.play);
+        if (g && !g.has_exe) {
+          openManageGameModal(g);
+          return;
+        }
         try {
           const msg = await invoke("launch_game_boost", { gameId: btn.dataset.play });
           toast(msg || "Jogo iniciado com Game Boost.");
         } catch (err) { toast(String(err), true); }
+      };
+    });
+
+    ws.querySelectorAll("[data-manage]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const g = state.games.find((x) => x.id === btn.dataset.manage);
+        if (g) openManageGameModal(g);
       };
     });
 
@@ -1629,6 +1736,7 @@
               <div><strong>${esc(d.title)}</strong><div style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted)">${esc(d.output_dir)}</div></div>
               <div style="display:flex;gap:8px;">
                 ${d.state === "completed" ? `<button class="btn btn-emerald" data-glaunch="${esc(d.game_id)}">${SVG.play}<span>Jogar</span></button><button class="btn" data-gfolder="${esc(d.game_id)}">Pasta</button>` : ""}
+                ${["downloading", "fetching", "paused", "error"].includes(d.state) ? `<button class="btn btn-primary" data-gdlmodal="${esc(d.game_id)}">Detalhes</button>` : ""}
                 ${["downloading", "fetching"].includes(d.state) ? `<button class="btn" data-gpause="${esc(d.game_id)}">Pausar</button><button class="btn btn-danger" data-gcancel="${esc(d.game_id)}">Cancelar</button>` : ""}
                 ${d.state === "paused" ? `<button class="btn btn-emerald" data-gresume="${esc(d.game_id)}">Retomar</button><button class="btn btn-danger" data-gcancel="${esc(d.game_id)}">Cancelar</button>` : ""}
               </div>
@@ -1709,18 +1817,21 @@
                 ${heroInst ? `
                   <button class="btn btn-emerald" data-glaunch="${esc(hero.id)}">${SVG.play}<span>JOGAR</span></button>
                   <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
+                  <button class="btn" data-gpickexe="${esc(hero.id)}">${SVG.sliders}<span>Selecionar .exe</span></button>
                   <button class="btn" data-gfolder="${esc(hero.id)}">${SVG.folder}<span>Abrir Pasta</span></button>
                   <button class="btn btn-danger" data-guninstall="${esc(hero.id)}">Desinstalar</button>
                 ` : heroDl && ["downloading", "fetching"].includes(heroDl.state) ? `
+                  <button class="btn btn-emerald" data-gdlmodal="${esc(hero.id)}">${SVG.download}<span>Ver Progresso</span></button>
                   <button class="btn" data-gpause="${esc(hero.id)}">${SVG.pause}<span>Pausar</span></button>
                   <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
                 ` : heroDl && heroDl.state === "paused" ? `
-                  <button class="btn btn-emerald" data-gresume="${esc(hero.id)}">${SVG.play}<span>Retomar</span></button>
+                  <button class="btn btn-emerald" data-gdlmodal="${esc(hero.id)}">${SVG.download}<span>Ver Progresso</span></button>
+                  <button class="btn" data-gresume="${esc(hero.id)}">${SVG.play}<span>Retomar</span></button>
                   <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
                 ` : `
-                  <button class="btn btn-emerald" data-gstart="${esc(hero.id)}">${SVG.download}<span>BAIXAR AGORA</span></button>
+                  <button class="btn btn-emerald" data-gstart="${esc(hero.id)}">${SVG.download}<span>INSTALAR AGORA</span></button>
                   <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                 `}
               </div>
@@ -1843,13 +1954,34 @@
       toast("Saves verificados e conquistas sincronizadas.");
     };
 
-    ws.querySelectorAll("[data-gstart]").forEach((b) => { b.onclick = async () => { await invoke("green_start_download_cmd", { gameId: b.dataset.gstart }); await refreshGreen(); renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gstart]").forEach((b) => {
+      b.onclick = () => {
+        const g = allGames.find((x) => x.id === b.dataset.gstart);
+        if (g) openGreenInstallModal(g);
+      };
+    });
+    ws.querySelectorAll("[data-gdlmodal]").forEach((b) => {
+      b.onclick = () => openGreenDownloadModal(b.dataset.gdlmodal);
+    });
+    ws.querySelectorAll("[data-gpickexe]").forEach((b) => {
+      b.onclick = async () => {
+        const inst = (gr.installed || {})[b.dataset.gpickexe];
+        const chosen = await invoke("pick_exe_file_cmd", { initialDir: inst?.install_dir || null });
+        if (!chosen) return;
+        try {
+          await invoke("green_set_exe_cmd", { gameId: b.dataset.gpickexe, exePath: chosen });
+          await refreshGreen();
+          await loadGames();
+          toast("Executável do jogo atualizado.");
+        } catch (err) { toast(String(err), true); }
+      };
+    });
     ws.querySelectorAll("[data-gpause]").forEach((b) => { b.onclick = async () => { await invoke("green_pause_download_cmd", { gameId: b.dataset.gpause }); await refreshGreen(); renderWorkspace(); }; });
     ws.querySelectorAll("[data-gresume]").forEach((b) => { b.onclick = async () => { await invoke("green_resume_download_cmd", { gameId: b.dataset.gresume }); await refreshGreen(); renderWorkspace(); }; });
     ws.querySelectorAll("[data-gcancel]").forEach((b) => { b.onclick = async () => { await invoke("green_cancel_download_cmd", { gameId: b.dataset.gcancel, deleteFiles: true }); await refreshGreen(); renderWorkspace(); }; });
     ws.querySelectorAll("[data-glaunch]").forEach((b) => { b.onclick = async () => { try { await invoke("green_launch_cmd", { gameId: b.dataset.glaunch }); toast("Iniciando jogo..."); } catch (e) { toast(String(e), true); } }; });
     ws.querySelectorAll("[data-gfolder]").forEach((b) => { b.onclick = () => invoke("green_open_folder_cmd", { gameId: b.dataset.gfolder }); });
-    ws.querySelectorAll("[data-guninstall]").forEach((b) => { b.onclick = async () => { await invoke("green_uninstall_cmd", { gameId: b.dataset.guninstall }); await refreshGreen(); renderWorkspace(); toast("Jogo removido."); }; });
+    ws.querySelectorAll("[data-guninstall]").forEach((b) => { b.onclick = async () => { await invoke("green_uninstall_cmd", { gameId: b.dataset.guninstall }); await refreshGreen(); await loadGames(); renderWorkspace(); toast("Jogo removido."); }; });
 
     const gSearch = document.getElementById("gr-search");
     if (gSearch) gSearch.oninput = (e) => {
@@ -1876,6 +2008,281 @@
     if (prev) prev.onclick = () => { state.greenPage = Math.max(0, state.greenPage - 1); renderWorkspace(); };
     const next = document.getElementById("btn-gr-next");
     if (next) next.onclick = () => { state.greenPage += 1; renderWorkspace(); };
+  }
+
+  // ---------------- Green Games Pre-Install & Cinema Download Modals ----------------
+  async function openGreenInstallModal(game, demoDrives = null) {
+    const gr = state.green || {};
+    const cover = state.greenCoverCache.get(game.id);
+    const drives = demoDrives || (await invoke("list_drives_cmd")) || [];
+    let selectedDir = gr.download_dir || (drives[0]?.default_green_dir || "C:\\GreenGames");
+    let requiredBytes = parseSizeText(game.size);
+    let requiredLabel = requiredBytes > 0 ? fmtBytes(requiredBytes) : (game.size || "Verificando no magnet...");
+    let fileCount = 0;
+    let probingMagnet = !demoDrives;
+    let magnetVerified = false;
+    let currentFreeBytes = 0;
+    let currentTotalBytes = 0;
+
+    const resolveSpaceForDir = async (dir) => {
+      const matched = drives.find((d) => dir.toUpperCase().startsWith(d.letter.toUpperCase()));
+      if (matched) {
+        currentFreeBytes = matched.free_bytes;
+        currentTotalBytes = matched.total_bytes;
+      } else if (!demoDrives) {
+        const sp = await invoke("check_path_space_cmd", { path: dir });
+        if (sp && sp.ok) {
+          currentFreeBytes = sp.free_bytes;
+          currentTotalBytes = sp.total_bytes;
+        }
+      }
+    };
+    await resolveSpaceForDir(selectedDir);
+
+    const draw = () => {
+      const hasEnough = requiredBytes === 0 || currentFreeBytes === 0 || currentFreeBytes >= requiredBytes;
+      const afterBytes = Math.max(0, currentFreeBytes - requiredBytes);
+      const deficitBytes = Math.max(0, requiredBytes - currentFreeBytes);
+
+      showModal(`
+        <div class="install-modal-head">
+          <div class="install-modal-poster">
+            ${cover ? `<img src="${cover}" alt="${esc(game.title)}" />` : `<div class="game-poster-monogram" style="color:var(--emerald);font-size:22px;">${esc(initialsOf(game.title))}</div>`}
+          </div>
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+              <span class="pill-badge ok">${magnetVerified ? "TAMANHO VERIFICADO NO MAGNET" : probingMagnet ? "VERIFICANDO MAGNET..." : "TAMANHO DO CATÁLOGO"}</span>
+              ${fileCount > 0 ? `<span class="pill-badge">${fileCount} arquivo(s)</span>` : ""}
+            </div>
+            <h3 style="font-size:18px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(game.title)}</h3>
+            <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">
+              Espaço necessário: <strong style="color:var(--text-primary);font-family:var(--font-mono);">${esc(requiredLabel)}</strong>
+            </div>
+          </div>
+        </div>
+
+        ${drives.length > 0 ? `
+          <div>
+            <div class="stat-label" style="margin-bottom:6px;">Escolha o Disco de Instalação</div>
+            <div class="drive-grid">
+              ${drives.map((d) => {
+                const isSel = selectedDir.toUpperCase().startsWith(d.letter.toUpperCase());
+                const low = requiredBytes > 0 && d.free_bytes < requiredBytes;
+                const usedPct = d.total_bytes > 0 ? Math.min(100, Math.round(((d.total_bytes - d.free_bytes) / d.total_bytes) * 100)) : 0;
+                return `
+                  <div class="drive-card ${isSel ? "selected" : ""} ${low ? "low-space" : ""}" data-pick-drive="${esc(d.default_green_dir)}">
+                    <div class="drive-card-top">
+                      <span>Disco ${esc(d.letter)}</span>
+                      <span style="font-size:10.5px;font-family:var(--font-mono);color:${low ? "var(--danger)" : "var(--emerald)"};">${esc(d.free_label)} livre</span>
+                    </div>
+                    <div class="progress-track" style="height:5px;"><div class="progress-fill ${low ? "" : "green"}" style="width:${usedPct}%;${low ? "background:var(--danger);" : ""}"></div></div>
+                    <div style="font-size:10px;color:var(--text-muted);font-family:var(--font-mono);">Total: ${esc(d.total_label)}</div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        ` : ""}
+
+        <div>
+          <div class="stat-label" style="margin-bottom:6px;">Pasta de Destino</div>
+          <div style="display:flex;gap:8px;">
+            <input id="inst-dir-inp" class="input-field" value="${esc(selectedDir)}" />
+            <button class="btn" id="inst-pick-dir">${SVG.folder}<span>Procurar</span></button>
+          </div>
+        </div>
+
+        ${currentFreeBytes > 0 ? `
+          <div class="space-check-banner ${hasEnough ? "ok" : "err"}">
+            <div>
+              <strong>${hasEnough ? "Espaço suficiente no disco selecionado" : "Espaço insuficiente neste disco!"}</strong>
+              <div style="font-size:11px;opacity:0.9;margin-top:2px;font-family:var(--font-mono);">
+                ${hasEnough
+                  ? `Disponível: ${fmtBytes(currentFreeBytes)} · Após instalar: ~${fmtBytes(afterBytes)} livres`
+                  : `Disponível: ${fmtBytes(currentFreeBytes)} · Faltam ${fmtBytes(deficitBytes)} — escolha outro disco acima.`}
+              </div>
+            </div>
+          </div>
+        ` : ""}
+
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button class="btn" id="inst-cancel">Cancelar</button>
+          <button class="btn btn-emerald" id="inst-confirm" ${hasEnough ? "" : "disabled"}>${SVG.download}<span>Iniciar Instalação</span></button>
+        </div>
+      `, (root) => {
+        root.querySelectorAll("[data-pick-drive]").forEach((card) => {
+          card.onclick = async () => {
+            selectedDir = card.dataset.pickDrive;
+            await resolveSpaceForDir(selectedDir);
+            draw();
+          };
+        });
+        const dirInp = document.getElementById("inst-dir-inp");
+        if (dirInp) dirInp.onchange = async () => {
+          selectedDir = dirInp.value.trim() || selectedDir;
+          await resolveSpaceForDir(selectedDir);
+          draw();
+        };
+        const pickDirBtn = document.getElementById("inst-pick-dir");
+        if (pickDirBtn) pickDirBtn.onclick = async () => {
+          const picked = await invoke("pick_folder_cmd", { initialDir: selectedDir });
+          if (picked) {
+            selectedDir = picked;
+            await resolveSpaceForDir(selectedDir);
+            draw();
+          }
+        };
+        document.getElementById("inst-cancel").onclick = closeModal;
+        const confirmBtn = document.getElementById("inst-confirm");
+        if (confirmBtn) confirmBtn.onclick = async () => {
+          const finalDir = (document.getElementById("inst-dir-inp")?.value || selectedDir).trim();
+          await invoke("green_start_download_to_cmd", { gameId: game.id, downloadDir: finalDir || null });
+          await refreshGreen();
+          renderWorkspace();
+          openGreenDownloadModal(game.id);
+        };
+      }, true);
+    };
+
+    draw();
+
+    // Live magnet metadata probe in background to get exact file size & file count
+    if (probingMagnet) {
+      try {
+        const info = await invoke("green_inspect_magnet_cmd", { gameId: game.id });
+        probingMagnet = false;
+        if (info && info.total_bytes > 0) {
+          requiredBytes = info.total_bytes;
+          requiredLabel = info.total_label || fmtBytes(info.total_bytes);
+          fileCount = info.file_count || 0;
+          magnetVerified = Boolean(info.from_magnet);
+        }
+        // Only redraw if modal is still open on this game
+        if (document.getElementById("inst-dir-inp")) draw();
+      } catch (_) {
+        probingMagnet = false;
+        if (document.getElementById("inst-dir-inp")) draw();
+      }
+    }
+  }
+
+  function openGreenDownloadModal(gameId, demoDl = null) {
+    state.greenDlModalGameId = gameId;
+    const gr = state.green || { downloads: {}, games: [] };
+    const dl = demoDl || (gr.downloads || {})[gameId];
+    const game = (gr.games || []).find((g) => g.id === gameId) || { id: gameId, title: dl?.title || gameId };
+    const cover = state.greenCoverCache.get(gameId);
+    const st = dl?.state || "fetching";
+    const pct = Math.min(100, dl?.progress_pct || 0);
+    const stateLabel =
+      st === "completed" ? "INSTALAÇÃO CONCLUÍDA" :
+      st === "downloading" ? "BAIXANDO VIA BITTORRENT" :
+      st === "paused" ? "DOWNLOAD PAUSADO" :
+      st === "error" ? "ERRO NO DOWNLOAD" :
+      "CONECTANDO PEERS & METADATA...";
+
+    showModal(`
+      <div class="dl-modal-hero">
+        <div class="install-modal-poster">
+          ${cover ? `<img src="${cover}" alt="${esc(game.title)}" />` : `<div class="game-poster-monogram" style="color:var(--emerald);font-size:22px;">${esc(initialsOf(game.title))}</div>`}
+        </div>
+        <div style="flex:1;min-width:0;">
+          <span class="pill-badge ${st === "error" ? "danger" : st === "paused" ? "warn" : "ok"}" id="dlm-badge">${stateLabel}</span>
+          <h3 style="font-size:18px;font-weight:800;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(game.title)}</h3>
+          <div style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="dlm-dir">${esc(dl?.output_dir || "")}</div>
+        </div>
+        <div class="dl-modal-pct" id="dlm-pct">${pct.toFixed(1)}%</div>
+      </div>
+
+      <div>
+        <div class="dl-progress-glow">
+          <div class="dl-progress-glow-fill" id="dlm-bar" style="width:${pct}%"></div>
+        </div>
+        ${st === "error" && dl?.error ? `<div class="space-check-banner err" style="margin-top:10px;">${esc(dl.error)}</div>` : ""}
+      </div>
+
+      <div class="dl-metrics-grid">
+        <div class="dl-metric-card">
+          <span class="dl-metric-lbl">Velocidade</span>
+          <span class="dl-metric-val" id="dlm-speed" style="color:var(--emerald);">↓ ${fmtSpeed(dl?.download_speed_bps || 0)}</span>
+        </div>
+        <div class="dl-metric-card">
+          <span class="dl-metric-lbl">Progresso</span>
+          <span class="dl-metric-val" id="dlm-bytes">${fmtBytes(dl?.progress_bytes || 0)} / ${dl?.total_bytes ? fmtBytes(dl.total_bytes) : "--"}</span>
+        </div>
+        <div class="dl-metric-card">
+          <span class="dl-metric-lbl">Peers</span>
+          <span class="dl-metric-val" id="dlm-peers">${dl?.peers_live || 0} / ${dl?.peers_seen || 0}</span>
+        </div>
+        <div class="dl-metric-card">
+          <span class="dl-metric-lbl">Tempo Restante</span>
+          <span class="dl-metric-val" id="dlm-eta">${fmtEta(dl?.eta_secs)}</span>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
+        <div style="display:flex;gap:8px;">
+          ${st === "completed" ? `
+            <button class="btn btn-emerald" id="dlm-play">${SVG.play}<span>JOGAR AGORA</span></button>
+            <button class="btn" id="dlm-folder">${SVG.folder}<span>Abrir Pasta</span></button>
+          ` : st === "paused" ? `
+            <button class="btn btn-emerald" id="dlm-resume">${SVG.play}<span>Retomar</span></button>
+            <button class="btn btn-danger" id="dlm-cancel">Cancelar</button>
+          ` : `
+            <button class="btn" id="dlm-pause">${SVG.pause}<span>Pausar</span></button>
+            <button class="btn btn-danger" id="dlm-cancel">Cancelar</button>
+          `}
+        </div>
+        <button class="btn" id="dlm-bg">Continuar em 2º Plano</button>
+      </div>
+    `, () => {
+      const bgBtn = document.getElementById("dlm-bg");
+      if (bgBtn) bgBtn.onclick = closeModal;
+      const pauseBtn = document.getElementById("dlm-pause");
+      if (pauseBtn) pauseBtn.onclick = async () => { await invoke("green_pause_download_cmd", { gameId }); await refreshGreen(); openGreenDownloadModal(gameId); renderWorkspace(); };
+      const resumeBtn = document.getElementById("dlm-resume");
+      if (resumeBtn) resumeBtn.onclick = async () => { await invoke("green_resume_download_cmd", { gameId }); await refreshGreen(); openGreenDownloadModal(gameId); renderWorkspace(); };
+      const cancelBtn = document.getElementById("dlm-cancel");
+      if (cancelBtn) cancelBtn.onclick = async () => { await invoke("green_cancel_download_cmd", { gameId, deleteFiles: true }); closeModal(); await refreshGreen(); renderWorkspace(); toast("Download cancelado."); };
+      const playBtn = document.getElementById("dlm-play");
+      if (playBtn) playBtn.onclick = async () => { try { await invoke("green_launch_cmd", { gameId }); closeModal(); toast("Iniciando jogo..."); } catch (e) { toast(String(e), true); } };
+      const folderBtn = document.getElementById("dlm-folder");
+      if (folderBtn) folderBtn.onclick = () => invoke("green_open_folder_cmd", { gameId });
+    }, true);
+  }
+
+  function patchGreenDownloadModalLive() {
+    const gid = state.greenDlModalGameId;
+    if (!gid) return;
+    const dl = (state.green?.downloads || {})[gid];
+    if (!dl) return;
+    const pctEl = document.getElementById("dlm-pct");
+    if (!pctEl) return;
+    const pct = Math.min(100, dl.progress_pct || 0);
+    pctEl.textContent = `${pct.toFixed(1)}%`;
+    const bar = document.getElementById("dlm-bar");
+    if (bar) bar.style.width = `${pct}%`;
+    const spd = document.getElementById("dlm-speed");
+    if (spd) spd.textContent = `↓ ${fmtSpeed(dl.download_speed_bps || 0)}`;
+    const by = document.getElementById("dlm-bytes");
+    if (by) by.textContent = `${fmtBytes(dl.progress_bytes || 0)} / ${dl.total_bytes ? fmtBytes(dl.total_bytes) : "--"}`;
+    const pr = document.getElementById("dlm-peers");
+    if (pr) pr.textContent = `${dl.peers_live || 0} / ${dl.peers_seen || 0}`;
+    const eta = document.getElementById("dlm-eta");
+    if (eta) eta.textContent = fmtEta(dl.eta_secs);
+    const badge = document.getElementById("dlm-badge");
+    if (badge) {
+      badge.textContent =
+        dl.state === "completed" ? "INSTALAÇÃO CONCLUÍDA" :
+        dl.state === "downloading" ? "BAIXANDO VIA BITTORRENT" :
+        dl.state === "paused" ? "DOWNLOAD PAUSADO" :
+        dl.state === "error" ? "ERRO NO DOWNLOAD" :
+        "CONECTANDO PEERS & METADATA...";
+    }
+    if (dl.state === "completed" && !document.getElementById("dlm-play")) {
+      loadGames();
+      openGreenDownloadModal(gid);
+    }
   }
 
   // ---------------- Master Router & Data Refresh ----------------
@@ -2002,6 +2409,30 @@
       state.greenSubtab = reqSub;
     }
     renderWorkspace();
+    const demoMode = params.get("demo");
+    if (demoMode === "install") {
+      openGreenInstallModal(
+        { id: "lake-ville", title: "Lake Ville: Director's Cut", size: "48.6 GB" },
+        [
+          { letter: "C:", free_bytes: 28 * 1024 ** 3, total_bytes: 256 * 1024 ** 3, free_label: "28.0 GB", total_label: "256.0 GB", default_green_dir: "C:\\Users\\Player\\GreenGames" },
+          { letter: "D:", free_bytes: 412 * 1024 ** 3, total_bytes: 1000 * 1024 ** 3, free_label: "412.0 GB", total_label: "1000.0 GB", default_green_dir: "D:\\GreenGames" },
+        ]
+      );
+    } else if (demoMode === "downloading") {
+      openGreenDownloadModal("lake-ville", {
+        game_id: "lake-ville",
+        title: "Lake Ville: Director's Cut",
+        state: "downloading",
+        progress_bytes: 21.4 * 1024 ** 3,
+        total_bytes: 48.6 * 1024 ** 3,
+        progress_pct: 44.0,
+        download_speed_bps: 38.4 * 1024 * 1024,
+        peers_live: 19,
+        peers_seen: 47,
+        eta_secs: 725,
+        output_dir: "D:\\GreenGames\\lake-ville",
+      });
+    }
     await refreshOverview();
     await loadGames();
     setTimeout(loadGames, 1800);
@@ -2043,15 +2474,19 @@
         renderWorkspace();
       } else if (state.activeTab === "greengames" && !document.activeElement?.matches("input,select")) {
         await refreshGreen();
+        patchGreenDownloadModalLive();
         if (state.greenSubtab === "achievements" && state.greenAchGameId && state.greenAch?.loading) {
           const g = (state.green?.games || []).find((x) => x.id === state.greenAchGameId);
           if (g) {
             await refreshGreenAchievements(g.id, g.title);
             renderWorkspace();
           }
-        } else if (state.greenSubtab === "downloads" || state.green?.syncing) {
+        } else if (state.greenSubtab === "downloads" || state.green?.syncing || Object.values(state.green?.downloads || {}).some((d) => ["downloading", "fetching"].includes(d.state))) {
           renderWorkspace();
         }
+      } else if (state.greenDlModalGameId) {
+        await refreshGreen();
+        patchGreenDownloadModalLive();
       }
     }, 1500);
   }

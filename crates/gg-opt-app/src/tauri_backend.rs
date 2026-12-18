@@ -1,6 +1,9 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use gg_opt_core::{ProfileTier, SnapshotEngine, Tweak};
-use gg_opt_greengames::{DownloadState, GreenGamesService, SAMPLE_CATALOG_JSON};
+use gg_opt_greengames::{
+    format_size_bytes, is_safe_deletable_game_dir, query_volume_space, DownloadState,
+    GreenGamesService, SAMPLE_CATALOG_JSON,
+};
 use gg_opt_shield::types::ScanMode;
 use gg_opt_shield::ShieldService;
 use gg_opt_sysinfo::{detect_system_context, SystemContext};
@@ -59,6 +62,7 @@ pub struct AppState {
     pub games: Arc<Mutex<Vec<DetectedGame>>>,
     pub games_scanning: Arc<Mutex<bool>>,
     pub favorites: Arc<Mutex<HashSet<String>>>,
+    pub exe_overrides: Arc<Mutex<HashMap<String, String>>>,
     pub profile_progress: Arc<Mutex<ProfileProgress>>,
 }
 
@@ -75,6 +79,7 @@ impl AppState {
         let games = Arc::new(Mutex::new(Vec::new()));
         let games_scanning = Arc::new(Mutex::new(true));
         let favorites = Arc::new(Mutex::new(load_favorites()));
+        let exe_overrides = Arc::new(Mutex::new(load_exe_overrides()));
 
         // Initial background game scan
         let bg_games = Arc::clone(&games);
@@ -101,6 +106,7 @@ impl AppState {
             games,
             games_scanning,
             favorites,
+            exe_overrides,
             profile_progress: Arc::new(Mutex::new(ProfileProgress::default())),
         }
     }
@@ -129,6 +135,31 @@ fn save_favorites(set: &HashSet<String>) {
     }
     let list: Vec<&String> = set.iter().collect();
     if let Ok(json) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+fn exe_overrides_path() -> PathBuf {
+    let base = std::env::var_os("ProgramData")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    base.join("GG-OPT").join("game_exe_overrides.json")
+}
+
+fn load_exe_overrides() -> HashMap<String, String> {
+    std::fs::read_to_string(exe_overrides_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_exe_overrides(map: &HashMap<String, String>) {
+    let p = exe_overrides_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(map) {
         let _ = std::fs::write(p, json);
     }
 }
@@ -329,6 +360,8 @@ struct GameDto {
     size_bytes: u64,
     size_label: String,
     favorite: bool,
+    has_exe: bool,
+    can_delete: bool,
 }
 
 #[derive(Serialize)]
@@ -345,34 +378,75 @@ fn get_games(state: State<'_, AppState>) -> GamesListDto {
         .lock()
         .map(|f| f.clone())
         .unwrap_or_default();
-    let list = state
+    let overrides = state
+        .exe_overrides
+        .lock()
+        .map(|o| o.clone())
+        .unwrap_or_default();
+    let mut list = state
         .games
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
+
+    // Merge installed Green Games into the Gaming Library
+    let mut seen_dirs: HashSet<String> = list
+        .iter()
+        .map(|g| g.install_dir.trim_end_matches('\\').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for gg in state.green_games.installed_as_detected_games() {
+        let key = gg.install_dir.trim_end_matches('\\').to_ascii_lowercase();
+        if seen_dirs.insert(key) {
+            list.push(gg);
+        }
+    }
+
     let games = list
         .into_iter()
         .map(|g| {
-            let pk = match g.platform {
-                gg_opt_win32::game_scanner::GamePlatform::Steam => "steam",
-                gg_opt_win32::game_scanner::GamePlatform::Epic => "epic",
-                gg_opt_win32::game_scanner::GamePlatform::Xbox => "xbox",
-                gg_opt_win32::game_scanner::GamePlatform::Riot => "riot",
-                gg_opt_win32::game_scanner::GamePlatform::Gog => "gog",
-                gg_opt_win32::game_scanner::GamePlatform::Ubisoft => "ubisoft",
-                gg_opt_win32::game_scanner::GamePlatform::Custom => "custom",
+            let is_green = g.id.starts_with("green:");
+            let (platform, pk) = if is_green {
+                ("Green Games".to_string(), "green")
+            } else {
+                let pk = match g.platform {
+                    gg_opt_win32::game_scanner::GamePlatform::Steam => "steam",
+                    gg_opt_win32::game_scanner::GamePlatform::Epic => "epic",
+                    gg_opt_win32::game_scanner::GamePlatform::Xbox => "xbox",
+                    gg_opt_win32::game_scanner::GamePlatform::Riot => "riot",
+                    gg_opt_win32::game_scanner::GamePlatform::Gog => "gog",
+                    gg_opt_win32::game_scanner::GamePlatform::Ubisoft => "ubisoft",
+                    gg_opt_win32::game_scanner::GamePlatform::Custom => "custom",
+                };
+                (g.platform.label().to_string(), pk)
             };
+            let override_exe = overrides
+                .get(&g.id)
+                .filter(|p| std::path::Path::new(p).is_file())
+                .cloned();
+            let exe_name = override_exe
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .or(g.exe_name);
+            let has_exe = override_exe.is_some()
+                || (!g.launch_uri.trim().is_empty()
+                    && (g.launch_uri.contains("://")
+                        || std::path::Path::new(&g.launch_uri).is_file()));
+            let can_delete = is_safe_deletable_game_dir(std::path::Path::new(&g.install_dir));
             GameDto {
                 favorite: favs.contains(&g.id),
                 size_label: format_game_size(g.size_bytes),
-                platform: g.platform.label().to_string(),
+                platform,
                 platform_key: pk.to_string(),
                 id: g.id,
                 title: g.title,
                 install_dir: g.install_dir,
-                exe_name: g.exe_name,
+                exe_name,
                 cover_path: g.cover_path,
                 size_bytes: g.size_bytes,
+                has_exe,
+                can_delete,
             }
         })
         .collect();
@@ -438,12 +512,42 @@ fn toggle_favorite(state: State<'_, AppState>, game_id: String) -> bool {
 
 #[tauri::command]
 fn launch_game_boost(state: State<'_, AppState>, game_id: String) -> Result<String, String> {
-    let target = state
+    let override_exe = state
+        .exe_overrides
+        .lock()
+        .ok()
+        .and_then(|o| o.get(&game_id).cloned())
+        .filter(|p| std::path::Path::new(p).is_file());
+
+    let mut target = state
         .games
         .lock()
         .ok()
         .and_then(|g| g.iter().find(|x| x.id == game_id).cloned())
+        .or_else(|| {
+            state
+                .green_games
+                .installed_as_detected_games()
+                .into_iter()
+                .find(|x| x.id == game_id)
+        })
         .ok_or_else(|| "Jogo não encontrado na biblioteca.".to_string())?;
+
+    if let Some(exe) = override_exe {
+        target.launch_uri = exe.clone();
+        target.platform = gg_opt_win32::game_scanner::GamePlatform::Custom;
+        if let Some(parent) = std::path::Path::new(&exe).parent() {
+            target.install_dir = parent.to_string_lossy().into_owned();
+        }
+    }
+
+    if target.launch_uri.trim().is_empty() {
+        return Err(
+            "Nenhum executável .exe vinculado a este jogo. Use 'Selecionar .exe' no menu do jogo."
+                .to_string(),
+        );
+    }
+
     launch_game(&target).map_err(|e| e.to_string())?;
     let _ = purge_memory_list(MemoryCleanCommand::PurgeStandbyList);
     let _ = set_timer_resolution(5000, true);
@@ -453,6 +557,205 @@ fn launch_game_boost(state: State<'_, AppState>, game_id: String) -> Result<Stri
         .game_boost_enabled
         .store(true, Ordering::Relaxed);
     Ok(format!("Iniciado com Game Boost: {}", target.title))
+}
+
+#[tauri::command]
+fn set_game_exe_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+    exe_path: String,
+) -> Result<String, String> {
+    let p = std::path::Path::new(exe_path.trim());
+    if !p.is_file() {
+        return Err("Arquivo .exe selecionado não existe.".to_string());
+    }
+    let clean = p.to_string_lossy().into_owned();
+    if let Some(gid) = game_id.strip_prefix("green:") {
+        let _ = state.green_games.set_installed_exe(gid, &clean);
+    }
+    if let Ok(mut map) = state.exe_overrides.lock() {
+        map.insert(game_id, clean.clone());
+        save_exe_overrides(&map);
+    }
+    Ok(format!(
+        "Executável vinculado: {}",
+        p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+    ))
+}
+
+#[tauri::command]
+fn delete_game_folder_cmd(state: State<'_, AppState>, game_id: String) -> Result<String, String> {
+    if let Some(gid) = game_id.strip_prefix("green:") {
+        state.green_games.uninstall_game(gid);
+        if let Ok(mut map) = state.exe_overrides.lock() {
+            if map.remove(&game_id).is_some() {
+                save_exe_overrides(&map);
+            }
+        }
+        return Ok("Pasta do jogo excluída com sucesso.".to_string());
+    }
+
+    let target = state
+        .games
+        .lock()
+        .ok()
+        .and_then(|g| g.iter().find(|x| x.id == game_id).cloned())
+        .ok_or_else(|| "Jogo não encontrado na biblioteca.".to_string())?;
+    let dir = std::path::Path::new(&target.install_dir);
+    if !is_safe_deletable_game_dir(dir) {
+        return Err(
+            "Por segurança, esta pasta não pode ser excluída automaticamente pelo app.".to_string(),
+        );
+    }
+    std::fs::remove_dir_all(dir)
+        .map_err(|e| format!("Falha ao excluir pasta do jogo: {e}"))?;
+    if let Ok(mut g) = state.games.lock() {
+        g.retain(|x| x.id != game_id);
+    }
+    if let Ok(mut map) = state.exe_overrides.lock() {
+        if map.remove(&game_id).is_some() {
+            save_exe_overrides(&map);
+        }
+    }
+    Ok(format!("Pasta de '{}' excluída do disco.", target.title))
+}
+
+#[tauri::command]
+fn list_drives_cmd() -> Vec<serde_json::Value> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLogicalDrives() -> u32;
+            fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
+        }
+        const DRIVE_REMOVABLE: u32 = 2;
+        const DRIVE_FIXED: u32 = 3;
+
+        let mask = unsafe { GetLogicalDrives() };
+        let mut out = Vec::new();
+        for i in 0..26u32 {
+            if (mask & (1 << i)) == 0 {
+                continue;
+            }
+            let ch = (b'A' + i as u8) as char;
+            let root = format!("{ch}:\\");
+            let wide: Vec<u16> = std::ffi::OsStr::new(&root)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let dtype = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            if dtype != DRIVE_FIXED && dtype != DRIVE_REMOVABLE {
+                continue;
+            }
+            if let Some((free_bytes, total_bytes)) =
+                query_volume_space(std::path::Path::new(&root))
+            {
+                let default_green_dir = if ch == 'C' {
+                    gg_opt_greengames::default_download_dir()
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    format!("{ch}:\\GreenGames")
+                };
+                out.push(serde_json::json!({
+                    "letter": format!("{ch}:"),
+                    "root": root,
+                    "removable": dtype == DRIVE_REMOVABLE,
+                    "free_bytes": free_bytes,
+                    "total_bytes": total_bytes,
+                    "free_label": format_size_bytes(free_bytes),
+                    "total_label": format_size_bytes(total_bytes),
+                    "default_green_dir": default_green_dir,
+                }));
+            }
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn check_path_space_cmd(path: String) -> serde_json::Value {
+    match query_volume_space(std::path::Path::new(path.trim())) {
+        Some((free_bytes, total_bytes)) => serde_json::json!({
+            "ok": true,
+            "free_bytes": free_bytes,
+            "total_bytes": total_bytes,
+            "free_label": format_size_bytes(free_bytes),
+            "total_label": format_size_bytes(total_bytes),
+        }),
+        None => serde_json::json!({ "ok": false, "free_bytes": 0, "total_bytes": 0 }),
+    }
+}
+
+#[tauri::command]
+async fn pick_exe_file_cmd(initial_dir: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let init = initial_dir
+            .unwrap_or_default()
+            .replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.OpenFileDialog; \
+             $d.Title = 'Selecionar executável do jogo (.exe)'; \
+             $d.Filter = 'Executáveis (*.exe)|*.exe|Todos os arquivos (*.*)|*.*'; \
+             if ('{init}' -and (Test-Path '{init}')) {{ $d.InitialDirectory = '{init}' }}; \
+             if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+async fn pick_folder_cmd(initial_dir: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let init = initial_dir
+            .unwrap_or_default()
+            .replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+             $d.Description = 'Escolha a pasta onde o jogo será instalado'; \
+             if ('{init}' -and (Test-Path '{init}')) {{ $d.SelectedPath = '{init}' }}; \
+             if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}"
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -1159,6 +1462,35 @@ fn green_start_download_cmd(state: State<'_, AppState>, game_id: String) {
 }
 
 #[tauri::command]
+fn green_start_download_to_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+    download_dir: Option<String>,
+) {
+    state
+        .green_games
+        .start_download_to(&game_id, download_dir.as_deref());
+}
+
+#[tauri::command]
+async fn green_inspect_magnet_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<serde_json::Value, String> {
+    let res = state.green_games.inspect_magnet_size_async(&game_id).await;
+    serde_json::to_value(res).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn green_set_exe_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+    exe_path: String,
+) -> Result<(), String> {
+    state.green_games.set_installed_exe(&game_id, &exe_path)
+}
+
+#[tauri::command]
 fn green_pause_download_cmd(state: State<'_, AppState>, game_id: String) {
     state.green_games.pause_download(&game_id);
 }
@@ -1306,6 +1638,12 @@ pub fn run_tauri_app() -> Result<(), String> {
             get_game_cover,
             toggle_favorite,
             launch_game_boost,
+            set_game_exe_cmd,
+            delete_game_folder_cmd,
+            list_drives_cmd,
+            check_path_space_cmd,
+            pick_exe_file_cmd,
+            pick_folder_cmd,
             add_custom_game_cmd,
             open_folder_cmd,
             list_tweaks,
@@ -1353,6 +1691,9 @@ pub fn run_tauri_app() -> Result<(), String> {
             green_load_local_cmd,
             green_set_download_dir_cmd,
             green_start_download_cmd,
+            green_start_download_to_cmd,
+            green_inspect_magnet_cmd,
+            green_set_exe_cmd,
             green_pause_download_cmd,
             green_resume_download_cmd,
             green_cancel_download_cmd,

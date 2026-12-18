@@ -4,7 +4,10 @@ use achievements::{AchievementUnlockToast, AchievementsManager, GameAchievements
 use gg_opt_win32::game_scanner::{launch_game, open_install_folder, DetectedGame, GamePlatform};
 use gg_opt_win32::speake::winhttp_download_bytes;
 use librqbit::api::TorrentIdOrHash;
-use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session, TorrentStatsState};
+use librqbit::{
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions,
+    TorrentStatsState,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::sync::oneshot;
 
 pub const DEFAULT_GREEN_CLOUD_ENDPOINT: &str =
     "https://gzpyombzlkmmzzxpfhgd.supabase.co/functions/v1/green-catalog";
@@ -445,10 +449,158 @@ pub fn format_eta(eta_secs: Option<u64>) -> String {
     }
 }
 
+/// Parses human-readable catalog size strings such as `"130.1 GB"`, `"4,5 GiB"`, `"850 MB"`, `"1.2 TB"`.
+pub fn parse_size_text_to_bytes(raw: &str) -> Option<u64> {
+    let cleaned = raw.trim().replace(',', ".");
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut num_buf = String::new();
+    let mut unit_buf = String::new();
+    let mut seen_digit = false;
+    for ch in cleaned.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && seen_digit && !num_buf.contains('.')) {
+            if !unit_buf.is_empty() {
+                break;
+            }
+            num_buf.push(ch);
+            seen_digit = true;
+        } else if seen_digit && ch.is_ascii_alphabetic() {
+            unit_buf.push(ch.to_ascii_uppercase());
+        }
+    }
+    let val: f64 = num_buf.parse().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    let mult: f64 = match unit_buf.as_str() {
+        "TB" | "TIB" | "T" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "GB" | "GIB" | "G" => 1024.0 * 1024.0 * 1024.0,
+        "MB" | "MIB" | "M" => 1024.0 * 1024.0,
+        "KB" | "KIB" | "K" => 1024.0,
+        "B" | "" => 1.0,
+        _ => return None,
+    };
+    Some((val * mult).round() as u64)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MagnetInspectResult {
+    pub game_id: String,
+    pub total_bytes: u64,
+    pub total_label: String,
+    pub file_count: usize,
+    pub torrent_name: Option<String>,
+    pub from_magnet: bool,
+    pub error: Option<String>,
+}
+
+/// Returns `(free_bytes_for_user, total_bytes)` for the volume containing `path`.
+#[cfg(windows)]
+pub fn query_volume_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lpDirectoryName: *const u16,
+            lpFreeBytesAvailableToCaller: *mut u64,
+            lpTotalNumberOfBytes: *mut u64,
+            lpTotalNumberOfFreeBytes: *mut u64,
+        ) -> i32;
+    }
+
+    // Walk up until an existing directory or drive root is found
+    let mut probe = path.to_path_buf();
+    while !probe.exists() {
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        if parent == probe {
+            break;
+        }
+        probe = parent.to_path_buf();
+    }
+    let wide: Vec<u16> = probe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail = 0u64;
+    let mut total = 0u64;
+    let mut free = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    if ok != 0 {
+        Some((avail, total))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub fn query_volume_space(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Guard against accidentally deleting drive roots or core Windows/library directories.
+pub fn is_safe_deletable_game_dir(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let norm = dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    if norm.len() <= 3 || !norm.contains('\\') {
+        return false;
+    }
+    let forbidden_exact = [
+        "c:\\windows",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "c:\\users",
+        "c:\\programdata",
+        "c:\\program files (x86)\\steam",
+        "c:\\program files (x86)\\steam\\steamapps",
+        "c:\\program files (x86)\\steam\\steamapps\\common",
+    ];
+    if forbidden_exact.contains(&norm.as_str()) {
+        return false;
+    }
+    let depth = norm.split('\\').filter(|s| !s.is_empty()).count();
+    depth >= 3
+}
+
+/// Appends reliable public trackers if the magnet URI has no `tr=` parameters.
+fn ensure_magnet_trackers(uri: &str) -> String {
+    let trimmed = uri.trim();
+    let low = trimmed.to_ascii_lowercase();
+    if !low.starts_with("magnet:?") || low.contains("&tr=") || low.contains("?tr=") {
+        return trimmed.to_string();
+    }
+    const FALLBACK_TRACKERS: &[&str] = &[
+        "udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce",
+        "udp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce",
+        "udp%3A%2F%2Ftracker.torrent.eu.org%3A451%2Fannounce",
+        "udp%3A%2F%2Fexodus.desync.com%3A6969%2Fannounce",
+        "https%3A%2F%2Ftracker.tamersunion.org%3A443%2Fannounce",
+    ];
+    let mut out = trimmed.to_string();
+    for tr in FALLBACK_TRACKERS {
+        out.push_str("&tr=");
+        out.push_str(tr);
+    }
+    out
+}
+
 enum EngineCmd {
     StartDownload {
         game: GreenGameEntry,
         base_download_dir: PathBuf,
+    },
+    InspectMagnet {
+        magnet: String,
+        reply_tx: oneshot::Sender<Result<(u64, usize, Option<String>), String>>,
     },
     PauseDownload {
         game_id: String,
@@ -766,11 +918,20 @@ impl GreenGamesService {
     }
 
     pub fn start_download(&self, game_id: &str) {
+        self.start_download_to(game_id, None);
+    }
+
+    pub fn start_download_to(&self, game_id: &str, custom_base_dir: Option<&str>) {
         let (game_opt, base_dir) = if let Ok(mut g) = self.shared.lock() {
             let game = g.persist.cached_games.iter().find(|x| x.id == game_id).cloned();
-            let base = PathBuf::from(g.persist.download_dir.trim());
+            let base = custom_base_dir
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(g.persist.download_dir.trim()));
             if let Some(ref gm) = game {
                 let out_dir = base.join(slugify_id(&gm.id));
+                let est_bytes = parse_size_text_to_bytes(&gm.size).unwrap_or(0);
                 g.downloads.insert(
                     gm.id.clone(),
                     DownloadProgress {
@@ -778,7 +939,7 @@ impl GreenGamesService {
                         title: gm.title.clone(),
                         state: DownloadState::FetchingMetadata,
                         progress_bytes: 0,
-                        total_bytes: 0,
+                        total_bytes: est_bytes,
                         progress_pct: 0.0,
                         download_speed_bps: 0.0,
                         upload_speed_bps: 0.0,
@@ -800,6 +961,129 @@ impl GreenGamesService {
             });
             (self.wake_cb)();
         }
+    }
+
+    /// Probes the magnet URI via `librqbit` (`list_only`) asynchronously with a short timeout to
+    /// discover the real torrent size & file count; gracefully falls back to the catalog `size`.
+    pub async fn inspect_magnet_size_async(&self, game_id: &str) -> MagnetInspectResult {
+        let game_opt = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|g| g.persist.cached_games.iter().find(|x| x.id == game_id).cloned());
+        let Some(game) = game_opt else {
+            return MagnetInspectResult {
+                game_id: game_id.to_string(),
+                total_bytes: 0,
+                total_label: "Desconhecido".to_string(),
+                file_count: 0,
+                torrent_name: None,
+                from_magnet: false,
+                error: Some("Jogo não encontrado no catálogo.".to_string()),
+            };
+        };
+
+        let fallback_bytes = parse_size_text_to_bytes(&game.size).unwrap_or(0);
+        let (tx, rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(EngineCmd::InspectMagnet {
+                magnet: game.magnet.clone(),
+                reply_tx: tx,
+            })
+            .is_ok()
+        {
+            if let Ok(Ok((bytes, file_count, name))) = rx.await {
+                if bytes > 0 {
+                    return MagnetInspectResult {
+                        game_id: game.id,
+                        total_bytes: bytes,
+                        total_label: format_size_bytes(bytes),
+                        file_count,
+                        torrent_name: name,
+                        from_magnet: true,
+                        error: None,
+                    };
+                }
+            }
+        }
+
+        MagnetInspectResult {
+            game_id: game.id,
+            total_bytes: fallback_bytes,
+            total_label: if fallback_bytes > 0 {
+                format_size_bytes(fallback_bytes)
+            } else if !game.size.is_empty() {
+                game.size
+            } else {
+                "Tamanho definido ao conectar peers".to_string()
+            },
+            file_count: 0,
+            torrent_name: None,
+            from_magnet: false,
+            error: None,
+        }
+    }
+
+    pub fn set_installed_exe(&self, game_id: &str, exe_path: &str) -> Result<(), String> {
+        let p = Path::new(exe_path.trim());
+        if !p.is_file() {
+            return Err("Arquivo .exe selecionado não existe.".to_string());
+        }
+        let persist_clone = if let Ok(mut g) = self.shared.lock() {
+            let Some(inst) = g.persist.installed.get_mut(game_id) else {
+                return Err("Jogo não está instalado no Green Games.".to_string());
+            };
+            inst.exe_path = Some(p.to_string_lossy().into_owned());
+            Some(g.persist.clone())
+        } else {
+            None
+        };
+        if let Some(persist) = persist_clone {
+            let _ = persist.save();
+        }
+        (self.wake_cb)();
+        Ok(())
+    }
+
+    pub fn installed_as_detected_games(&self) -> Vec<DetectedGame> {
+        let Ok(g) = self.shared.lock() else {
+            return Vec::new();
+        };
+        g.persist
+            .installed
+            .values()
+            .filter(|inst| Path::new(&inst.install_dir).is_dir())
+            .map(|inst| {
+                let entry = g.persist.cached_games.iter().find(|x| x.id == inst.game_id);
+                let title = entry
+                    .map(|x| x.title.clone())
+                    .unwrap_or_else(|| inst.game_id.clone());
+                let exe_rel = entry.map(|x| x.exe_rel_path.as_str()).unwrap_or("");
+                let exe_full = inst
+                    .exe_path
+                    .clone()
+                    .filter(|p| Path::new(p).is_file())
+                    .or_else(|| find_game_exe(Path::new(&inst.install_dir), exe_rel));
+                let exe_name = exe_full
+                    .as_deref()
+                    .and_then(|p| Path::new(p).file_name())
+                    .map(|n| n.to_string_lossy().into_owned());
+                let cover_path = covers_cache_dir().join(format!("{}.img", slugify_id(&inst.game_id)));
+                DetectedGame {
+                    id: format!("green:{}", inst.game_id),
+                    title,
+                    platform: GamePlatform::Custom,
+                    install_dir: inst.install_dir.clone(),
+                    exe_name,
+                    launch_uri: exe_full.unwrap_or_default(),
+                    cover_path: cover_path
+                        .is_file()
+                        .then(|| cover_path.to_string_lossy().into_owned()),
+                    size_bytes: inst.total_bytes,
+                }
+            })
+            .collect()
     }
 
     pub fn pause_download(&self, game_id: &str) {
@@ -917,7 +1201,7 @@ impl GreenGamesService {
         };
 
         if let Some(dir) = install_dir_opt {
-            if dir.is_dir() && dir != base_dir && dir.starts_with(&base_dir) {
+            if is_safe_deletable_game_dir(&dir) && dir != base_dir {
                 let _ = fs::remove_dir_all(&dir);
             }
         }
@@ -1276,91 +1560,186 @@ fn run_torrent_runtime(
     };
 
     rt.block_on(async move {
-        let mut session_opt: Option<(PathBuf, Arc<Session>)> = None;
+        let mut session_opt: Option<Arc<Session>> = None;
         let mut active: HashMap<String, ActiveTorrent> = HashMap::new();
+        let mut pending_adds: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+        let (added_tx, mut added_rx) = mpsc::unbounded_channel::<(
+            String,
+            GreenGameEntry,
+            PathBuf,
+            Result<Arc<ManagedTorrent>, String>,
+        )>();
         let mut ticker = tokio::time::interval(Duration::from_millis(400));
+
+        async fn get_or_init_session(
+            slot: &mut Option<Arc<Session>>,
+            fallback_dir: &Path,
+        ) -> Result<Arc<Session>, String> {
+            if let Some(ref s) = slot {
+                return Ok(Arc::clone(s));
+            }
+            let _ = fs::create_dir_all(fallback_dir);
+            let opts = SessionOptions {
+                fastresume: false,
+                ..Default::default()
+            };
+            let sess = Session::new_with_opts(fallback_dir.to_path_buf(), opts)
+                .await
+                .map_err(|e| format!("Erro ao iniciar sessão BitTorrent: {e}"))?;
+            *slot = Some(Arc::clone(&sess));
+            Ok(sess)
+        }
 
         loop {
             tokio::select! {
+                Some((game_id, game, out_dir, res)) = added_rx.recv() => {
+                    pending_adds.remove(&game_id);
+                    match res {
+                        Ok(handle) => {
+                            active.insert(
+                                game_id,
+                                ActiveTorrent {
+                                    handle,
+                                    game,
+                                    output_dir: out_dir,
+                                    marked_completed: false,
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            set_dl_error(&shared, &game_id, &e);
+                        }
+                    }
+                    wake();
+                }
                 cmd_opt = cmd_rx.recv() => {
                     let Some(cmd) = cmd_opt else {
                         break;
                     };
                     match cmd {
                         EngineCmd::Shutdown => break,
+                        EngineCmd::InspectMagnet { magnet, reply_tx } => {
+                            let default_dir = default_download_dir();
+                            let sess = match get_or_init_session(&mut session_opt, &default_dir).await {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    let _ = reply_tx.send(Err(e));
+                                    continue;
+                                }
+                            };
+                            let uri = ensure_magnet_trackers(&magnet);
+                            tokio::spawn(async move {
+                                let opts = AddTorrentOptions {
+                                    list_only: true,
+                                    ..Default::default()
+                                };
+                                let fut = sess.add_torrent(AddTorrent::from_url(&uri), Some(opts));
+                                match tokio::time::timeout(Duration::from_secs(9), fut).await {
+                                    Ok(Ok(AddTorrentResponse::ListOnly(lo))) => {
+                                        let mut total = 0u64;
+                                        let mut count = 0usize;
+                                        if let Ok(iter) = lo.info.iter_file_details() {
+                                            for fd in iter {
+                                                total = total.saturating_add(fd.len);
+                                                count += 1;
+                                            }
+                                        }
+                                        let name = lo.info.name.as_ref().map(|n| n.to_string());
+                                        let _ = reply_tx.send(Ok((total, count, name)));
+                                    }
+                                    Ok(Ok(_)) => {
+                                        let _ = reply_tx.send(Err("Resposta inesperada ao inspecionar magnet.".to_string()));
+                                    }
+                                    Ok(Err(e)) => {
+                                        let _ = reply_tx.send(Err(format!("Falha ao ler magnet: {e}")));
+                                    }
+                                    Err(_) => {
+                                        let _ = reply_tx.send(Err("Tempo esgotado ao buscar metadata do magnet.".to_string()));
+                                    }
+                                }
+                            });
+                        }
                         EngineCmd::StartDownload { game, base_download_dir } => {
                             if fs::create_dir_all(&base_download_dir).is_err() {
                                 set_dl_error(&shared, &game.id, "Não foi possível criar a pasta de downloads.");
                                 wake();
                                 continue;
                             }
-                            let need_new_session = session_opt
-                                .as_ref()
-                                .map(|(p, _)| p != &base_download_dir)
-                                .unwrap_or(true);
-                            if need_new_session {
-                                match Session::new(base_download_dir.clone()).await {
-                                    Ok(sess) => {
-                                        session_opt = Some((base_download_dir.clone(), sess));
-                                    }
-                                    Err(e) => {
-                                        set_dl_error(&shared, &game.id, &format!("Erro ao iniciar sessão BitTorrent: {e}"));
-                                        wake();
-                                        continue;
-                                    }
+                            if let (Some(est), Some((free, _))) = (
+                                parse_size_text_to_bytes(&game.size),
+                                query_volume_space(&base_download_dir),
+                            ) {
+                                if est > free {
+                                    set_dl_error(
+                                        &shared,
+                                        &game.id,
+                                        &format!(
+                                            "Espaço insuficiente no disco (precisa de {}, disponível {}).",
+                                            format_size_bytes(est),
+                                            format_size_bytes(free)
+                                        ),
+                                    );
+                                    wake();
+                                    continue;
                                 }
                             }
-                            let Some((_, ref sess)) = session_opt else {
-                                continue;
+                            let sess = match get_or_init_session(&mut session_opt, &base_download_dir).await {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    set_dl_error(&shared, &game.id, &e);
+                                    wake();
+                                    continue;
+                                }
                             };
 
+                            if let Some(prev_task) = pending_adds.remove(&game.id) {
+                                prev_task.abort();
+                            }
                             if let Some(prev) = active.remove(&game.id) {
                                 let _ = sess.delete(TorrentIdOrHash::Id(prev.handle.id()), false).await;
                             }
 
                             let out_dir = base_download_dir.join(slugify_id(&game.id));
                             let _ = fs::create_dir_all(&out_dir);
-                            let opts = AddTorrentOptions {
-                                overwrite: true,
-                                output_folder: Some(out_dir.to_string_lossy().into_owned()),
-                                ..Default::default()
-                            };
-                            match sess.add_torrent(AddTorrent::from_url(&game.magnet), Some(opts)).await {
-                                Ok(resp) => {
-                                    if let Some(handle) = resp.into_handle() {
-                                        active.insert(
-                                            game.id.clone(),
-                                            ActiveTorrent {
-                                                handle,
-                                                game,
-                                                output_dir: out_dir,
-                                                marked_completed: false,
-                                            },
-                                        );
-                                    } else {
-                                        set_dl_error(&shared, &game.id, "Torrent não retornou handle válido.");
-                                    }
-                                }
-                                Err(e) => {
-                                    set_dl_error(&shared, &game.id, &format!("Falha ao adicionar magnet: {e}"));
-                                }
-                            }
+                            let magnet_uri = ensure_magnet_trackers(&game.magnet);
+                            let tx_clone = added_tx.clone();
+                            let gid = game.id.clone();
+                            let key_id = gid.clone();
+                            let task = tokio::spawn(async move {
+                                let opts = AddTorrentOptions {
+                                    overwrite: true,
+                                    output_folder: Some(out_dir.to_string_lossy().into_owned()),
+                                    ..Default::default()
+                                };
+                                let res = match sess.add_torrent(AddTorrent::from_url(&magnet_uri), Some(opts)).await {
+                                    Ok(resp) => match resp.into_handle() {
+                                        Some(h) => Ok(h),
+                                        None => Err("Torrent não retornou handle válido.".to_string()),
+                                    },
+                                    Err(e) => Err(format!("Falha ao adicionar magnet: {e}")),
+                                };
+                                let _ = tx_clone.send((gid, game, out_dir, res));
+                            });
+                            pending_adds.insert(key_id, task);
                             wake();
                         }
                         EngineCmd::PauseDownload { game_id } => {
-                            if let (Some((_, ref sess)), Some(entry)) = (&session_opt, active.get(&game_id)) {
+                            if let (Some(ref sess), Some(entry)) = (&session_opt, active.get(&game_id)) {
                                 let _ = sess.pause(&entry.handle).await;
                             }
                             wake();
                         }
                         EngineCmd::ResumeDownload { game_id } => {
-                            if let (Some((_, ref sess)), Some(entry)) = (&session_opt, active.get(&game_id)) {
+                            if let (Some(ref sess), Some(entry)) = (&session_opt, active.get(&game_id)) {
                                 let _ = sess.unpause(&entry.handle).await;
                             }
                             wake();
                         }
                         EngineCmd::CancelDownload { game_id, delete_files } => {
-                            if let (Some((_, ref sess)), Some(entry)) = (&session_opt, active.remove(&game_id)) {
+                            if let Some(prev_task) = pending_adds.remove(&game_id) {
+                                prev_task.abort();
+                            }
+                            if let (Some(ref sess), Some(entry)) = (&session_opt, active.remove(&game_id)) {
                                 let _ = sess.delete(TorrentIdOrHash::Id(entry.handle.id()), delete_files).await;
                             }
                             wake();
@@ -1597,6 +1976,142 @@ mod tests {
         fs::write(tmp.join("Launcher.exe"), vec![0u8; 100]).unwrap();
         let explicit = find_game_exe(&tmp, "Launcher.exe").expect("found explicit exe");
         assert!(explicit.ends_with("Launcher.exe"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parse_size_text_and_safe_delete_guard_work() {
+        assert_eq!(
+            parse_size_text_to_bytes("130.1 GB"),
+            Some((130.1 * 1024.0 * 1024.0 * 1024.0_f64).round() as u64)
+        );
+        assert_eq!(parse_size_text_to_bytes("850 MB"), Some(850 * 1024 * 1024));
+        assert_eq!(parse_size_text_to_bytes("4,5 GiB"), Some((4.5 * 1024.0 * 1024.0 * 1024.0_f64).round() as u64));
+        assert_eq!(parse_size_text_to_bytes(""), None);
+
+        assert!(!is_safe_deletable_game_dir(Path::new(r"C:\")));
+        assert!(!is_safe_deletable_game_dir(Path::new(r"C:\Windows")));
+        assert!(!is_safe_deletable_game_dir(Path::new(r"C:\Users")));
+    }
+
+    #[test]
+    fn librqbit_session_initializes_and_accepts_torrent() {
+        let tmp = std::env::temp_dir().join("gg_opt_librqbit_unit_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+
+        rt.block_on(async {
+            let opts = SessionOptions {
+                disable_dht: true,
+                fastresume: false,
+                ..Default::default()
+            };
+            let sess = Session::new_with_opts(tmp.clone(), opts)
+                .await
+                .expect("librqbit session starts cleanly");
+
+            let magnet = ensure_magnet_trackers(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=UnitTest",
+            );
+            assert!(magnet.contains("&tr="));
+
+            // Minimal valid bencoded single-file .torrent (returns immediately offline!)
+            let mut torrent_bytes: Vec<u8> = Vec::new();
+            torrent_bytes.extend_from_slice(b"d4:infod6:lengthi1024e4:name8:test.bin12:piece lengthi16384e6:pieces20:");
+            torrent_bytes.extend_from_slice(&[0xAAu8; 20]);
+            torrent_bytes.extend_from_slice(b"ee");
+
+            let add_opts = AddTorrentOptions {
+                paused: true,
+                overwrite: true,
+                output_folder: Some(tmp.join("unit-game").to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let resp = sess
+                .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(add_opts))
+                .await
+                .expect("torrent accepted by librqbit");
+            let handle = resp.into_handle().expect("valid managed torrent handle");
+            let stats = handle.stats();
+            assert_eq!(stats.total_bytes, 1024);
+            assert!(matches!(
+                stats.state,
+                TorrentStatsState::Paused | TorrentStatsState::Initializing
+            ));
+            sess.delete(TorrentIdOrHash::Id(handle.id()), true)
+                .await
+                .expect("delete torrent cleanly");
+        });
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// Live online smoke test (run explicitly via `cargo test -p gg-opt-greengames live_bittorrent_magnet_metadata_fetch -- --ignored --nocapture`)
+    /// using the legal public-domain Big Buck Bunny torrent magnet to verify DHT/trackers & metadata fetch.
+    #[test]
+    #[ignore]
+    fn live_bittorrent_magnet_metadata_fetch() {
+        let tmp = std::env::temp_dir().join("gg_opt_librqbit_live_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+
+        rt.block_on(async {
+            let opts = SessionOptions {
+                fastresume: false,
+                ..Default::default()
+            };
+            let sess = Session::new_with_opts(tmp.clone(), opts)
+                .await
+                .expect("live librqbit session starts");
+            // Legal public-domain Big Buck Bunny 1080p magnet (standard WebTorrent/BitTorrent test vector)
+            let magnet = ensure_magnet_trackers(
+                "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny",
+            );
+            let add_opts = AddTorrentOptions {
+                list_only: true,
+                ..Default::default()
+            };
+            let res = tokio::time::timeout(
+                Duration::from_secs(20),
+                sess.add_torrent(AddTorrent::from_url(&magnet), Some(add_opts)),
+            )
+            .await
+            .expect("metadata fetch did not time out")
+            .expect("librqbit resolved live magnet metadata");
+
+            if let AddTorrentResponse::ListOnly(lo) = res {
+                let mut total = 0u64;
+                let mut files = 0usize;
+                for fd in lo.info.iter_file_details().expect("file details") {
+                    total += fd.len;
+                    files += 1;
+                }
+                println!(
+                    "LIVE TORRENT OK: name={:?}, files={}, total={} ({})",
+                    lo.info.name,
+                    files,
+                    total,
+                    format_size_bytes(total)
+                );
+                assert!(total > 100_000_000, "expected real Big Buck Bunny size > 100MB");
+                assert!(files >= 1);
+            } else {
+                panic!("expected ListOnly response");
+            }
+        });
 
         let _ = fs::remove_dir_all(&tmp);
     }
