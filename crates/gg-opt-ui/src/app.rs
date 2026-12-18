@@ -1,10 +1,16 @@
+use crate::icons::{draw_icon, IconKind};
 use crate::panels::risk_color;
 use crate::theme::{
-    ACCENT_CYAN, BG_CARD, BG_SIDEBAR, BORDER_SUBTLE, STATUS_ADV, STATUS_EXTREME, STATUS_SAFE,
-    TEXT_MUTED,
+    ACCENT_PRIMARY, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BORDER_HAIRLINE,
+    BORDER_STRONG, STATUS_DANGER, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
-use crate::widgets::{badge, pill_toggle, score_bar};
-use egui::{Align, Color32, Layout, RichText, ScrollArea, Ui};
+use crate::widgets::{
+    badge, card, card_accent, danger_button, hero_header, inset_box, modal_scrim, pill_toggle,
+    primary_button, radial_gauge, score_bar, segmented_bar, sidebar_group_label,
+    sidebar_nav_item, subtle_button,
+};
+use egui::{Align, Color32, Layout, Margin, RichText, Rounding, ScrollArea, Stroke, Ui, Vec2};
 use egui_plot::{Line, Plot, PlotPoints};
 use gg_opt_core::{
     ApplyResult, DiffItem, ProfileTier, RiskLevel, SnapshotEngine, SnapshotSummary, Tweak,
@@ -209,7 +215,7 @@ impl GgOptApp {
             pending_modal: None,
             active_execution: None,
             applying: false,
-            action_logs: vec!["GG-OPT v3.0 Mega Suite pronto. 100 ferramentas carregadas.".into()],
+            action_logs: vec!["Suite carregada com 100 ferramentas nativas.".into()],
             sleep_bench: None,
             islc_threshold_mb: cfg.islc_threshold_mb,
             watchlist_input: cfg.game_watchlist.join(", "),
@@ -502,7 +508,7 @@ impl GgOptApp {
             self.applying = false;
             if let Some((ok, fail)) = log_summary {
                 self.action_logs
-                    .push(format!("Concluído: {ok} OK, {fail} avisos/erros."));
+                    .push(format!("Concluído: {ok} OK, {fail} avisos."));
             }
             self.refresh_states();
             self.snapshots = SnapshotEngine::list_snapshots();
@@ -510,7 +516,11 @@ impl GgOptApp {
 
         if let Some(rx) = &self.junk_scan_rx {
             if let Ok(cats) = rx.try_recv() {
-                self.selected_junk = cats.iter().filter(|c| c.size_bytes > 0).map(|c| c.id.clone()).collect();
+                self.selected_junk = cats
+                    .iter()
+                    .filter(|c| c.size_bytes > 0)
+                    .map(|c| c.id.clone())
+                    .collect();
                 self.junk_categories = cats;
                 self.junk_scan_rx = None;
                 self.action_logs.push("Scan de limpeza concluído.".into());
@@ -556,7 +566,7 @@ impl GgOptApp {
                 let _ = hot_restart_gpu_driver();
                 self.monitors = read_active_monitors_edid();
                 self.action_logs
-                    .push("Watchdog 15s expirou — EDID_OVERRIDE revertido com segurança.".into());
+                    .push("Watchdog 15s expirou — EDID_OVERRIDE revertido.".into());
             }
         }
     }
@@ -571,96 +581,244 @@ impl eframe::App for GgOptApp {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
-        // Top Header
+        // Slim Precision Top Bar
         egui::TopBottomPanel::top("top_bar")
-            .exact_height(48.0)
+            .exact_height(50.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SIDEBAR)
+                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    .inner_margin(Margin::symmetric(16.0, 0.0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        icon_rect,
+                        Rounding::same(6.0),
+                        Color32::from_rgba_unmultiplied(
+                            ACCENT_PRIMARY.r(),
+                            ACCENT_PRIMARY.g(),
+                            ACCENT_PRIMARY.b(),
+                            35,
+                        ),
+                    );
+                    draw_icon(
+                        ui.painter(),
+                        icon_rect.center(),
+                        15.0,
+                        IconKind::Bolt,
+                        ACCENT_PRIMARY,
+                    );
                     ui.label(
                         RichText::new("GG-OPT")
-                            .size(21.0)
+                            .size(17.0)
                             .strong()
-                            .color(ACCENT_CYAN),
+                            .color(TEXT_PRIMARY),
                     );
-                    badge(ui, "v3.0 MEGA", ACCENT_CYAN);
-                    ui.label(
-                        RichText::new("Otimizador Nativo Windows (Leveza Linux)")
-                            .size(12.0)
-                            .color(TEXT_MUTED),
-                    );
+                    badge(ui, "3.2", ACCENT_PRIMARY);
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.sys.is_admin {
-                            badge(ui, "ADMIN ATIVO", STATUS_SAFE);
+                            badge(ui, "ADMIN", STATUS_OK);
                         } else {
-                            badge(ui, "SOMENTE LEITURA (SEM ADMIN)", STATUS_ADV);
+                            badge(ui, "SOMENTE LEITURA", STATUS_WARN);
                         }
-                        ui.label(
-                            RichText::new(format!(
-                                "Win{} {} | {} GB RAM | {} | {}",
+                        badge(
+                            ui,
+                            if self.sys.is_laptop { "Notebook" } else { "Desktop" },
+                            TEXT_SECONDARY,
+                        );
+                        badge(ui, self.sys.gpu_vendor.label(), TEXT_SECONDARY);
+                        badge(ui, &format!("{} GB RAM", self.sys.total_ram_gb), TEXT_SECONDARY);
+                        badge(
+                            ui,
+                            &format!(
+                                "Win{} {}",
                                 if self.sys.is_win11 { "11" } else { "10" },
-                                self.sys.os_build,
-                                self.sys.total_ram_gb,
-                                self.sys.gpu_vendor.label(),
-                                if self.sys.is_laptop { "Notebook" } else { "Desktop" }
-                            ))
-                            .size(12.0)
-                            .color(TEXT_MUTED),
+                                self.sys.os_build
+                            ),
+                            TEXT_SECONDARY,
                         );
                     });
                 });
             });
 
-        // Left Sidebar
+        // Grouped Left Sidebar
         egui::SidePanel::left("sidebar")
-            .exact_width(232.0)
+            .exact_width(246.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SIDEBAR)
+                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    .inner_margin(Margin::symmetric(12.0, 12.0)),
+            )
             .show(ctx, |ui| {
-                egui::Frame::none().fill(BG_SIDEBAR).show(ui, |ui| {
-                    ui.add_space(6.0);
-                    let (score_pct, applied, total) = self.optimization_score_pct();
-                    score_bar(ui, score_pct, &format!("Score ({applied}/{total})"));
-                    ui.separator();
+                let (score_pct, applied, total) = self.optimization_score_pct();
+                inset_box(ui, |ui| {
+                    score_bar(ui, score_pct, &format!("Otimização ({applied}/{total})"));
+                });
 
-                    nav_btn(ui, &mut self.active_tab, NavTab::Dashboard, "Dashboard & Game Boost");
-                    nav_btn(ui, &mut self.active_tab, NavTab::Exterminator, "Exterminador IFEO (18)");
-                    nav_btn(ui, &mut self.active_tab, NavTab::DeepRegedit, "Regedit Profundo (#57-#100)");
-                    nav_btn(ui, &mut self.active_tab, NavTab::Processes, "Processos & Killer Ao Vivo");
-                    nav_btn(ui, &mut self.active_tab, NavTab::Cleaner, "Limpeza Profunda (GB)");
-                    nav_btn(ui, &mut self.active_tab, NavTab::Managers, "AppX, Serviços & Startup");
-                    nav_btn(ui, &mut self.active_tab, NavTab::DisplayOc, "GPU, Monitor OC & DDC/CI");
-                    nav_btn(ui, &mut self.active_tab, NavTab::PciNetwork, "PCIe MSI, Afinidade & DNS");
-                    nav_btn(ui, &mut self.active_tab, NavTab::Catalog, "Catálogo 100 Ferramentas");
-                    let snap_n = self.snapshots.len();
-                    nav_btn(
+                ScrollArea::vertical().max_height(ui.available_height() - 165.0).show(ui, |ui| {
+                    sidebar_group_label(ui, "VISÃO GERAL");
+                    if sidebar_nav_item(
                         ui,
-                        &mut self.active_tab,
-                        NavTab::Snapshots,
-                        &format!("Snapshots & Rollback ({snap_n})"),
-                    );
+                        IconKind::Dashboard,
+                        "Dashboard",
+                        None,
+                        self.active_tab == NavTab::Dashboard,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::Dashboard;
+                    }
 
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.label(RichText::new("Log de Atividade").size(11.0).color(TEXT_MUTED));
-                    ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                        for line in self.action_logs.iter().rev().take(18) {
-                            ui.label(RichText::new(line).size(11.0).color(TEXT_MUTED));
+                    sidebar_group_label(ui, "LIMPEZA & PROCESSOS");
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Exterminator,
+                        "Exterminador IFEO",
+                        Some("18"),
+                        self.active_tab == NavTab::Exterminator,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::Exterminator;
+                    }
+                    let proc_cnt = format!("{}", self.processes.len());
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Processes,
+                        "Processos Ao Vivo",
+                        Some(&proc_cnt),
+                        self.active_tab == NavTab::Processes,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::Processes;
+                    }
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Cleaner,
+                        "Limpeza Profunda",
+                        None,
+                        self.active_tab == NavTab::Cleaner,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::Cleaner;
+                    }
+
+                    sidebar_group_label(ui, "SISTEMA & HARDWARE");
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Regedit,
+                        "Regedit Profundo",
+                        Some("44"),
+                        self.active_tab == NavTab::DeepRegedit,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::DeepRegedit;
+                    }
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Managers,
+                        "AppX, Serviços & Boot",
+                        None,
+                        self.active_tab == NavTab::Managers,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::Managers;
+                    }
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Display,
+                        "GPU, Monitor OC & VRR",
+                        None,
+                        self.active_tab == NavTab::DisplayOc,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::DisplayOc;
+                    }
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Network,
+                        "PCIe MSI & DNS",
+                        None,
+                        self.active_tab == NavTab::PciNetwork,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::PciNetwork;
+                    }
+
+                    sidebar_group_label(ui, "CONTROLE");
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Catalog,
+                        "Catálogo Completo",
+                        Some("100"),
+                        self.active_tab == NavTab::Catalog,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::Catalog;
+                    }
+                    let snap_n = format!("{}", self.snapshots.len());
+                    if sidebar_nav_item(
+                        ui,
+                        IconKind::Snapshots,
+                        "Snapshots & Rollback",
+                        Some(&snap_n),
+                        self.active_tab == NavTab::Snapshots,
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = NavTab::Snapshots;
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("ATIVIDADE RECENTE").size(10.0).strong().color(TEXT_MUTED));
+                inset_box(ui, |ui| {
+                    ScrollArea::vertical().max_height(115.0).show(ui, |ui| {
+                        for line in self.action_logs.iter().rev().take(12) {
+                            ui.label(RichText::new(line).size(10.5).monospace().color(TEXT_MUTED));
                         }
                     });
                 });
             });
 
-        // Main Workspace
-        egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
-            NavTab::Dashboard => self.render_dashboard(ui),
-            NavTab::Exterminator => self.render_exterminator_tab(ui),
-            NavTab::DeepRegedit => self.render_deep_regedit_tab(ui),
-            NavTab::Processes => self.render_processes_tab(ui),
-            NavTab::Cleaner => self.render_cleaner_tab(ui),
-            NavTab::Managers => self.render_managers_tab(ui),
-            NavTab::DisplayOc => self.render_display_oc_tab(ui),
-            NavTab::PciNetwork => self.render_pci_network_tab(ui),
-            NavTab::Catalog => self.render_catalog_tab(ui),
-            NavTab::Snapshots => self.render_snapshots_tab(ui),
-        });
+        // Main Workspace Canvas
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_CANVAS)
+                    .inner_margin(Margin::symmetric(20.0, 18.0)),
+            )
+            .show(ctx, |ui| match self.active_tab {
+                NavTab::Dashboard => self.render_dashboard(ui),
+                NavTab::Exterminator => self.render_exterminator_tab(ui),
+                NavTab::DeepRegedit => self.render_deep_regedit_tab(ui),
+                NavTab::Processes => self.render_processes_tab(ui),
+                NavTab::Cleaner => self.render_cleaner_tab(ui),
+                NavTab::Managers => self.render_managers_tab(ui),
+                NavTab::DisplayOc => self.render_display_oc_tab(ui),
+                NavTab::PciNetwork => self.render_pci_network_tab(ui),
+                NavTab::Catalog => self.render_catalog_tab(ui),
+                NavTab::Snapshots => self.render_snapshots_tab(ui),
+            });
+
+        // Backdrop scrim whenever any modal is active
+        let has_modal = self.oc_watchdog.is_some()
+            || self.pending_modal.is_some()
+            || self.active_execution.is_some();
+        if has_modal {
+            modal_scrim(ctx);
+        }
 
         // 15s Monitor OC Watchdog Modal
         if let Some((expires_at, dev_path)) = self
@@ -678,17 +836,19 @@ impl eframe::App for GgOptApp {
                 .show(ctx, |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "Manter novo timing? Revertendo automaticamente em {secs}s..."
+                            "A imagem está nítida? Revertendo automaticamente em {secs}s..."
                         ))
-                        .size(16.0)
-                        .color(STATUS_ADV),
+                        .size(15.0)
+                        .strong()
+                        .color(STATUS_WARN),
                     );
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Manter Timing Atual").clicked() {
+                        if primary_button(ui, "Manter Timing Atual").clicked() {
                             self.oc_watchdog = None;
                             self.action_logs.push("Timing do monitor confirmado.".into());
                         }
-                        if ui.button("Reverter Agora").clicked() {
+                        if danger_button(ui, "Reverter Agora").clicked() {
                             self.oc_watchdog = None;
                             let _ = clear_edid_override(&dev_path);
                             let _ = hot_restart_gpu_driver();
@@ -704,46 +864,58 @@ impl eframe::App for GgOptApp {
         if let Some(modal) = &mut self.pending_modal {
             egui::Window::new(&modal.title)
                 .collapsible(false)
-                .default_width(780.0)
-                .default_height(480.0)
+                .default_width(800.0)
+                .default_height(500.0)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "Prévia Dry-Run ({} operações). Confira antes de executar:",
+                            "Prévia Dry-Run ({} operações). Confira as alterações exatas antes de gravar:",
                             modal.items.len()
                         ))
-                        .color(TEXT_MUTED),
+                        .size(12.5)
+                        .color(TEXT_SECONDARY),
                     );
-                    ui.separator();
-                    ScrollArea::vertical().max_height(310.0).show(ui, |ui| {
-                        for item in &modal.items {
-                            egui::Frame::none()
-                                .fill(BG_CARD)
-                                .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .inner_margin(6.0)
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(&item.target).strong());
+                    ui.add_space(6.0);
+                    inset_box(ui, |ui| {
+                        ScrollArea::vertical().max_height(310.0).show(ui, |ui| {
+                            for item in &modal.items {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
                                     ui.label(
-                                        RichText::new(format!("  {}  ->  {}", item.before, item.after))
-                                            .size(12.0)
-                                            .color(ACCENT_CYAN),
+                                        RichText::new(&item.target)
+                                            .size(11.5)
+                                            .strong()
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("  - {}", item.before))
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(STATUS_DANGER),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("  + {}", item.after))
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(STATUS_OK),
                                     );
                                 });
-                        }
+                                ui.separator();
+                            }
+                        });
                     });
-                    ui.separator();
+                    ui.add_space(6.0);
                     if !modal.is_revert {
                         ui.checkbox(
                             &mut modal.create_restore_point,
                             "Criar Ponto de Restauração do Windows + Snapshot JSON/.reg antes de aplicar",
                         );
                     }
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!self.applying, egui::Button::new("Confirmar e Executar"))
-                            .clicked()
-                        {
+                        if ui.add_enabled(!self.applying, egui::Button::new(RichText::new("Confirmar e Executar").strong().color(Color32::WHITE)).fill(ACCENT_PRIMARY).rounding(Rounding::same(7.0))).clicked() {
                             trigger_apply = Some(PendingModal {
                                 title: modal.title.clone(),
                                 is_revert: modal.is_revert,
@@ -752,7 +924,7 @@ impl eframe::App for GgOptApp {
                             });
                             close_modal = true;
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if subtle_button(ui, "Cancelar").clicked() {
                             close_modal = true;
                         }
                     });
@@ -771,14 +943,15 @@ impl eframe::App for GgOptApp {
             let win_title = format!("Execução: {}", exec.title);
             egui::Window::new(win_title)
                 .collapsible(false)
-                .default_width(760.0)
-                .default_height(460.0)
+                .default_width(780.0)
+                .default_height(480.0)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     let denom = exec.total.max(1) as f32;
                     let frac = (exec.completed as f32 / denom).clamp(0.0, 1.0);
                     ui.add(
                         egui::ProgressBar::new(frac)
+                            .fill(if exec.finished { STATUS_OK } else { ACCENT_PRIMARY })
                             .text(format!(
                                 "{} / {} operações ({:.0}%)",
                                 exec.completed,
@@ -787,53 +960,60 @@ impl eframe::App for GgOptApp {
                             ))
                             .animate(!exec.finished),
                     );
-                    ui.label(RichText::new(&exec.current_stage).size(12.5).color(ACCENT_CYAN));
+                    ui.label(RichText::new(&exec.current_stage).size(12.0).monospace().color(ACCENT_PRIMARY));
                     ui.horizontal(|ui| {
                         if exec.finished {
-                            badge(ui, "CONCLUÍDO", STATUS_SAFE);
+                            badge(ui, "CONCLUÍDO", STATUS_OK);
                         } else {
-                            badge(ui, "EM ANDAMENTO...", STATUS_ADV);
+                            badge(ui, "EM ANDAMENTO", ACCENT_PRIMARY);
                         }
-                        badge(ui, &format!("OK: {}", exec.ok_count), STATUS_SAFE);
+                        badge(ui, &format!("OK: {}", exec.ok_count), STATUS_OK);
                         badge(
                             ui,
-                            &format!("Avisos/Erros: {}", exec.fail_count),
-                            if exec.fail_count > 0 { STATUS_ADV } else { TEXT_MUTED },
+                            &format!("Avisos: {}", exec.fail_count),
+                            if exec.fail_count > 0 { STATUS_WARN } else { TEXT_MUTED },
                         );
                         ui.checkbox(&mut exec.only_errors, "Mostrar apenas Avisos/Erros");
                     });
-                    ui.separator();
+                    ui.add_space(4.0);
 
-                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for r in &exec.results {
-                            if exec.only_errors && r.success {
-                                continue;
+                    inset_box(ui, |ui| {
+                        ScrollArea::vertical().max_height(265.0).show(ui, |ui| {
+                            for r in &exec.results {
+                                if exec.only_errors && r.success {
+                                    continue;
+                                }
+                                let (tag, col) = if r.success {
+                                    ("OK", STATUS_OK)
+                                } else {
+                                    ("AVISO", STATUS_WARN)
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    badge(ui, tag, col);
+                                    ui.label(RichText::new(&r.target).strong().size(11.5).monospace());
+                                    ui.label(RichText::new(&r.message).size(11.5).color(TEXT_MUTED));
+                                });
                             }
-                            let (tag, col) = if r.success {
-                                ("[OK]", STATUS_SAFE)
-                            } else {
-                                ("[AVISO]", STATUS_ADV)
-                            };
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(tag).strong().size(11.5).color(col));
-                                ui.label(RichText::new(&r.target).strong().size(12.0));
-                                ui.label(RichText::new(&r.message).size(11.5).color(TEXT_MUTED));
-                            });
-                        }
+                        });
                     });
 
-                    ui.separator();
+                    ui.add_space(6.0);
                     if exec.finished {
                         ui.label(
                             RichText::new(
-                                "Recomendado reiniciar o Windows para aplicar por completo as mudanças de Kernel, Registro e Serviços.",
+                                "Reinicie o Windows para consolidar alterações de Kernel, Registro e Serviços.",
                             )
                             .size(12.0)
-                            .color(STATUS_ADV),
+                            .color(STATUS_WARN),
                         );
                     }
                     if ui
-                        .add_enabled(exec.finished, egui::Button::new("Fechar Relatório"))
+                        .add_enabled(
+                            exec.finished,
+                            egui::Button::new(RichText::new("Fechar Relatório").strong().color(Color32::WHITE))
+                                .fill(ACCENT_PRIMARY)
+                                .rounding(Rounding::same(7.0)),
+                        )
                         .clicked()
                     {
                         close_exec = true;
@@ -849,167 +1029,230 @@ impl eframe::App for GgOptApp {
 impl GgOptApp {
     fn render_dashboard(&mut self, ui: &mut Ui) {
         let snap = self.telemetry.latest();
+        let (score_pct, applied, total) = self.optimization_score_pct();
+
         ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Cockpit de Performance & Auto-Game Boost");
-                if let Some(game) = &snap.active_game {
-                    badge(ui, &format!("GAME BOOST ATIVO: {game}"), STATUS_SAFE);
-                } else {
-                    badge(ui, "Aguardando jogo", TEXT_MUTED);
-                }
-            });
-            ui.label(
-                RichText::new(format!("Processador: {}", self.sys.cpu_name))
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(6.0);
-
-            ui.columns(4, |cols| {
-                self.kpi_card(&mut cols[0], "Uso de CPU", &format!("{:.1}%", snap.cpu_usage_pct), ACCENT_CYAN);
-                self.kpi_card(
-                    &mut cols[1],
-                    "RAM Usada / Livre",
-                    &format!("{:.1} / {:.1} GB ({:.1} GB livre)", snap.ram_used_gb, snap.ram_total_gb, snap.ram_avail_gb),
-                    STATUS_SAFE,
+                hero_header(
+                    ui,
+                    IconKind::Dashboard,
+                    "Cockpit de Performance",
+                    &self.sys.cpu_name,
                 );
-                self.kpi_card(
-                    &mut cols[2],
-                    "Resolução do Timer",
-                    &format!("{:.3} ms", snap.timer_res_ms),
-                    STATUS_ADV,
-                );
-                self.kpi_card(
-                    &mut cols[3],
-                    "Processos Ativos",
-                    &format!("{}", snap.process_count),
-                    Color32::WHITE,
-                );
-            });
-
-            ui.add_space(8.0);
-
-            ui.columns(2, |cols| {
-                egui::Frame::none().fill(BG_CARD).inner_margin(8.0).show(&mut cols[0], |ui| {
-                    ui.label("Histórico de CPU (%)");
-                    let pts: PlotPoints = snap.history_cpu.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
-                    Plot::new("cpu_plot_v2")
-                        .height(115.0)
-                        .include_y(0.0)
-                        .include_y(100.0)
-                        .show_axes([false, true])
-                        .show(ui, |plot_ui| {
-                            plot_ui.line(Line::new(pts).color(ACCENT_CYAN));
-                        });
-                });
-
-                egui::Frame::none().fill(BG_CARD).inner_margin(8.0).show(&mut cols[1], |ui| {
-                    ui.label("Histórico de RAM (%)");
-                    let pts: PlotPoints = snap.history_ram.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
-                    Plot::new("ram_plot_v2")
-                        .height(115.0)
-                        .include_y(0.0)
-                        .include_y(100.0)
-                        .show_axes([false, true])
-                        .show(ui, |plot_ui| {
-                            plot_ui.line(Line::new(pts).color(STATUS_SAFE));
-                        });
-                });
-            });
-
-            ui.add_space(10.0);
-
-            egui::Frame::none().fill(BG_CARD).inner_margin(10.0).show(ui, |ui| {
-                ui.label(RichText::new("Perfis 1-Clique (Sempre com Prévia Dry-Run + Snapshot)").strong());
-                ui.horizontal_wrapped(|ui| {
-                    for p in ProfileTier::all() {
-                        let count = tweaks_for_profile(*p).len();
-                        let label = format!("Perfil {} ({count} ferramentas)", p.label());
-                        if ui.button(label).clicked() {
-                            self.open_profile_modal(*p);
-                        }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(game) = &snap.active_game {
+                        badge(ui, &format!("GAME BOOST ATIVO: {game}"), STATUS_OK);
+                    } else {
+                        badge(ui, "Game Boost em espera", TEXT_MUTED);
                     }
                 });
             });
 
-            ui.add_space(8.0);
+            ui.add_space(12.0);
 
+            // Top Precision Telemetry Gauges + Quick Stats
+            ui.columns(4, |cols| {
+                let score_col = if score_pct >= 65 {
+                    STATUS_OK
+                } else if score_pct >= 30 {
+                    ACCENT_PRIMARY
+                } else {
+                    STATUS_WARN
+                };
+                radial_gauge(
+                    &mut cols[0],
+                    score_pct as f32,
+                    &format!("{score_pct}%"),
+                    "Score do Sistema",
+                    &format!("{applied} de {total} ativas"),
+                    score_col,
+                );
+
+                radial_gauge(
+                    &mut cols[1],
+                    snap.cpu_usage_pct,
+                    &format!("{:.0}%", snap.cpu_usage_pct),
+                    "Uso de CPU",
+                    &format!("{} núcleos lógicos", self.sys.cpu_logical_cores),
+                    ACCENT_PRIMARY,
+                );
+
+                radial_gauge(
+                    &mut cols[2],
+                    snap.ram_load_pct as f32,
+                    &format!("{}%", snap.ram_load_pct),
+                    "Memória RAM",
+                    &format!("{:.1} / {:.1} GB", snap.ram_used_gb, snap.ram_total_gb),
+                    STATUS_OK,
+                );
+
+                card(&mut cols[3], |ui| {
+                    ui.label(RichText::new("Kernel & Processos").size(12.0).strong().color(TEXT_SECONDARY));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("{:.3} ms", snap.timer_res_ms)).size(22.0).strong().color(STATUS_WARN));
+                    ui.label(RichText::new("Resolução do Timer").size(11.0).color(TEXT_MUTED));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(format!("{}", snap.process_count)).size(20.0).strong().color(TEXT_PRIMARY));
+                    ui.label(RichText::new(format!("{:.1} GB RAM livre", snap.ram_avail_gb)).size(11.0).color(TEXT_MUTED));
+                });
+            });
+
+            ui.add_space(12.0);
+
+            // Clean Sparklines
             ui.columns(2, |cols| {
-                egui::Frame::none().fill(BG_CARD).inner_margin(10.0).show(&mut cols[0], |ui| {
-                    ui.label(RichText::new("Ações Nativas Instantâneas").strong());
+                card(&mut cols[0], |ui| {
+                    ui.label(RichText::new("Carga de CPU (%)").size(12.5).strong().color(TEXT_SECONDARY));
+                    let pts: PlotPoints = snap.history_cpu.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
+                    Plot::new("cpu_plot_v3")
+                        .height(108.0)
+                        .include_y(0.0)
+                        .include_y(100.0)
+                        .show_axes([false, true])
+                        .show(ui, |plot_ui| {
+                            plot_ui.line(Line::new(pts).width(1.8_f32).color(ACCENT_PRIMARY));
+                        });
+                });
+
+                card(&mut cols[1], |ui| {
+                    ui.label(RichText::new("Pressão de Memória (%)").size(12.5).strong().color(TEXT_SECONDARY));
+                    let pts: PlotPoints = snap.history_ram.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
+                    Plot::new("ram_plot_v3")
+                        .height(108.0)
+                        .include_y(0.0)
+                        .include_y(100.0)
+                        .show_axes([false, true])
+                        .show(ui, |plot_ui| {
+                            plot_ui.line(Line::new(pts).width(1.8_f32).color(STATUS_OK));
+                        });
+                });
+            });
+
+            ui.add_space(12.0);
+
+            // Profile Cards (4 Clean Columns)
+            ui.label(RichText::new("Perfis de Otimização 1-Clique").size(14.0).strong().color(TEXT_PRIMARY));
+            ui.add_space(4.0);
+            let mut chosen_profile: Option<ProfileTier> = None;
+            ui.columns(4, |cols| {
+                let specs = [
+                    (ProfileTier::Safe, "Seguro", "Zero impacto em apps ou drivers.", STATUS_OK),
+                    (ProfileTier::Gamer, "Gamer", "Baixa latência, GPU, rede e input.", ACCENT_PRIMARY),
+                    (ProfileTier::ProLinuxMinimal, "Pro-Linux", "Debloat profundo e serviços enxutos.", STATUS_WARN),
+                    (ProfileTier::Extreme, "Extremo", "Máxima redução + VBS/mitigações.", STATUS_DANGER),
+                ];
+                for (i, (tier, title, desc, col)) in specs.into_iter().enumerate() {
+                    let count = tweaks_for_profile(tier).len();
+                    card_accent(&mut cols[i], col, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(title).size(14.0).strong().color(TEXT_PRIMARY));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                badge(ui, &format!("{count} itens"), col);
+                            });
+                        });
+                        ui.label(RichText::new(desc).size(11.5).color(TEXT_MUTED));
+                        ui.add_space(6.0);
+                        if subtle_button(ui, "Visualizar & Aplicar").clicked() {
+                            chosen_profile = Some(tier);
+                        }
+                    });
+                }
+            });
+            if let Some(p) = chosen_profile {
+                self.open_profile_modal(p);
+            }
+
+            ui.add_space(12.0);
+
+            // Instant Actions & Resident Daemons
+            ui.columns(2, |cols| {
+                card(&mut cols[0], |ui| {
+                    ui.label(RichText::new("Ações Nativas Instantâneas").size(14.0).strong().color(TEXT_PRIMARY));
+                    ui.label(RichText::new("Comandos diretos via Win32 / ntdll sem alterar registro.").size(11.5).color(TEXT_MUTED));
+                    ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Purgar Standby RAM").clicked() {
+                        if primary_button(ui, "Purgar Standby RAM").clicked() {
                             match purge_memory_list(MemoryCleanCommand::PurgeStandbyList) {
-                                Ok(()) => self.action_logs.push("Standby List purgada!".into()),
+                                Ok(()) => self.action_logs.push("Standby List purgada.".into()),
                                 Err(e) => self.action_logs.push(format!("Standby erro: {e}")),
                             }
                         }
-                        if ui.button("Trim Working Sets").clicked() {
+                        if subtle_button(ui, "Trim Working Sets").clicked() {
                             match purge_memory_list(MemoryCleanCommand::EmptyWorkingSets) {
-                                Ok(()) => self.action_logs.push("Working sets reduzidos!".into()),
+                                Ok(()) => self.action_logs.push("Working sets reduzidos.".into()),
                                 Err(e) => self.action_logs.push(format!("Trim erro: {e}")),
                             }
                         }
-                        if ui.button("MeasureSleep Jitter").clicked() {
+                        if subtle_button(ui, "MeasureSleep").clicked() {
                             self.sleep_bench = Some(measure_sleep_jitter(25));
                         }
-                        if ui.button("Reiniciar Driver GPU").clicked() {
+                        if subtle_button(ui, "Reiniciar GPU").clicked() {
                             match hot_restart_gpu_driver() {
-                                Ok(n) => self.action_logs.push(format!("Reiniciado(s) {n} adaptador(es) GPU.")),
-                                Err(e) => self.action_logs.push(format!("Erro GPU restart: {e}")),
+                                Ok(n) => self.action_logs.push(format!("Reiniciado(s) {n} adaptador(es).")),
+                                Err(e) => self.action_logs.push(format!("GPU restart erro: {e}")),
                             }
                         }
-                        if ui.button("Modo Foco: Matar explorer.exe").clicked() {
+                        if danger_button(ui, "Modo Foco (Matar Explorer)").clicked() {
                             let _ = kill_explorer();
-                            self.action_logs.push("explorer.exe encerrado (use Reviver Explorer quando sair do jogo).".into());
+                            self.action_logs.push("explorer.exe encerrado.".into());
                         }
-                        if ui.button("Reviver explorer.exe").clicked() {
+                        if subtle_button(ui, "Reviver Explorer").clicked() {
                             let _ = launch_explorer();
-                            self.action_logs.push("explorer.exe reiniciado.".into());
+                            self.action_logs.push("explorer.exe restaurado.".into());
                         }
                     });
                     if let Some(b) = &self.sleep_bench {
-                        ui.label(
-                            RichText::new(format!(
-                                "Sleep(1) ({} amostras): média {:.3} ms | min {:.3} ms | máx {:.3} ms | jitter {:.3} ms",
-                                b.samples, b.avg_ms, b.min_ms, b.max_ms, b.jitter_stdev_ms
-                            ))
-                            .size(12.0)
-                            .color(ACCENT_CYAN),
-                        );
+                        ui.add_space(6.0);
+                        inset_box(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Sleep(1) [{}x]: média {:.3} ms | min {:.3} ms | máx {:.3} ms | jitter {:.3} ms",
+                                    b.samples, b.avg_ms, b.min_ms, b.max_ms, b.jitter_stdev_ms
+                                ))
+                                .size(11.5)
+                                .monospace()
+                                .color(STATUS_OK),
+                            );
+                        });
                     }
                 });
 
-                egui::Frame::none().fill(BG_CARD).inner_margin(10.0).show(&mut cols[1], |ui| {
+                card(&mut cols[1], |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Daemons Residentes & Auto-Game Boost").strong());
-                        if ui.small_button("Salvar Config").clicked() {
-                            let list: Vec<String> = self
-                                .watchlist_input
-                                .split(',')
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect();
-                            self.telemetry.controls.set_watchlist(list);
-                            let cfg = self.telemetry.controls.export_config();
-                            match cfg.save() {
-                                Ok(()) => self.action_logs.push("Configuração salva em ProgramData\\GG-OPT\\config.json.".into()),
-                                Err(e) => self.action_logs.push(format!("Erro ao salvar config: {e}")),
+                        ui.label(RichText::new("Daemons & Auto-Game Boost").size(14.0).strong().color(TEXT_PRIMARY));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if subtle_button(ui, "Salvar Config").clicked() {
+                                let list: Vec<String> = self
+                                    .watchlist_input
+                                    .split(',')
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                self.telemetry.controls.set_watchlist(list);
+                                let cfg = self.telemetry.controls.export_config();
+                                match cfg.save() {
+                                    Ok(()) => self.action_logs.push("Config salva em config.json.".into()),
+                                    Err(e) => self.action_logs.push(format!("Erro config: {e}")),
+                                }
                             }
-                        }
+                        });
                     });
 
+                    ui.add_space(4.0);
                     let mut islc = self.telemetry.controls.islc_enabled.load(Ordering::Relaxed);
                     ui.horizontal(|ui| {
                         if pill_toggle(ui, &mut islc).changed() {
                             self.telemetry.controls.islc_enabled.store(islc, Ordering::Relaxed);
                         }
-                        ui.label(format!("ISLC Auto-Purge Standby RAM (purgas: {})", snap.islc_purges));
+                        ui.label(format!("ISLC Auto-Purge Standby RAM ({} purgas)", snap.islc_purges));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Limite RAM livre (MB):");
+                        ui.label(RichText::new("Limite livre (MB):").size(12.0).color(TEXT_MUTED));
                         if ui.add(egui::Slider::new(&mut self.islc_threshold_mb, 512..=8192)).changed() {
-                            self.telemetry.controls.islc_free_threshold_mb.store(self.islc_threshold_mb, Ordering::Relaxed);
+                            self.telemetry
+                                .controls
+                                .islc_free_threshold_mb
+                                .store(self.islc_threshold_mb, Ordering::Relaxed);
                         }
                     });
 
@@ -1018,7 +1261,7 @@ impl GgOptApp {
                         if pill_toggle(ui, &mut pb).changed() {
                             self.telemetry.controls.probalance_enabled.store(pb, Ordering::Relaxed);
                         }
-                        ui.label(format!("ProBalance Anti-Travamento CPU (ações: {})", snap.probalance_restraints));
+                        ui.label(format!("ProBalance Anti-Travamento ({} ações)", snap.probalance_restraints));
                     });
 
                     let mut tmr = self.telemetry.controls.timer_lock_enabled.load(Ordering::Relaxed);
@@ -1034,12 +1277,13 @@ impl GgOptApp {
                         if pill_toggle(ui, &mut gb).changed() {
                             self.telemetry.controls.game_boost_enabled.store(gb, Ordering::Relaxed);
                         }
-                        ui.label(format!("Auto-Game Boost ao abrir jogo (ativados: {})", snap.game_boosts_triggered));
+                        ui.label(format!("Auto-Game Boost ({} ativações)", snap.game_boosts_triggered));
                     });
+
                     ui.horizontal(|ui| {
-                        ui.label("Adicionar .exe:");
+                        ui.label(RichText::new("Jogo .exe:").size(12.0).color(TEXT_MUTED));
                         ui.text_edit_singleline(&mut self.new_game_exe);
-                        if ui.small_button("+").clicked() && !self.new_game_exe.trim().is_empty() {
+                        if subtle_button(ui, "+").clicked() && !self.new_game_exe.trim().is_empty() {
                             if !self.watchlist_input.is_empty() {
                                 self.watchlist_input.push_str(", ");
                             }
@@ -1053,61 +1297,54 @@ impl GgOptApp {
         });
     }
 
-    fn kpi_card(&self, ui: &mut Ui, title: &str, value: &str, color: Color32) {
-        egui::Frame::none()
-            .fill(BG_CARD)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new(title).size(11.0).color(TEXT_MUTED));
-                ui.label(RichText::new(value).size(16.0).strong().color(color));
-            });
-    }
-
     fn render_catalog_tab(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Catálogo Mestre (100 Ferramentas Nativas)");
+            hero_header(
+                ui,
+                IconKind::Catalog,
+                "Catálogo Completo (100 Ferramentas)",
+                "Selecione em lote ou aplique individualmente com prévia Dry-Run e Rollback.",
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Prévia & Aplicar Selecionadas").clicked() {
+                if primary_button(ui, "Aplicar Selecionadas").clicked() {
                     self.open_selected_modal(false);
                 }
-                if ui.button("Reverter Selecionadas").clicked() {
+                if subtle_button(ui, "Reverter Selecionadas").clicked() {
                     self.open_selected_modal(true);
                 }
-                if ui.button("Atualizar Status").clicked() {
+                if subtle_button(ui, "Atualizar").clicked() {
                     self.refresh_states();
                 }
             });
         });
+        ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(self.catalog_cat.is_none(), "Todos (100)").clicked() {
+            let all_btn = subtle_or_active(ui, "Todos (100)", self.catalog_cat.is_none());
+            if all_btn {
                 self.catalog_cat = None;
             }
             for cat in TweakCategory::all() {
-                if ui
-                    .selectable_label(self.catalog_cat == Some(*cat), cat.title())
-                    .clicked()
-                {
+                if subtle_or_active(ui, cat.title(), self.catalog_cat == Some(*cat)) {
                     self.catalog_cat = Some(*cat);
                 }
             }
         });
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("Buscar:");
+            ui.label(RichText::new("Buscar:").color(TEXT_MUTED));
             ui.text_edit_singleline(&mut self.search_query);
-            for (rf, lbl) in [
-                (RiskFilter::All, "Todos"),
-                (RiskFilter::Safe, "Seguro"),
-                (RiskFilter::Advanced, "Avançado"),
-                (RiskFilter::Extreme, "Extremo"),
-            ] {
-                if ui.selectable_label(self.risk_filter == rf, lbl).clicked() {
-                    self.risk_filter = rf;
-                }
-            }
-            if ui.button("Selecionar Visíveis").clicked() {
+            segmented_bar(
+                ui,
+                &mut self.risk_filter,
+                &[
+                    (RiskFilter::All, "Todos"),
+                    (RiskFilter::Safe, "Seguro"),
+                    (RiskFilter::Advanced, "Avançado"),
+                    (RiskFilter::Extreme, "Extremo"),
+                ],
+            );
+            if subtle_button(ui, "Selecionar Visíveis").clicked() {
                 for t in &self.tweaks {
                     let m = t.meta();
                     if self.catalog_cat.is_none() || self.catalog_cat == Some(m.category) {
@@ -1115,11 +1352,11 @@ impl GgOptApp {
                     }
                 }
             }
-            if ui.button("Limpar Seleção").clicked() {
+            if subtle_button(ui, "Limpar").clicked() {
                 self.selected.clear();
             }
         });
-        ui.separator();
+        ui.add_space(8.0);
 
         let q = self.search_query.to_lowercase();
         let metas: Vec<_> = self
@@ -1156,74 +1393,97 @@ impl GgOptApp {
                 let mut is_sel = self.selected.contains(m.id);
                 let impact = impact_tag(m.category);
 
-                egui::Frame::none()
-                    .fill(BG_CARD)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if pill_toggle(ui, &mut is_sel).changed() {
-                                if is_sel {
-                                    self.selected.insert(m.id);
-                                } else {
-                                    self.selected.remove(m.id);
-                                }
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if pill_toggle(ui, &mut is_sel).changed() {
+                            if is_sel {
+                                self.selected.insert(m.id);
+                            } else {
+                                self.selected.remove(m.id);
                             }
-                            ui.label(RichText::new(format!("#{:02} {}", m.number, m.name)).strong().size(13.5));
-                            badge(ui, m.risk.label(), risk_color(m.risk));
-                            badge(ui, impact, ACCENT_CYAN);
+                        }
+                        ui.label(
+                            RichText::new(format!("#{:02}  {}", m.number, m.name))
+                                .strong()
+                                .size(13.5)
+                                .color(TEXT_PRIMARY),
+                        );
+                        badge(ui, m.risk.label(), risk_color(m.risk));
+                        badge(ui, impact, ACCENT_PRIMARY);
 
-                            let s_col = match state {
-                                TweakState::Applied => STATUS_SAFE,
-                                TweakState::Partial => STATUS_ADV,
-                                TweakState::NotApplied => TEXT_MUTED,
-                                TweakState::Unsupported(_) => STATUS_EXTREME,
-                            };
-                            badge(ui, state.label(), s_col);
-                            if m.requires_reboot {
-                                badge(ui, "REINÍCIO", TEXT_MUTED);
-                            }
+                        let s_col = match state {
+                            TweakState::Applied => STATUS_OK,
+                            TweakState::Partial => STATUS_WARN,
+                            TweakState::NotApplied => TEXT_MUTED,
+                            TweakState::Unsupported(_) => STATUS_DANGER,
+                        };
+                        badge(ui, state.label(), s_col);
+                        if m.requires_reboot {
+                            badge(ui, "REINÍCIO", TEXT_MUTED);
+                        }
 
-                            if ui.small_button("Aplicar").clicked() {
-                                single_action = Some((m.id, false));
-                            }
-                            if ui.small_button("Reverter").clicked() {
-                                single_action = Some((m.id, true));
-                            }
-                            if ui.small_button("Detalhes").clicked() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if subtle_button(ui, "Detalhes").clicked() {
                                 self.expanded_id = if self.expanded_id == Some(m.id) {
                                     None
                                 } else {
                                     Some(m.id)
                                 };
                             }
-                        });
-
-                        ui.label(RichText::new(m.summary).size(12.0).color(TEXT_MUTED));
-                        if let Some(g) = guard {
-                            ui.label(RichText::new(format!("Guarda de Hardware: {g}")).size(12.0).color(STATUS_ADV));
-                        }
-                        if self.expanded_id == Some(m.id) {
-                            if let Some(w) = m.warning {
-                                ui.label(RichText::new(format!("Aviso: {w}")).size(12.0).color(STATUS_EXTREME));
+                            if subtle_button(ui, "Reverter").clicked() {
+                                single_action = Some((m.id, true));
                             }
-                            if let Some(tw) = self.tweaks.iter().find(|t| t.meta().id == m.id) {
+                            if primary_button(ui, "Aplicar").clicked() {
+                                single_action = Some((m.id, false));
+                            }
+                        });
+                    });
+
+                    ui.label(RichText::new(m.summary).size(12.0).color(TEXT_MUTED));
+                    if let Some(g) = guard {
+                        ui.label(RichText::new(format!("Guarda de Hardware: {g}")).size(11.5).color(STATUS_WARN));
+                    }
+                    if self.expanded_id == Some(m.id) {
+                        if let Some(w) = m.warning {
+                            ui.label(RichText::new(format!("Aviso: {w}")).size(11.5).color(STATUS_DANGER));
+                        }
+                        if let Some(tw) = self.tweaks.iter().find(|t| t.meta().id == m.id) {
+                            inset_box(ui, |ui| {
                                 for d in tw.plan_apply(&self.sys) {
                                     ui.label(
-                                        RichText::new(format!("  {} : {} -> {}", d.target, d.before, d.after))
+                                        RichText::new(format!("{} : {} -> {}", d.target, d.before, d.after))
                                             .size(11.0)
-                                            .color(ACCENT_CYAN),
+                                            .monospace()
+                                            .color(TEXT_SECONDARY),
                                     );
                                 }
-                            }
+                            });
                         }
-                    });
+                    }
+                });
+                ui.add_space(4.0);
             }
         });
         if let Some((id, rev)) = single_action {
             self.open_single_tweak_modal(id, rev);
         }
     }
+}
+
+fn subtle_or_active(ui: &mut Ui, label: &str, active: bool) -> bool {
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .size(11.5)
+            .strong()
+            .color(if active { Color32::WHITE } else { TEXT_SECONDARY }),
+    )
+    .fill(if active { ACCENT_PRIMARY } else { BG_SURFACE_ALT })
+    .stroke(Stroke::new(
+        1.0_f32,
+        if active { ACCENT_PRIMARY } else { BORDER_HAIRLINE },
+    ))
+    .rounding(Rounding::same(6.0));
+    ui.add(btn).clicked()
 }
 
 pub fn impact_tag(cat: TweakCategory) -> &'static str {
@@ -1241,14 +1501,7 @@ pub fn impact_tag(cat: TweakCategory) -> &'static str {
     }
 }
 
-fn nav_btn(ui: &mut Ui, active_tab: &mut NavTab, tab: NavTab, label: &str) {
-    let active = *active_tab == tab;
-    let text = if active {
-        RichText::new(label).strong().color(ACCENT_CYAN)
-    } else {
-        RichText::new(label).color(Color32::LIGHT_GRAY)
-    };
-    if ui.selectable_label(active, text).clicked() {
-        *active_tab = tab;
-    }
+#[allow(dead_code)]
+fn _keep_imports(_: (Color32, fn(&mut Ui, &str) -> egui::Response)) {
+    let _ = (BG_SURFACE, BORDER_STRONG);
 }

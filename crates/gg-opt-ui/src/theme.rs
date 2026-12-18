@@ -1,16 +1,27 @@
-use egui::{Color32, FontData, FontDefinitions, FontFamily, Rounding, Stroke, Style, Visuals};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, Margin, Rounding, Stroke, Style, Visuals};
 
-pub const BG_PRIMARY: Color32 = Color32::from_rgb(11, 15, 22);
-pub const BG_CARD: Color32 = Color32::from_rgb(20, 26, 35);
-pub const BG_CARD_ALT: Color32 = Color32::from_rgb(26, 34, 46);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(15, 19, 27);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(44, 52, 64);
-pub const ACCENT_CYAN: Color32 = Color32::from_rgb(0, 229, 255);
-pub const ACCENT_BLUE: Color32 = Color32::from_rgb(56, 139, 253);
-pub const STATUS_SAFE: Color32 = Color32::from_rgb(0, 230, 118);
-pub const STATUS_ADV: Color32 = Color32::from_rgb(255, 179, 0);
-pub const STATUS_EXTREME: Color32 = Color32::from_rgb(255, 61, 87);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
+// "Carbon & Precision" Palette — Linear / Raycast inspired matte dark surface system
+pub const BG_CANVAS: Color32 = Color32::from_rgb(14, 15, 18);
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(19, 21, 26);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(24, 27, 34);
+pub const BG_SURFACE_ALT: Color32 = Color32::from_rgb(29, 33, 42);
+pub const BG_INSET: Color32 = Color32::from_rgb(11, 13, 17);
+pub const BG_HOVER: Color32 = Color32::from_rgb(35, 39, 50);
+
+pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(38, 42, 53);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(56, 62, 78);
+
+pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(94, 114, 255); // Electric Cobalt
+pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(118, 135, 255);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(20, 25, 52, 255);
+
+pub const STATUS_OK: Color32 = Color32::from_rgb(45, 212, 160);     // Mint Emerald
+pub const STATUS_WARN: Color32 = Color32::from_rgb(245, 176, 65);   // Warm Amber
+pub const STATUS_DANGER: Color32 = Color32::from_rgb(255, 90, 95);  // Signal Coral
+
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 241, 246);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(174, 181, 194);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(115, 123, 138);
 
 pub fn install_native_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -41,7 +52,7 @@ pub fn install_native_fonts(ctx: &egui::Context) {
     }
 }
 
-pub fn apply_obsidian_theme(ctx: &egui::Context) {
+pub fn apply_carbon_theme(ctx: &egui::Context) {
     install_native_fonts(ctx);
 
     let mut style = Style {
@@ -49,32 +60,45 @@ pub fn apply_obsidian_theme(ctx: &egui::Context) {
         ..Default::default()
     };
 
-    style.visuals.window_fill = BG_PRIMARY;
-    style.visuals.panel_fill = BG_PRIMARY;
-    style.visuals.faint_bg_color = BG_CARD;
-    style.visuals.extreme_bg_color = Color32::from_rgb(8, 11, 16);
+    style.visuals.override_text_color = Some(TEXT_PRIMARY);
+    style.visuals.window_fill = BG_SURFACE;
+    style.visuals.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    style.visuals.window_rounding = Rounding::same(12.0);
+    style.visuals.panel_fill = BG_CANVAS;
+    style.visuals.faint_bg_color = BG_SURFACE;
+    style.visuals.extreme_bg_color = BG_INSET;
+    style.visuals.popup_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0, 8.0),
+        blur: 24.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(120),
+    };
 
-    style.visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    style.visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
     style.visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
 
-    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 35, 47);
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    style.visuals.widgets.inactive.bg_fill = BG_SURFACE_ALT;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_SECONDARY);
     style.visuals.widgets.inactive.rounding = Rounding::same(7.0);
 
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(36, 46, 62);
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_CYAN);
+    style.visuals.widgets.hovered.bg_fill = BG_HOVER;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     style.visuals.widgets.hovered.rounding = Rounding::same(7.0);
 
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(0, 92, 114);
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_CYAN);
+    style.visuals.widgets.active.bg_fill = Color32::from_rgb(46, 56, 86);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_PRIMARY);
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     style.visuals.widgets.active.rounding = Rounding::same(7.0);
 
-    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0, 229, 255, 55);
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_CYAN);
+    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(94, 114, 255, 55);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_PRIMARY);
 
-    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-    style.spacing.button_padding = egui::vec2(11.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.5);
+    style.spacing.window_margin = Margin::same(16.0);
 
     ctx.set_style(style);
 }
