@@ -35,6 +35,7 @@ impl OverlayCorner {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlayConfig {
+    pub style_version: u32,
     pub enabled: bool,
     pub only_in_games: bool,
     pub hotkey: OverlayHotkey,
@@ -56,22 +57,23 @@ pub struct OverlayConfig {
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
+            style_version: 2,
             enabled: false,
             only_in_games: true,
             hotkey: OverlayHotkey::ShiftF12,
             layout: OverlayLayout::MangoVertical,
             corner: OverlayCorner::TopLeft,
-            opacity: 0.45,
+            opacity: 0.0,
             scale: 1.0,
-            margin_x: 16,
+            margin_x: 18,
             margin_y: 16,
             show_fps: true,
-            show_1pct_low: true,
+            show_1pct_low: false,
             show_frametime_graph: true,
             show_gpu: true,
-            show_vram: true,
+            show_vram: false,
             show_cpu: true,
-            show_ram: true,
+            show_ram: false,
         }
     }
 }
@@ -88,7 +90,29 @@ impl OverlayConfig {
     pub fn load() -> Self {
         let path = Self::config_path();
         match std::fs::read_to_string(path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Ok(s) => {
+                // Ensure legacy files without style_version deserialize as 0 so they migrate cleanly
+                #[derive(Deserialize)]
+                struct VersionProbe {
+                    #[serde(default)]
+                    style_version: u32,
+                }
+                let raw_ver = serde_json::from_str::<VersionProbe>(&s)
+                    .map(|p| p.style_version)
+                    .unwrap_or(0);
+                let mut cfg: OverlayConfig = serde_json::from_str(&s).unwrap_or_default();
+                if raw_ver < 2 {
+                    cfg.opacity = 0.0;
+                    cfg.show_vram = false;
+                    cfg.show_ram = false;
+                    cfg.show_1pct_low = false;
+                    cfg.margin_x = 18;
+                    cfg.margin_y = 16;
+                    cfg.style_version = 2;
+                    let _ = cfg.save();
+                }
+                cfg
+            }
             Err(_) => Self::default(),
         }
     }
@@ -123,8 +147,13 @@ impl OverlayConfig {
                 if self.show_fps {
                     rows += 1.0;
                 }
-                let graph_h = if self.show_frametime_graph { 42.0 } else { 0.0 };
-                Vec2::new(236.0 * s, (12.0 + rows.max(1.0) * 19.0 + graph_h) * s)
+                let low_h = if self.show_fps && self.show_1pct_low {
+                    18.0
+                } else {
+                    0.0
+                };
+                let graph_h = if self.show_frametime_graph { 62.0 } else { 0.0 };
+                Vec2::new(290.0 * s, (14.0 + rows.max(1.0) * 24.0 + low_h + graph_h) * s)
             }
             OverlayLayout::MangoHorizontal => Vec2::new(590.0 * s, 32.0 * s),
             OverlayLayout::CompactPill => Vec2::new(224.0 * s, 30.0 * s),
@@ -132,15 +161,39 @@ impl OverlayConfig {
     }
 }
 
-// Official MangoHud palette (#020202 bg, #2E9762 GPU, #AD64C1 VRAM, #2E97CB CPU, #C26693 RAM, #EB5B5B FPS/API, #00FF00 Frametime)
+// Official MangoHud palette (#2E9762 GPU, #AD64C1 VRAM, #2E97CB CPU, #C26693 RAM, #EB5B5B FPS/API, #1EF024 Frametime)
 const MANGO_GPU: Color32 = Color32::from_rgb(0x2E, 0x97, 0x62);
 const MANGO_VRAM: Color32 = Color32::from_rgb(0xAD, 0x64, 0xC1);
 const MANGO_CPU: Color32 = Color32::from_rgb(0x2E, 0x97, 0xCB);
 const MANGO_RAM: Color32 = Color32::from_rgb(0xC2, 0x66, 0x93);
 const MANGO_FPS: Color32 = Color32::from_rgb(0xEB, 0x5B, 0x5B);
-const MANGO_FT: Color32 = Color32::from_rgb(0x00, 0xFF, 0x00);
+const MANGO_FT: Color32 = Color32::from_rgb(0x1E, 0xF0, 0x24);
 const MANGO_TEXT: Color32 = Color32::WHITE;
-const MANGO_MUTED: Color32 = Color32::from_rgb(200, 206, 216);
+
+fn paint_shadow_text(
+    painter: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) {
+    painter.text(
+        pos + Vec2::new(1.5, 1.5),
+        align,
+        text,
+        font.clone(),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 215),
+    );
+    painter.text(
+        pos + Vec2::new(0.0, 1.0),
+        align,
+        text,
+        font.clone(),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+    );
+    painter.text(pos, align, text, font, color);
+}
 
 pub fn draw_mangohud_contents(
     ui: &mut Ui,
@@ -149,8 +202,12 @@ pub fn draw_mangohud_contents(
     fps: &FpsSnapshot,
 ) {
     let s = cfg.scale.clamp(0.75, 1.6);
-    let bg_alpha = (cfg.opacity.clamp(0.0, 0.92) * 255.0).round() as u8;
-    let bg = Color32::from_rgba_unmultiplied(2, 2, 2, bg_alpha);
+    let bg = if cfg.opacity > 0.01 {
+        let bg_alpha = (cfg.opacity.clamp(0.0, 0.92) * 255.0).round() as u8;
+        Color32::from_rgba_unmultiplied(2, 2, 2, bg_alpha)
+    } else {
+        Color32::TRANSPARENT
+    };
 
     let gpu_load = snap.gpu.as_ref().map(|g| g.gpu_load_pct).unwrap_or(0);
     let gpu_temp = snap.gpu.as_ref().map(|g| g.temp_c).unwrap_or(0);
@@ -171,7 +228,11 @@ pub fn draw_mangohud_contents(
         .fill(bg)
         .stroke(Stroke::NONE)
         .rounding(Rounding::same(2.0 * s))
-        .inner_margin(Margin::symmetric(9.0 * s, 6.0 * s))
+        .inner_margin(if cfg.layout == OverlayLayout::MangoVertical {
+            Margin::ZERO
+        } else {
+            Margin::symmetric(9.0 * s, 6.0 * s)
+        })
         .show(ui, |ui| match cfg.layout {
             OverlayLayout::CompactPill => {
                 ui.horizontal_centered(|ui| {
@@ -240,104 +301,250 @@ pub fn draw_mangohud_contents(
                 });
             }
             OverlayLayout::MangoVertical => {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0 * s;
+                let target_size = cfg.estimated_size();
+                let alloc_w = ui.available_width().max(target_size.x);
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(alloc_w, target_size.y),
+                    Sense::hover(),
+                );
+                let painter = ui.painter_at(rect);
 
-                    if cfg.show_gpu {
-                        let mut g_parts = vec![format!("{gpu_load:>3}%")];
-                        if gpu_temp > 0 {
-                            g_parts.push(format!("{gpu_temp:>2}°C"));
-                        }
-                        if gpu_pwr > 0.5 {
-                            g_parts.push(format!("{gpu_pwr:>3.0}W"));
-                        }
-                        hud_row(ui, s, "GPU", MANGO_GPU, &g_parts.join("  "));
-                    }
-                    if cfg.show_vram && (vram_total_gb > 0.1 || vram_used_gb > 0.05 || gpu_clk > 0) {
-                        let vram_txt = if vram_total_gb > 0.1 && gpu_clk > 0 {
-                            format!("{vram_used_gb:.1}/{vram_total_gb:.0}G  {gpu_clk:>4}MHz")
-                        } else if vram_total_gb > 0.1 {
-                            format!("{vram_used_gb:.1}/{vram_total_gb:.0}G")
-                        } else if vram_used_gb > 0.05 && gpu_clk > 0 {
-                            format!("{vram_used_gb:.1}G  {gpu_clk:>4}MHz")
-                        } else if vram_used_gb > 0.05 {
-                            format!("{vram_used_gb:.1} GB")
-                        } else {
-                            format!("{gpu_clk:>4} MHz")
-                        };
-                        hud_row(ui, s, "VRAM", MANGO_VRAM, &vram_txt);
-                    }
-                    if cfg.show_cpu {
-                        hud_row(
-                            ui,
-                            s,
-                            "CPU",
-                            MANGO_CPU,
-                            &format!("{:>3.0}%", snap.cpu_usage_pct),
-                        );
-                    }
-                    if cfg.show_ram {
-                        hud_row(
-                            ui,
-                            s,
-                            "RAM",
-                            MANGO_RAM,
-                            &format!("{:.1} / {:.0} GB", snap.ram_used_gb, snap.ram_total_gb),
-                        );
-                    }
-                    if cfg.show_fps {
-                        let api_tag = match fps.source {
-                            gg_opt_win32::fps_tracker::FpsSource::DxgiEtw => "DX",
-                            gg_opt_win32::fps_tracker::FpsSource::DxgKrnlEtw => "VK/GL",
-                            gg_opt_win32::fps_tracker::FpsSource::DwmCompositor => "FPS",
-                        };
-                        let val = if cfg.show_1pct_low {
-                            format!(
-                                "{:>3.0} FPS  1%:{:>3.0}  {:>4.1}ms",
-                                fps.fps, fps.fps_1pct_low, fps.frametime_ms
-                            )
-                        } else {
-                            format!("{:>3.0} FPS  {:>4.1}ms", fps.fps, fps.frametime_ms)
-                        };
-                        hud_row(ui, s, api_tag, MANGO_FPS, &val);
-                    }
+                let font_main = FontId::monospace(21.0 * s);
+                let font_sup = FontId::monospace(11.0 * s);
+                let font_sub = FontId::monospace(13.5 * s);
+                let font_ft_hdr = FontId::monospace(14.5 * s);
 
-                    if cfg.show_frametime_graph {
-                        ui.add_space(2.0 * s);
-                        draw_frametime_spark(
-                            ui,
-                            &fps.history_ms,
-                            Vec2::new(ui.available_width().max(210.0 * s), 34.0 * s),
+                let col1_x = rect.left() + 6.0 * s;
+                let col2_right_x = rect.left() + 178.0 * s;
+                let col3_right_x = rect.right() - 6.0 * s;
+                let mut y = rect.top() + 4.0 * s;
+                let row_h = 24.0 * s;
+
+                if cfg.show_gpu {
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col1_x, y),
+                        Align2::LEFT_TOP,
+                        "GPU",
+                        font_main.clone(),
+                        MANGO_GPU,
+                    );
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col2_right_x, y),
+                        Align2::RIGHT_TOP,
+                        &format!("{gpu_load}%"),
+                        font_main.clone(),
+                        MANGO_TEXT,
+                    );
+                    let sec = if gpu_temp > 0 {
+                        format!("{gpu_temp}°C")
+                    } else if gpu_pwr > 0.5 {
+                        format!("{gpu_pwr:.0}W")
+                    } else {
+                        String::new()
+                    };
+                    if !sec.is_empty() {
+                        paint_shadow_text(
+                            &painter,
+                            Pos2::new(col3_right_x, y),
+                            Align2::RIGHT_TOP,
+                            &sec,
+                            font_main.clone(),
+                            MANGO_TEXT,
                         );
                     }
-                });
+                    y += row_h;
+                }
+
+                if cfg.show_vram && (vram_total_gb > 0.1 || vram_used_gb > 0.05 || gpu_clk > 0) {
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col1_x, y),
+                        Align2::LEFT_TOP,
+                        "VRAM",
+                        font_main.clone(),
+                        MANGO_VRAM,
+                    );
+                    if vram_used_gb > 0.05 || vram_total_gb > 0.1 {
+                        paint_shadow_text(
+                            &painter,
+                            Pos2::new(col2_right_x, y),
+                            Align2::RIGHT_TOP,
+                            &format!("{vram_used_gb:.1}G"),
+                            font_main.clone(),
+                            MANGO_TEXT,
+                        );
+                    }
+                    if gpu_clk > 0 {
+                        paint_shadow_text(
+                            &painter,
+                            Pos2::new(col3_right_x, y),
+                            Align2::RIGHT_TOP,
+                            &format!("{gpu_clk}MHz"),
+                            font_main.clone(),
+                            MANGO_TEXT,
+                        );
+                    }
+                    y += row_h;
+                }
+
+                if cfg.show_cpu {
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col1_x, y),
+                        Align2::LEFT_TOP,
+                        "CPU",
+                        font_main.clone(),
+                        MANGO_CPU,
+                    );
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col2_right_x, y),
+                        Align2::RIGHT_TOP,
+                        &format!("{:.0}%", snap.cpu_usage_pct),
+                        font_main.clone(),
+                        MANGO_TEXT,
+                    );
+                    y += row_h;
+                }
+
+                if cfg.show_ram {
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col1_x, y),
+                        Align2::LEFT_TOP,
+                        "RAM",
+                        font_main.clone(),
+                        MANGO_RAM,
+                    );
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col2_right_x, y),
+                        Align2::RIGHT_TOP,
+                        &format!("{:.1}G", snap.ram_used_gb),
+                        font_main.clone(),
+                        MANGO_TEXT,
+                    );
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col3_right_x, y),
+                        Align2::RIGHT_TOP,
+                        &format!("/{:.0}G", snap.ram_total_gb),
+                        font_main.clone(),
+                        MANGO_TEXT,
+                    );
+                    y += row_h;
+                }
+
+                if cfg.show_fps {
+                    let api_tag = match fps.source {
+                        gg_opt_win32::fps_tracker::FpsSource::DxgiEtw => "DX",
+                        gg_opt_win32::fps_tracker::FpsSource::DxgKrnlEtw => "VK",
+                        gg_opt_win32::fps_tracker::FpsSource::DwmCompositor => "FPS",
+                    };
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col1_x, y),
+                        Align2::LEFT_TOP,
+                        api_tag,
+                        font_main.clone(),
+                        MANGO_FPS,
+                    );
+
+                    let fps_unit_w = ui.fonts(|f| {
+                        f.layout_no_wrap("FPS".into(), font_sup.clone(), MANGO_TEXT)
+                            .size()
+                            .x
+                    });
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col2_right_x - fps_unit_w - 2.0 * s, y),
+                        Align2::RIGHT_TOP,
+                        &format!("{:.0}", fps.fps),
+                        font_main.clone(),
+                        MANGO_TEXT,
+                    );
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col2_right_x, y + 2.0 * s),
+                        Align2::RIGHT_TOP,
+                        "FPS",
+                        font_sup.clone(),
+                        MANGO_TEXT,
+                    );
+
+                    let ms_unit_w = ui.fonts(|f| {
+                        f.layout_no_wrap("ms".into(), font_sup.clone(), MANGO_TEXT)
+                            .size()
+                            .x
+                    });
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col3_right_x - ms_unit_w - 2.0 * s, y),
+                        Align2::RIGHT_TOP,
+                        &format!("{:.1}", fps.frametime_ms),
+                        font_main.clone(),
+                        MANGO_TEXT,
+                    );
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col3_right_x, y + 2.0 * s),
+                        Align2::RIGHT_TOP,
+                        "ms",
+                        font_sup,
+                        MANGO_TEXT,
+                    );
+                    y += row_h;
+
+                    if cfg.show_1pct_low {
+                        paint_shadow_text(
+                            &painter,
+                            Pos2::new(col1_x, y + 1.0 * s),
+                            Align2::LEFT_TOP,
+                            "1% Low",
+                            font_sub.clone(),
+                            MANGO_FPS,
+                        );
+                        paint_shadow_text(
+                            &painter,
+                            Pos2::new(col3_right_x, y + 1.0 * s),
+                            Align2::RIGHT_TOP,
+                            &format!("{:.0} FPS", fps.fps_1pct_low),
+                            font_sub,
+                            MANGO_TEXT,
+                        );
+                        y += 18.0 * s;
+                    }
+                }
+
+                if cfg.show_frametime_graph {
+                    y += 4.0 * s;
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col1_x, y),
+                        Align2::LEFT_TOP,
+                        "Frametime",
+                        font_ft_hdr.clone(),
+                        MANGO_FPS,
+                    );
+                    paint_shadow_text(
+                        &painter,
+                        Pos2::new(col3_right_x, y),
+                        Align2::RIGHT_TOP,
+                        &format!("{:.1} ms", fps.frametime_ms),
+                        font_ft_hdr,
+                        MANGO_TEXT,
+                    );
+                    y += 20.0 * s;
+                    let graph_rect = egui::Rect::from_min_max(
+                        Pos2::new(col1_x, y),
+                        Pos2::new(col3_right_x, (y + 34.0 * s).min(rect.bottom() - 2.0 * s)),
+                    );
+                    paint_frametime_wave(&painter, graph_rect, &fps.history_ms);
+                }
             }
         });
-}
-
-fn hud_row(ui: &mut Ui, scale: f32, tag: &str, tag_col: Color32, value: &str) {
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(44.0 * scale, 16.0 * scale),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.label(
-                    egui::RichText::new(tag)
-                        .font(FontId::monospace(12.5 * scale))
-                        .strong()
-                        .color(tag_col),
-                );
-            },
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(value)
-                    .font(FontId::monospace(12.5 * scale))
-                    .strong()
-                    .color(MANGO_TEXT),
-            );
-        });
-    });
 }
 
 fn draw_frametime_spark(ui: &mut Ui, history: &std::collections::VecDeque<f32>, size: Vec2) {
@@ -346,69 +553,48 @@ fn draw_frametime_spark(ui: &mut Ui, history: &std::collections::VecDeque<f32>, 
         return;
     }
     let painter = ui.painter_at(rect);
+    paint_frametime_wave(&painter, rect, history);
+}
 
-    // Subtle baseline matching MangoHud frametime strip (no heavy box or borders)
-    let mid_y = rect.center().y;
-    painter.line_segment(
-        [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
-    );
-
-    if history.len() < 2 {
+fn paint_frametime_wave(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    history: &std::collections::VecDeque<f32>,
+) {
+    if history.len() < 2 || rect.width() <= 4.0 || rect.height() <= 4.0 {
         return;
     }
-    let n = history.len();
-    let mut sorted: Vec<f32> = history.iter().copied().filter(|v| v.is_finite()).collect();
+    let mut vals: Vec<f32> = history.iter().copied().filter(|v| v.is_finite()).collect();
+    if vals.len() < 2 {
+        return;
+    }
+    let mut sorted = vals.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let p95_or_peak = sorted
-        .get((sorted.len().saturating_mul(95) / 100).min(sorted.len().saturating_sub(1)))
-        .copied()
-        .unwrap_or(16.6);
-    let max_ms = if p95_or_peak <= 22.0 {
-        25.0_f32
-    } else if p95_or_peak <= 30.0 {
-        33.3_f32
-    } else if p95_or_peak <= 46.0 {
-        50.0_f32
-    } else {
-        100.0_f32
-    };
+    let med = sorted[sorted.len() / 2].max(1.0);
+    let min_ms = (med * 0.55).max(0.0);
+    let max_ms = (med * 1.65).max(min_ms + 8.0);
+    let span = (max_ms - min_ms).max(1.0);
 
-    let pts: Vec<(Pos2, f32)> = history
-        .iter()
+    let n = vals.len();
+    let pts: Vec<Pos2> = vals
+        .drain(..)
         .enumerate()
         .map(|(i, ms)| {
             let tx = i as f32 / (n - 1).max(1) as f32;
-            let ty = (*ms / max_ms).clamp(0.05, 0.94);
-            let p = Pos2::new(
-                rect.left() + 1.0 + tx * (rect.width() - 2.0),
-                rect.bottom() - 2.0 - ty * (rect.height() - 4.0),
-            );
-            (p, *ms)
+            let ty = ((ms - min_ms) / span).clamp(0.06, 0.94);
+            Pos2::new(
+                rect.left() + tx * rect.width(),
+                rect.bottom() - ty * rect.height(),
+            )
         })
         .collect();
 
-    for w in pts.windows(2) {
-        let ms = w[1].1;
-        let col = if ms <= 25.0 {
-            MANGO_FT
-        } else if ms <= 40.0 {
-            Color32::from_rgb(255, 196, 48)
-        } else {
-            MANGO_FPS
-        };
-        painter.line_segment([w[0].0, w[1].0], Stroke::new(1.5_f32, col));
-    }
-
-    if let Some((_, ms)) = pts.last() {
-        painter.text(
-            Pos2::new(rect.right() - 2.0, rect.top() + 6.0),
-            Align2::RIGHT_CENTER,
-            format!("{ms:.1} ms"),
-            FontId::monospace(9.5),
-            MANGO_MUTED,
-        );
-    }
+    let shadow_pts: Vec<Pos2> = pts.iter().map(|p| *p + Vec2::new(1.0, 1.0)).collect();
+    painter.add(egui::Shape::line(
+        shadow_pts,
+        Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 155)),
+    ));
+    painter.add(egui::Shape::line(pts, Stroke::new(1.8_f32, MANGO_FT)));
 }
 
 pub fn show_mangohud_viewport(
