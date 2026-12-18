@@ -166,9 +166,9 @@ impl Default for VoiceConfig {
 const DEFAULT_SUPABASE_URL: &str = "https://gzpyombzlkmmzzxpfhgd.supabase.co";
 const DEFAULT_SUPABASE_KEY: &str = "sb_publishable_ryJeFYLb4XmA50UjdV8QrA_lbKSXgOZ";
 const DEFAULT_TURN_SERVER: &str = "turn.cloudflare.com:3478";
-const DEFAULT_CF_TURN_KEY_ID: &str = "c5f7951bdc7dc315520ebed4d34af8bc";
+const DEFAULT_CF_TURN_KEY_ID: &str = "8c36b3eb48dd0796a478925fdeba53be";
 const DEFAULT_CF_TURN_API_TOKEN: &str =
-    "5fcbafb4911f35024826aa3d68649213c0bdd67a669bddc0a6b7c22f5331b030";
+    "k1AYw2s-tI3QeWpHiSX966U76CkY9Qm6WrQ28aJ26AM-xkFgF6gwOjEWBJjAuWC8lScZeA2ixmiAusIn2dd0MI4XIpqf2LAujpP8sP-7HTfZPB";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -536,6 +536,11 @@ impl SpeakePersistState {
             if st.cloud_cfg.cf_turn_api_token.trim().is_empty() {
                 st.cloud_cfg.cf_turn_api_token = DEFAULT_CF_TURN_API_TOKEN.to_string();
             }
+            need_save = true;
+        }
+        if st.cloud_cfg.cf_turn_key_id.trim() == "c5f7951bdc7dc315520ebed4d34af8bc" {
+            st.cloud_cfg.cf_turn_key_id = DEFAULT_CF_TURN_KEY_ID.to_string();
+            st.cloud_cfg.cf_turn_api_token = DEFAULT_CF_TURN_API_TOKEN.to_string();
             need_save = true;
         }
         // Remove legacy friends without a valid Discord-style #Tag
