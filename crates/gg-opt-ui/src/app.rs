@@ -265,6 +265,7 @@ pub struct GgOptApp {
     pub speake: SpeakeService,
     pub speake_ui: SpeakeUiState,
     pub force_quit: bool,
+    pub window_hidden: bool,
 }
 
 impl GgOptApp {
@@ -410,6 +411,7 @@ impl GgOptApp {
             speake,
             speake_ui: SpeakeUiState::default(),
             force_quit: false,
+            window_hidden: false,
         };
         app.refresh_running_exes();
         app.refresh_states();
@@ -798,6 +800,7 @@ impl eframe::App for GgOptApp {
         while let Some(act) = self.tray.try_recv() {
             match act {
                 TrayAction::ShowWindow => {
+                    self.window_hidden = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -808,6 +811,7 @@ impl eframe::App for GgOptApp {
                 }
                 TrayAction::ExitApp => {
                     self.force_quit = true;
+                    self.speake.hangup_and_flush();
                     if self.overlay_viewport_open {
                         close_mangohud_viewport(ctx);
                         self.overlay_viewport_open = false;
@@ -822,6 +826,7 @@ impl eframe::App for GgOptApp {
             && !self.force_quit
             && !self.tray.is_force_quit()
         {
+            self.window_hidden = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
@@ -877,8 +882,11 @@ impl eframe::App for GgOptApp {
         let speake_live = self.app_mode == AppMode::Speake
             || speake_snap.mic_test_active
             || !matches!(speake_snap.call_state, CallState::Idle);
-        self.speake
-            .set_meter_active(self.app_mode == AppMode::Speake && self.speake_ui.show_voice_settings);
+        self.speake.set_meter_active(
+            !self.window_hidden
+                && self.app_mode == AppMode::Speake
+                && self.speake_ui.show_voice_settings,
+        );
 
         if should_show_hud || speake_live {
             ctx.request_repaint_after(Duration::from_millis(33));
@@ -903,9 +911,14 @@ impl eframe::App for GgOptApp {
             AppMode::Speake => 2,
         };
         if steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING", "SPEAKE"]) {
+            self.window_hidden = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.action_logs
-                .push("GG-OPT minimizado para a Bandeja do Sistema.".into());
+            let msg = if self.speake.is_in_call() {
+                "GG-OPT minimizado para a Bandeja — chamada Speake continua ativa em segundo plano."
+            } else {
+                "GG-OPT minimizado para a Bandeja do Sistema."
+            };
+            self.action_logs.push(msg.into());
         }
         self.app_mode = match mode_idx {
             1 => AppMode::Gaming,

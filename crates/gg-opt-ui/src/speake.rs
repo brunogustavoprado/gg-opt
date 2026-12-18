@@ -372,7 +372,7 @@ fn render_friend_row(
         !ui_state.show_voice_settings && ui_state.selected_friend_id.as_deref() == Some(&friend.id);
     let in_call_with = matches!(
         &snap.call_state,
-        CallState::Active { friend_id, .. } | CallState::OutgoingRing { friend_id }
+        CallState::Active { friend_id, .. } | CallState::OutgoingRing { friend_id, .. }
             if friend_id == &friend.id
     );
 
@@ -598,7 +598,7 @@ fn render_friend_chat_view(
 
     // Active / Outgoing Call Stage Card
     let show_stage = match &snap.call_state {
-        CallState::OutgoingRing { friend_id } | CallState::Active { friend_id, .. } => {
+        CallState::OutgoingRing { friend_id, .. } | CallState::Active { friend_id, .. } => {
             Some(friend_id.clone())
         }
         _ => None,

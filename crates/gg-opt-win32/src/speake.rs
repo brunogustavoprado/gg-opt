@@ -258,12 +258,14 @@ pub enum CallState {
     Idle,
     OutgoingRing {
         friend_id: String,
+        started_at: Instant,
     },
     IncomingRing {
         friend_id: String,
         friend_name: String,
         from_tag: String,
         relay_addr: String,
+        started_at: Instant,
     },
     Active {
         friend_id: String,
@@ -882,6 +884,8 @@ const TURN_SEND_IND: u16 = 0x0016;
 const TURN_DATA_IND: u16 = 0x0017;
 const TURN_ALLOCATE_RESP: u16 = 0x0103;
 const TURN_ALLOCATE_ERR: u16 = 0x0113;
+const TURN_REFRESH_ERR: u16 = 0x0114;
+const TURN_CREATE_PERM_ERR: u16 = 0x0118;
 
 const ATTR_USERNAME: u16 = 0x0006;
 const ATTR_MESSAGE_INTEGRITY: u16 = 0x0008;
@@ -1078,7 +1082,7 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
 
     match msg_type {
         TURN_ALLOCATE_RESP => relayed.map(|r| TurnMessage::AllocateOk { relayed_addr: r }),
-        TURN_ALLOCATE_ERR => match (realm, nonce) {
+        TURN_ALLOCATE_ERR | TURN_REFRESH_ERR | TURN_CREATE_PERM_ERR => match (realm, nonce) {
             (Some(r), Some(n)) => Some(TurnMessage::AuthChallenge { realm: r, nonce: n }),
             _ => Some(TurnMessage::Other),
         },
@@ -1697,6 +1701,7 @@ struct SpeakeShared {
     supabase_latency_ms: Option<u32>,
     supabase_error: Option<String>,
     supabase_reconnect_gen: u64,
+    presence_dirty: bool,
     turn_ready: bool,
     turn_relay_addr: Option<String>,
     turn_status: String,
@@ -1752,6 +1757,7 @@ impl SpeakeService {
             supabase_latency_ms: None,
             supabase_error: None,
             supabase_reconnect_gen: 1,
+            presence_dirty: false,
             turn_ready: false,
             turn_relay_addr: None,
             turn_status,
@@ -1958,7 +1964,7 @@ impl SpeakeService {
                     from_tag,
                     ..
                 } if fid == friend_id => Some(from_tag.clone()),
-                CallState::OutgoingRing { friend_id: fid } if fid == friend_id => g
+                CallState::OutgoingRing { friend_id: fid, .. } if fid == friend_id => g
                     .persist
                     .friends
                     .iter()
@@ -2039,12 +2045,16 @@ impl SpeakeService {
             let Some(friend) = g.persist.friends.iter().find(|f| f.id == friend_id).cloned() else {
                 return;
             };
-            if !g.supabase_connected {
+            if !g.persist.cloud_cfg.is_supabase_configured() {
                 return;
+            }
+            if let Ok(sa) = friend.relay_addr.parse::<SocketAddr>() {
+                g.turn_permission_target = Some(sa);
             }
             let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
             g.call_state = CallState::OutgoingRing {
                 friend_id: friend.id,
+                started_at: Instant::now(),
             };
             g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
                 to_tag: friend.tag,
@@ -2061,6 +2071,7 @@ impl SpeakeService {
                 friend_name,
                 from_tag,
                 relay_addr,
+                ..
             } = g.call_state.clone()
             {
                 let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
@@ -2101,7 +2112,7 @@ impl SpeakeService {
     pub fn hangup_call(&self) {
         if let Ok(mut g) = self.shared.lock() {
             let target_tag = match &g.call_state {
-                CallState::OutgoingRing { friend_id } => g
+                CallState::OutgoingRing { friend_id, .. } => g
                     .persist
                     .friends
                     .iter()
@@ -2126,6 +2137,29 @@ impl SpeakeService {
             g.turn_permission_target = None;
             g.remote_speaking = false;
             g.remote_level_db = -60.0;
+        }
+    }
+
+    pub fn is_in_call(&self) -> bool {
+        self.shared
+            .lock()
+            .map(|g| !matches!(g.call_state, CallState::Idle))
+            .unwrap_or(false)
+    }
+
+    pub fn hangup_and_flush(&self) {
+        self.hangup_call();
+        let deadline = Instant::now() + Duration::from_millis(220);
+        while Instant::now() < deadline {
+            let empty = self
+                .shared
+                .lock()
+                .map(|g| g.outgoing_cloud.is_empty())
+                .unwrap_or(true);
+            if empty {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
         }
     }
 }
@@ -2157,6 +2191,11 @@ fn push_chime(queue: &mut VecDeque<PlaybackFrame>, sample_rate: u32, freq_a: f32
 // ============================================================================
 // Supabase REST Sync Loop (Presence, Friends, Persistent Chat, Call Signaling)
 // ============================================================================
+
+#[derive(Deserialize)]
+struct SupaIdRow {
+    id: i64,
+}
 
 #[derive(Deserialize)]
 struct SupaUserRow {
@@ -2244,19 +2283,25 @@ fn run_supabase_loop(
     let mut last_presence = Instant::now() - Duration::from_secs(10);
     let mut last_poll = Instant::now() - Duration::from_secs(5);
     let mut prev_gen = 0u64;
+    let mut sig_cursor_synced = false;
+    let mut peer_offline_since: Option<Instant> = None;
 
     while !stop_flag.load(Ordering::Relaxed) {
-        let (cfg, my_tag, my_name, my_relay, cur_gen) = if let Ok(g) = shared.lock() {
-            (
-                g.persist.cloud_cfg.clone(),
-                g.persist.user_tag.clone(),
-                g.persist.display_name.clone(),
-                g.turn_relay_addr.clone().unwrap_or_default(),
-                g.supabase_reconnect_gen,
-            )
-        } else {
-            break;
-        };
+        let (cfg, my_tag, my_name, my_relay, cur_gen, force_presence) =
+            if let Ok(mut g) = shared.lock() {
+                let pd = std::mem::take(&mut g.presence_dirty);
+                (
+                    g.persist.cloud_cfg.clone(),
+                    g.persist.user_tag.clone(),
+                    g.persist.display_name.clone(),
+                    g.turn_relay_addr.clone().unwrap_or_default(),
+                    g.supabase_reconnect_gen,
+                    pd,
+                )
+            } else {
+                break;
+            };
+        let my_tag_lc = my_tag.to_lowercase();
 
         if cur_gen != prev_gen {
             prev_gen = cur_gen;
@@ -2295,9 +2340,9 @@ fn run_supabase_loop(
                     body,
                 } => {
                     let payload = serde_json::json!({
-                        "from_tag": my_tag,
+                        "from_tag": my_tag_lc,
                         "from_name": my_name,
-                        "to_tag": to_tag,
+                        "to_tag": to_tag.to_lowercase(),
                         "body": body,
                     })
                     .to_string();
@@ -2328,9 +2373,9 @@ fn run_supabase_loop(
                     relay_addr,
                 } => {
                     let payload = serde_json::json!({
-                        "from_tag": my_tag,
+                        "from_tag": my_tag_lc,
                         "from_name": my_name,
-                        "to_tag": to_tag,
+                        "to_tag": to_tag.to_lowercase(),
                         "kind": kind,
                         "relay_addr": relay_addr,
                     })
@@ -2341,13 +2386,13 @@ fn run_supabase_loop(
             }
         }
 
-        // 2. Presence heartbeat & friends lookup (every 5s)
-        if last_presence.elapsed() >= Duration::from_secs(5) {
+        // 2. Presence heartbeat & friends lookup (every 5s, or immediately on TURN relay change)
+        if force_presence || last_presence.elapsed() >= Duration::from_secs(5) {
             last_presence = Instant::now();
             let t0 = Instant::now();
             let now_ms = unix_ms_now() as i64;
             let user_body = serde_json::json!({
-                "tag": my_tag,
+                "tag": my_tag_lc,
                 "display_name": my_name,
                 "relay_addr": my_relay,
                 "last_seen_ms": now_ms,
@@ -2359,7 +2404,13 @@ fn run_supabase_loop(
                     let rtt = t0.elapsed().as_millis().min(9999) as u32;
                     let friend_tags: Vec<String> = shared
                         .lock()
-                        .map(|g| g.persist.friends.iter().map(|f| f.tag.clone()).collect())
+                        .map(|g| {
+                            g.persist
+                                .friends
+                                .iter()
+                                .map(|f| f.tag.to_lowercase())
+                                .collect()
+                        })
                         .unwrap_or_default();
 
                     if !friend_tags.is_empty() {
@@ -2391,8 +2442,8 @@ fn run_supabase_loop(
                                             f.online = false;
                                         }
                                     }
-                                    // Keep active call peer relay up to date
-                                    if let CallState::Active {
+                                    // Keep active call peer relay up to date & detect dead peer
+                                    let active_peer_online = if let CallState::Active {
                                         peer_tag,
                                         peer_relay_addr,
                                         ..
@@ -2406,15 +2457,63 @@ fn run_supabase_loop(
                                                 && *peer_relay_addr != row.relay_addr
                                             {
                                                 *peer_relay_addr = row.relay_addr.clone();
-                                                if let Ok(sa) = row.relay_addr.parse::<SocketAddr>() {
+                                                if let Ok(sa) = row.relay_addr.parse::<SocketAddr>()
+                                                {
                                                     g.turn_permission_target = Some(sa);
                                                 }
                                             }
+                                            Some(
+                                                now_chk.saturating_sub(row.last_seen_ms) <= 22_000,
+                                            )
+                                        } else {
+                                            Some(false)
+                                        }
+                                    } else {
+                                        None
+                                    };
+
+                                    match active_peer_online {
+                                        Some(false) => {
+                                            let audio_silent = g
+                                                .remote_last_audio
+                                                .map(|t| t.elapsed() >= Duration::from_secs(30))
+                                                .unwrap_or(true);
+                                            if audio_silent {
+                                                let since =
+                                                    peer_offline_since.get_or_insert_with(Instant::now);
+                                                if since.elapsed() >= Duration::from_secs(30) {
+                                                    if g.persist.voice_cfg.call_sounds {
+                                                        let sr = g
+                                                            .persist
+                                                            .voice_cfg
+                                                            .quality
+                                                            .sample_rate();
+                                                        push_chime(
+                                                            &mut g.playback_queue,
+                                                            sr,
+                                                            440.0,
+                                                            329.63,
+                                                        );
+                                                    }
+                                                    g.call_state = CallState::Idle;
+                                                    g.turn_permission_target = None;
+                                                    g.remote_speaking = false;
+                                                    g.remote_level_db = -60.0;
+                                                    peer_offline_since = None;
+                                                }
+                                            } else {
+                                                peer_offline_since = None;
+                                            }
+                                        }
+                                        _ => {
+                                            peer_offline_since = None;
                                         }
                                     }
                                 }
                             }
                         }
+                    } else {
+                        peer_offline_since = None;
                     }
 
                     if let Ok(mut g) = shared.lock() {
@@ -2442,14 +2541,77 @@ fn run_supabase_loop(
             }
         }
 
+        // 2b. Ring timeouts (40s outgoing, 45s incoming)
+        {
+            let mut timed_out = false;
+            if let Ok(mut g) = shared.lock() {
+                match g.call_state.clone() {
+                    CallState::OutgoingRing {
+                        friend_id,
+                        started_at,
+                    } if started_at.elapsed() >= Duration::from_secs(40) => {
+                        if let Some(to_tag) = g
+                            .persist
+                            .friends
+                            .iter()
+                            .find(|f| f.id == friend_id)
+                            .map(|f| f.tag.clone())
+                        {
+                            g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                                to_tag,
+                                kind: "CALL_HANGUP".into(),
+                                relay_addr: String::new(),
+                            });
+                        }
+                        g.call_state = CallState::Idle;
+                        g.turn_permission_target = None;
+                        timed_out = true;
+                    }
+                    CallState::IncomingRing { started_at, .. }
+                        if started_at.elapsed() >= Duration::from_secs(45) =>
+                    {
+                        g.call_state = CallState::Idle;
+                        g.turn_permission_target = None;
+                        timed_out = true;
+                    }
+                    _ => {}
+                }
+            }
+            if timed_out {
+                (wake)();
+            }
+        }
+
         // 3. Poll incoming messages & call signals (every 1.2s)
         if last_poll.elapsed() >= Duration::from_millis(1200) {
             last_poll = Instant::now();
+            let enc_tag = url_encode_component(&my_tag_lc);
+
+            // Sync signal cursor on first run so historical CALL_RING rows never ghost-trigger
+            if !sig_cursor_synced {
+                let sync_url = format!(
+                    "{base_url}/rest/v1/speake_signals?to_tag=eq.{enc_tag}&select=id&order=id.desc&limit=1"
+                );
+                if let Ok((200..=299, s_json)) = win_http::request("GET", &sync_url, &headers, None)
+                {
+                    if let Ok(rows) = serde_json::from_str::<Vec<SupaIdRow>>(&s_json) {
+                        if let Some(latest) = rows.first() {
+                            if let Ok(mut g) = shared.lock() {
+                                if latest.id > g.persist.last_sig_id {
+                                    g.persist.last_sig_id = latest.id;
+                                    let _ = g.persist.save();
+                                }
+                            }
+                        }
+                        sig_cursor_synced = true;
+                    }
+                }
+            }
+
             let (last_msg_id, last_sig_id) = shared
                 .lock()
                 .map(|g| (g.persist.last_msg_id, g.persist.last_sig_id))
                 .unwrap_or((0, 0));
-            let enc_tag = url_encode_component(&my_tag);
 
             // Messages
             let msg_url = format!(
@@ -2495,29 +2657,29 @@ fn run_supabase_loop(
                 }
             }
 
-            // Signals
+            // Signals (only after startup cursor sync)
             let sig_url = format!(
                 "{base_url}/rest/v1/speake_signals?to_tag=eq.{enc_tag}&id=gt.{last_sig_id}&order=id.asc&limit=30"
             );
-            if let Ok((200..=299, s_json)) = win_http::request("GET", &sig_url, &headers, None) {
-                if let Ok(sigs) = serde_json::from_str::<Vec<SupaSignalRow>>(&s_json) {
-                    if !sigs.is_empty() {
-                        if let Ok(mut g) = shared.lock() {
-                            for s in sigs {
-                                if s.id > g.persist.last_sig_id {
-                                    g.persist.last_sig_id = s.id;
-                                }
-                                let fid = upsert_cloud_friend(
-                                    &mut g,
-                                    &s.from_tag,
-                                    &s.from_name,
-                                    &s.relay_addr,
-                                    unix_ms_now() as i64,
-                                    true,
-                                );
-                                match s.kind.as_str() {
-                                    "CALL_RING" => {
-                                        if matches!(g.call_state, CallState::Idle) {
+            if sig_cursor_synced {
+                if let Ok((200..=299, s_json)) = win_http::request("GET", &sig_url, &headers, None) {
+                    if let Ok(sigs) = serde_json::from_str::<Vec<SupaSignalRow>>(&s_json) {
+                        if !sigs.is_empty() {
+                            if let Ok(mut g) = shared.lock() {
+                                for s in sigs {
+                                    if s.id > g.persist.last_sig_id {
+                                        g.persist.last_sig_id = s.id;
+                                    }
+                                    let fid = upsert_cloud_friend(
+                                        &mut g,
+                                        &s.from_tag,
+                                        &s.from_name,
+                                        &s.relay_addr,
+                                        unix_ms_now() as i64,
+                                        true,
+                                    );
+                                    match s.kind.as_str() {
+                                        "CALL_RING" => {
                                             let fname = g
                                                 .persist
                                                 .friends
@@ -2525,79 +2687,138 @@ fn run_supabase_loop(
                                                 .find(|f| f.id == fid)
                                                 .map(|f| f.name.clone())
                                                 .unwrap_or_else(|| s.from_name.clone());
-                                            g.call_state = CallState::IncomingRing {
-                                                friend_id: fid,
-                                                friend_name: fname,
-                                                from_tag: s.from_tag,
-                                                relay_addr: s.relay_addr,
-                                            };
-                                        }
-                                    }
-                                    "CALL_ACCEPT" => {
-                                        if let CallState::OutgoingRing { friend_id } =
-                                            g.call_state.clone()
-                                        {
-                                            if friend_id == fid {
-                                                let peer_relay = if !s.relay_addr.is_empty() {
-                                                    s.relay_addr.clone()
-                                                } else {
-                                                    g.persist
-                                                        .friends
-                                                        .iter()
-                                                        .find(|f| f.id == fid)
-                                                        .map(|f| f.relay_addr.clone())
-                                                        .unwrap_or_default()
-                                                };
-                                                if let Ok(sa) = peer_relay.parse::<SocketAddr>() {
-                                                    g.turn_permission_target = Some(sa);
+                                            match g.call_state.clone() {
+                                                CallState::Idle => {
+                                                    g.call_state = CallState::IncomingRing {
+                                                        friend_id: fid,
+                                                        friend_name: fname,
+                                                        from_tag: s.from_tag,
+                                                        relay_addr: s.relay_addr,
+                                                        started_at: Instant::now(),
+                                                    };
                                                 }
-                                                g.playback_queue.clear();
-                                                if g.persist.voice_cfg.call_sounds {
-                                                    let sr =
-                                                        g.persist.voice_cfg.quality.sample_rate();
-                                                    push_chime(
-                                                        &mut g.playback_queue,
-                                                        sr,
-                                                        523.25,
-                                                        659.25,
+                                                CallState::OutgoingRing { friend_id, .. }
+                                                    if friend_id == fid =>
+                                                {
+                                                    // Glare: both called simultaneously -> auto-accept cleanly
+                                                    let peer_relay = if !s.relay_addr.is_empty() {
+                                                        s.relay_addr.clone()
+                                                    } else {
+                                                        g.persist
+                                                            .friends
+                                                            .iter()
+                                                            .find(|f| f.id == fid)
+                                                            .map(|f| f.relay_addr.clone())
+                                                            .unwrap_or_default()
+                                                    };
+                                                    let my_rel =
+                                                        g.turn_relay_addr.clone().unwrap_or_default();
+                                                    g.outgoing_cloud.push_back(
+                                                        OutgoingCloudAction::Signal {
+                                                            to_tag: s.from_tag.clone(),
+                                                            kind: "CALL_ACCEPT".into(),
+                                                            relay_addr: my_rel,
+                                                        },
                                                     );
+                                                    if let Ok(sa) = peer_relay.parse::<SocketAddr>()
+                                                    {
+                                                        g.turn_permission_target = Some(sa);
+                                                    }
+                                                    g.playback_queue.clear();
+                                                    if g.persist.voice_cfg.call_sounds {
+                                                        let sr = g
+                                                            .persist
+                                                            .voice_cfg
+                                                            .quality
+                                                            .sample_rate();
+                                                        push_chime(
+                                                            &mut g.playback_queue,
+                                                            sr,
+                                                            523.25,
+                                                            659.25,
+                                                        );
+                                                    }
+                                                    g.call_state = CallState::Active {
+                                                        friend_id: fid,
+                                                        friend_name: fname,
+                                                        peer_tag: s.from_tag,
+                                                        peer_relay_addr: peer_relay,
+                                                        started_at: Instant::now(),
+                                                    };
                                                 }
-                                                g.call_state = CallState::Active {
-                                                    friend_id: fid,
-                                                    friend_name: s.from_name,
-                                                    peer_tag: s.from_tag,
-                                                    peer_relay_addr: peer_relay,
-                                                    started_at: Instant::now(),
-                                                };
+                                                _ => {}
                                             }
                                         }
-                                    }
-                                    "CALL_HANGUP" => {
-                                        let matching = match &g.call_state {
-                                            CallState::Active { peer_tag, .. } => {
-                                                peer_tag.eq_ignore_ascii_case(&s.from_tag)
+                                        "CALL_ACCEPT" => {
+                                            if let CallState::OutgoingRing { friend_id, .. } =
+                                                g.call_state.clone()
+                                            {
+                                                if friend_id == fid {
+                                                    let peer_relay = if !s.relay_addr.is_empty() {
+                                                        s.relay_addr.clone()
+                                                    } else {
+                                                        g.persist
+                                                            .friends
+                                                            .iter()
+                                                            .find(|f| f.id == fid)
+                                                            .map(|f| f.relay_addr.clone())
+                                                            .unwrap_or_default()
+                                                    };
+                                                    if let Ok(sa) = peer_relay.parse::<SocketAddr>()
+                                                    {
+                                                        g.turn_permission_target = Some(sa);
+                                                    }
+                                                    g.playback_queue.clear();
+                                                    if g.persist.voice_cfg.call_sounds {
+                                                        let sr = g
+                                                            .persist
+                                                            .voice_cfg
+                                                            .quality
+                                                            .sample_rate();
+                                                        push_chime(
+                                                            &mut g.playback_queue,
+                                                            sr,
+                                                            523.25,
+                                                            659.25,
+                                                        );
+                                                    }
+                                                    g.call_state = CallState::Active {
+                                                        friend_id: fid,
+                                                        friend_name: s.from_name,
+                                                        peer_tag: s.from_tag,
+                                                        peer_relay_addr: peer_relay,
+                                                        started_at: Instant::now(),
+                                                    };
+                                                }
                                             }
-                                            CallState::IncomingRing { from_tag, .. } => {
-                                                from_tag.eq_ignore_ascii_case(&s.from_tag)
-                                            }
-                                            CallState::OutgoingRing { friend_id } => {
-                                                *friend_id == fid
-                                            }
-                                            CallState::Idle => false,
-                                        };
-                                        if matching {
-                                            g.call_state = CallState::Idle;
-                                            g.turn_permission_target = None;
-                                            g.remote_speaking = false;
-                                            g.remote_level_db = -60.0;
                                         }
+                                        "CALL_HANGUP" => {
+                                            let matching = match &g.call_state {
+                                                CallState::Active { peer_tag, .. } => {
+                                                    peer_tag.eq_ignore_ascii_case(&s.from_tag)
+                                                }
+                                                CallState::IncomingRing { from_tag, .. } => {
+                                                    from_tag.eq_ignore_ascii_case(&s.from_tag)
+                                                }
+                                                CallState::OutgoingRing { friend_id, .. } => {
+                                                    *friend_id == fid
+                                                }
+                                                CallState::Idle => false,
+                                            };
+                                            if matching {
+                                                g.call_state = CallState::Idle;
+                                                g.turn_permission_target = None;
+                                                g.remote_speaking = false;
+                                                g.remote_level_db = -60.0;
+                                            }
+                                        }
+                                        _ => {}
                                     }
-                                    _ => {}
                                 }
+                                let _ = g.persist.save();
                             }
-                            let _ = g.persist.save();
+                            (wake)();
                         }
-                        (wake)();
                     }
                 }
             }
@@ -2769,21 +2990,57 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                     } => {
                         realm = r;
                         nonce = nc;
-                        let mut tx = [0u8; 12];
-                        tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
-                        tx[8..12].copy_from_slice(b"TRNA");
-                        let req = build_turn_allocate_request(
-                            tx,
-                            Some((&cfg.turn_username, &cfg.turn_credential, &realm, &nonce)),
-                        );
-                        let _ = udp.send_to(&req, srv_sa);
+                        if relayed_addr.is_some() {
+                            last_refresh = Instant::now();
+                            let mut tx_r = [0u8; 12];
+                            tx_r[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                            tx_r[8..12].copy_from_slice(b"TRNR");
+                            let ref_req = build_turn_refresh_request(
+                                tx_r,
+                                &cfg.turn_username,
+                                &cfg.turn_credential,
+                                &realm,
+                                &nonce,
+                            );
+                            let _ = udp.send_to(&ref_req, srv_sa);
+
+                            if let Some(peer_sa) = perm_target {
+                                last_perm_addr = Some(peer_sa);
+                                last_perm_sent = Instant::now();
+                                let mut tx_p = [0u8; 12];
+                                tx_p[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                                tx_p[8..12].copy_from_slice(b"TRNP");
+                                let perm_req = build_turn_create_permission(
+                                    tx_p,
+                                    peer_sa,
+                                    &cfg.turn_username,
+                                    &cfg.turn_credential,
+                                    &realm,
+                                    &nonce,
+                                );
+                                let _ = udp.send_to(&perm_req, srv_sa);
+                            }
+                        } else {
+                            let mut tx = [0u8; 12];
+                            tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                            tx[8..12].copy_from_slice(b"TRNA");
+                            let req = build_turn_allocate_request(
+                                tx,
+                                Some((&cfg.turn_username, &cfg.turn_credential, &realm, &nonce)),
+                            );
+                            let _ = udp.send_to(&req, srv_sa);
+                        }
                     }
                     TurnMessage::AllocateOk { relayed_addr: rel } => {
                         relayed_addr = Some(rel);
                         last_refresh = Instant::now();
+                        let rel_str = rel.to_string();
                         if let Ok(mut g) = shared.lock() {
+                            if g.turn_relay_addr.as_deref() != Some(rel_str.as_str()) {
+                                g.presence_dirty = true;
+                            }
                             g.turn_ready = true;
-                            g.turn_relay_addr = Some(rel.to_string());
+                            g.turn_relay_addr = Some(rel_str);
                             g.turn_status = format!("Relay TURN Ativo ({rel})");
                         }
                     }
@@ -3420,5 +3677,28 @@ mod tests {
         assert!(jwt_h.contains("apikey: eyJ"));
         assert!(jwt_h.contains("Authorization: Bearer eyJ"));
         assert!(jwt_h.contains("Prefer: resolution=merge-duplicates,return=minimal\r\n"));
+    }
+
+    #[test]
+    fn turn_stale_nonce_challenge_parsed_for_refresh_and_permission() {
+        for err_code in [TURN_REFRESH_ERR, TURN_CREATE_PERM_ERR] {
+            let mut pkt = Vec::new();
+            pkt.extend_from_slice(&err_code.to_be_bytes());
+            pkt.extend_from_slice(&0u16.to_be_bytes());
+            pkt.extend_from_slice(&TURN_COOKIE);
+            pkt.extend_from_slice(b"STALE_NONCE_");
+            push_stun_attr(&mut pkt, ATTR_REALM, b"metered.ca");
+            push_stun_attr(&mut pkt, ATTR_NONCE, b"fresh_nonce_42");
+            let total_len = (pkt.len() - 20) as u16;
+            pkt[2..4].copy_from_slice(&total_len.to_be_bytes());
+
+            match parse_turn_message(&pkt) {
+                Some(TurnMessage::AuthChallenge { realm, nonce }) => {
+                    assert_eq!(realm, "metered.ca");
+                    assert_eq!(nonce, "fresh_nonce_42");
+                }
+                other => panic!("Expected AuthChallenge for 0x{err_code:04x}, got {other:?}"),
+            }
+        }
     }
 }
