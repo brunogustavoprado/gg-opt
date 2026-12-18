@@ -88,6 +88,30 @@ pub struct MonitorWatchdog {
     pub expires_at: Instant,
 }
 
+pub enum ApplyEvent {
+    Stage(String),
+    MetaResult(ApplyResult),
+    ItemDone {
+        completed: usize,
+        total: usize,
+        result: ApplyResult,
+    },
+    Finished,
+}
+
+pub struct ExecutionState {
+    pub title: String,
+    pub total: usize,
+    pub completed: usize,
+    pub ok_count: usize,
+    pub fail_count: usize,
+    pub current_stage: String,
+    pub finished: bool,
+    pub only_errors: bool,
+    pub results: Vec<ApplyResult>,
+    pub rx: Receiver<ApplyEvent>,
+}
+
 pub struct GgOptApp {
     pub sys: SystemContext,
     pub telemetry: TelemetryService,
@@ -102,7 +126,7 @@ pub struct GgOptApp {
     pub expanded_id: Option<&'static str>,
 
     pub pending_modal: Option<PendingModal>,
-    pub apply_rx: Option<Receiver<Vec<ApplyResult>>>,
+    pub active_execution: Option<ExecutionState>,
     pub applying: bool,
     pub action_logs: Vec<String>,
 
@@ -183,7 +207,7 @@ impl GgOptApp {
             risk_filter: RiskFilter::All,
             expanded_id: None,
             pending_modal: None,
-            apply_rx: None,
+            active_execution: None,
             applying: false,
             action_logs: vec!["GG-OPT v3.0 Mega Suite pronto. 100 ferramentas carregadas.".into()],
             sleep_bench: None,
@@ -357,63 +381,131 @@ impl GgOptApp {
 
     fn execute_modal(&mut self, modal: PendingModal) {
         self.applying = true;
+        let total = modal.items.len();
         let (tx, rx) = mpsc::channel();
-        self.apply_rx = Some(rx);
         self.action_logs
-            .push(format!("Executando: {} ({} ops)...", modal.title, modal.items.len()));
+            .push(format!("Executando: {} ({total} ops)...", modal.title));
+
+        self.active_execution = Some(ExecutionState {
+            title: modal.title.clone(),
+            total,
+            completed: 0,
+            ok_count: 0,
+            fail_count: 0,
+            current_stage: "Iniciando execução...".into(),
+            finished: false,
+            only_errors: false,
+            results: Vec::new(),
+            rx,
+        });
 
         std::thread::spawn(move || {
-            let mut results = Vec::new();
             if modal.create_restore_point {
+                let _ = tx.send(ApplyEvent::Stage(
+                    "Criando Ponto de Restauração do Windows...".into(),
+                ));
                 match create_restore_point(&format!("GG-OPT {}", modal.title)) {
-                    Ok(()) => results.push(ApplyResult {
-                        target: "Ponto de Restauração".into(),
-                        success: true,
-                        message: "Criado com sucesso".into(),
-                    }),
-                    Err(e) => results.push(ApplyResult {
-                        target: "Ponto de Restauração".into(),
-                        success: false,
-                        message: format!("Ignorado/falhou: {e}"),
-                    }),
+                    Ok(()) => {
+                        let _ = tx.send(ApplyEvent::MetaResult(ApplyResult {
+                            target: "Ponto de Restauração".into(),
+                            success: true,
+                            message: "Criado com sucesso".into(),
+                        }));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ApplyEvent::MetaResult(ApplyResult {
+                            target: "Ponto de Restauração".into(),
+                            success: false,
+                            message: format!("Ignorado/falhou: {e}"),
+                        }));
+                    }
                 }
             }
             if !modal.is_revert {
+                let _ = tx.send(ApplyEvent::Stage(
+                    "Salvando Snapshot JSON + emergency_rollback.reg...".into(),
+                ));
                 match SnapshotEngine::create_snapshot(&modal.title, &modal.items) {
-                    Ok(m) => results.push(ApplyResult {
-                        target: "Snapshot GG-OPT".into(),
-                        success: true,
-                        message: format!("Salvo {} ({} entradas)", m.id, m.entries.len()),
-                    }),
-                    Err(e) => results.push(ApplyResult {
-                        target: "Snapshot GG-OPT".into(),
-                        success: false,
-                        message: format!("Aviso snapshot: {e}"),
-                    }),
+                    Ok(m) => {
+                        let _ = tx.send(ApplyEvent::MetaResult(ApplyResult {
+                            target: "Snapshot GG-OPT".into(),
+                            success: true,
+                            message: format!("Salvo {} ({} entradas)", m.id, m.entries.len()),
+                        }));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ApplyEvent::MetaResult(ApplyResult {
+                            target: "Snapshot GG-OPT".into(),
+                            success: false,
+                            message: format!("Aviso snapshot: {e}"),
+                        }));
+                    }
                 }
             }
-            results.extend(SnapshotEngine::apply_plan(&modal.items));
-            let _ = tx.send(results);
+            for (idx, item) in modal.items.iter().enumerate() {
+                let _ = tx.send(ApplyEvent::Stage(format!(
+                    "Executando {}/{}: {}",
+                    idx + 1,
+                    total,
+                    item.target
+                )));
+                let result = SnapshotEngine::apply_single_item(item);
+                let _ = tx.send(ApplyEvent::ItemDone {
+                    completed: idx + 1,
+                    total,
+                    result,
+                });
+            }
+            let _ = tx.send(ApplyEvent::Finished);
         });
     }
 
     fn poll_background(&mut self) {
-        if let Some(rx) = &self.apply_rx {
-            if let Ok(results) = rx.try_recv() {
-                let ok_count = results.iter().filter(|r| r.success).count();
-                let fail_count = results.len() - ok_count;
-                self.action_logs
-                    .push(format!("Concluído: {ok_count} OK, {fail_count} avisos."));
-                for r in results.into_iter().take(8) {
-                    let prefix = if r.success { "[OK]" } else { "[AVISO]" };
-                    self.action_logs
-                        .push(format!("  {prefix} {}: {}", r.target, r.message));
+        let mut finished_now = false;
+        let mut log_summary: Option<(usize, usize)> = None;
+        if let Some(exec) = &mut self.active_execution {
+            while let Ok(ev) = exec.rx.try_recv() {
+                match ev {
+                    ApplyEvent::Stage(s) => exec.current_stage = s,
+                    ApplyEvent::MetaResult(r) => {
+                        if r.success {
+                            exec.ok_count += 1;
+                        } else {
+                            exec.fail_count += 1;
+                        }
+                        exec.results.push(r);
+                    }
+                    ApplyEvent::ItemDone {
+                        completed,
+                        total,
+                        result,
+                    } => {
+                        exec.completed = completed;
+                        exec.total = total;
+                        if result.success {
+                            exec.ok_count += 1;
+                        } else {
+                            exec.fail_count += 1;
+                        }
+                        exec.results.push(result);
+                    }
+                    ApplyEvent::Finished => {
+                        exec.finished = true;
+                        exec.current_stage = "Execução concluída!".into();
+                        finished_now = true;
+                        log_summary = Some((exec.ok_count, exec.fail_count));
+                    }
                 }
-                self.applying = false;
-                self.apply_rx = None;
-                self.refresh_states();
-                self.snapshots = SnapshotEngine::list_snapshots();
             }
+        }
+        if finished_now {
+            self.applying = false;
+            if let Some((ok, fail)) = log_summary {
+                self.action_logs
+                    .push(format!("Concluído: {ok} OK, {fail} avisos/erros."));
+            }
+            self.refresh_states();
+            self.snapshots = SnapshotEngine::list_snapshots();
         }
 
         if let Some(rx) = &self.junk_scan_rx {
@@ -473,7 +565,11 @@ impl GgOptApp {
 impl eframe::App for GgOptApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
-        ctx.request_repaint_after(Duration::from_millis(500));
+        if self.applying {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
 
         // Top Header
         egui::TopBottomPanel::top("top_bar")
@@ -667,6 +763,85 @@ impl eframe::App for GgOptApp {
         }
         if let Some(m) = trigger_apply {
             self.execute_modal(m);
+        }
+
+        // Live Progress Bar & Completion Report Modal
+        let mut close_exec = false;
+        if let Some(exec) = &mut self.active_execution {
+            let win_title = format!("Execução: {}", exec.title);
+            egui::Window::new(win_title)
+                .collapsible(false)
+                .default_width(760.0)
+                .default_height(460.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let denom = exec.total.max(1) as f32;
+                    let frac = (exec.completed as f32 / denom).clamp(0.0, 1.0);
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .text(format!(
+                                "{} / {} operações ({:.0}%)",
+                                exec.completed,
+                                exec.total,
+                                frac * 100.0
+                            ))
+                            .animate(!exec.finished),
+                    );
+                    ui.label(RichText::new(&exec.current_stage).size(12.5).color(ACCENT_CYAN));
+                    ui.horizontal(|ui| {
+                        if exec.finished {
+                            badge(ui, "CONCLUÍDO", STATUS_SAFE);
+                        } else {
+                            badge(ui, "EM ANDAMENTO...", STATUS_ADV);
+                        }
+                        badge(ui, &format!("OK: {}", exec.ok_count), STATUS_SAFE);
+                        badge(
+                            ui,
+                            &format!("Avisos/Erros: {}", exec.fail_count),
+                            if exec.fail_count > 0 { STATUS_ADV } else { TEXT_MUTED },
+                        );
+                        ui.checkbox(&mut exec.only_errors, "Mostrar apenas Avisos/Erros");
+                    });
+                    ui.separator();
+
+                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for r in &exec.results {
+                            if exec.only_errors && r.success {
+                                continue;
+                            }
+                            let (tag, col) = if r.success {
+                                ("[OK]", STATUS_SAFE)
+                            } else {
+                                ("[AVISO]", STATUS_ADV)
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(tag).strong().size(11.5).color(col));
+                                ui.label(RichText::new(&r.target).strong().size(12.0));
+                                ui.label(RichText::new(&r.message).size(11.5).color(TEXT_MUTED));
+                            });
+                        }
+                    });
+
+                    ui.separator();
+                    if exec.finished {
+                        ui.label(
+                            RichText::new(
+                                "Recomendado reiniciar o Windows para aplicar por completo as mudanças de Kernel, Registro e Serviços.",
+                            )
+                            .size(12.0)
+                            .color(STATUS_ADV),
+                        );
+                    }
+                    if ui
+                        .add_enabled(exec.finished, egui::Button::new("Fechar Relatório"))
+                        .clicked()
+                    {
+                        close_exec = true;
+                    }
+                });
+        }
+        if close_exec {
+            self.active_execution = None;
         }
     }
 }

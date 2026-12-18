@@ -193,10 +193,10 @@ impl SnapshotEngine {
     }
 
     pub fn apply_plan(items: &[DiffItem]) -> Vec<ApplyResult> {
-        items.iter().map(Self::apply_single_op).collect()
+        items.iter().map(Self::apply_single_item).collect()
     }
 
-    fn apply_single_op(item: &DiffItem) -> ApplyResult {
+    pub fn apply_single_item(item: &DiffItem) -> ApplyResult {
         let res: std::result::Result<(), String> = match &item.op {
             TweakOp::RegSet {
                 hive,
