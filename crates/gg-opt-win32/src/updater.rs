@@ -278,7 +278,10 @@ pub fn download_and_apply_update(download_url: &str) -> Result<(), String> {
             return Err(format!("Falha ao baixar atualização (HTTP {code})."));
         }
         if bytes.len() < 512_000 || &bytes[..2] != b"MZ" {
-            return Err("Arquivo baixado inválido (executável corrompido).".into());
+            return Err(
+                "O executável da nova versão ainda está sendo compilado no GitHub. Tente novamente em 1 minuto."
+                    .into(),
+            );
         }
 
         let cur_exe = std::env::current_exe()

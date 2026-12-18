@@ -2369,20 +2369,36 @@
     if (!res) { dot.className = "update-dot"; return; }
     if (res.status === "update_available") {
       dot.className = "update-dot available";
+      const hasExe = res.has_exe !== false && String(res.asset_url || "").toLowerCase().endsWith(".exe");
       showModal(`
         <h3 style="font-size:16px;font-weight:800;">Nova versão disponível (${esc(res.remote_version)})</h3>
-        <p style="color:var(--text-secondary);">Versão atual: v${esc(res.local_version)}. Deseja baixar e atualizar agora?</p>
+        <p style="color:var(--text-secondary);">Versão atual: v${esc(res.local_version)}. ${hasExe ? "Deseja baixar, substituir o executável e reiniciar agora?" : "O executável desta release ainda está sendo compilado no GitHub Actions. Aguarde ~1 minuto ou abra a página da release."}</p>
+        <div id="u-status" style="font-size:12px;color:var(--emerald);min-height:16px;"></div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
           <button class="btn" id="u-close">Depois</button>
-          <button class="btn btn-emerald" id="u-apply">Baixar & Atualizar</button>
+          ${hasExe
+            ? `<button class="btn btn-emerald" id="u-apply">Baixar & Atualizar</button>`
+            : `<button class="btn btn-primary" id="u-open">Abrir no GitHub</button>`}
         </div>
       `, () => {
         document.getElementById("u-close").onclick = closeModal;
-        document.getElementById("u-apply").onclick = async () => {
+        const openBtn = document.getElementById("u-open");
+        if (openBtn) openBtn.onclick = () => { invoke("open_external_url_cmd", { url: res.release_url }); closeModal(); };
+        const applyBtn = document.getElementById("u-apply");
+        if (applyBtn) applyBtn.onclick = async () => {
+          applyBtn.disabled = true;
+          applyBtn.textContent = "Baixando...";
+          const stEl = document.getElementById("u-status");
+          if (stEl) stEl.textContent = "Baixando novo gg-opt.exe do GitHub... o app será reiniciado automaticamente.";
           try {
-            toast(await invoke("apply_update_cmd", { assetUrl: res.asset_url }));
-            closeModal();
-          } catch (e) { toast(String(e), true); }
+            const msg = await invoke("apply_update_cmd", { assetUrl: res.asset_url });
+            toast(msg || "Atualizando e reiniciando...");
+          } catch (e) {
+            applyBtn.disabled = false;
+            applyBtn.textContent = "Baixar & Atualizar";
+            if (stEl) { stEl.style.color = "var(--danger)"; stEl.textContent = String(e); }
+            toast(String(e), true);
+          }
         };
       });
     } else if (res.status === "up_to_date") {

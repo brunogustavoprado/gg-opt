@@ -290,8 +290,11 @@ fn toggle_game_boost(state: State<'_, AppState>, enabled: bool) -> bool {
 }
 
 #[tauri::command]
-fn check_update_cmd() -> serde_json::Value {
-    match check_github_update() {
+async fn check_update_cmd() -> serde_json::Value {
+    let res = tauri::async_runtime::spawn_blocking(check_github_update)
+        .await
+        .unwrap_or_else(|e| UpdateCheckResult::Error(format!("Erro interno: {e}")));
+    match res {
         UpdateCheckResult::UpToDate {
             remote_version,
             summary,
@@ -312,6 +315,7 @@ fn check_update_cmd() -> serde_json::Value {
             "local_version": LOCAL_VERSION,
             "remote_version": remote_version,
             "release_url": html_url,
+            "has_exe": download_url.is_some(),
             "asset_url": download_url.unwrap_or(html_url),
         }),
         UpdateCheckResult::Error(e) => serde_json::json!({
@@ -322,8 +326,25 @@ fn check_update_cmd() -> serde_json::Value {
 }
 
 #[tauri::command]
-fn apply_update_cmd(asset_url: String) -> Result<String, String> {
-    download_and_apply_update(&asset_url).map(|_| "Atualização iniciada.".to_string())
+async fn apply_update_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    asset_url: String,
+) -> Result<String, String> {
+    let url = asset_url.clone();
+    tauri::async_runtime::spawn_blocking(move || download_and_apply_update(&url))
+        .await
+        .map_err(|e| format!("Erro interno ao baixar atualização: {e}"))??;
+
+    // Flush active voice call and exit cleanly so the updater script can replace gg-opt.exe and relaunch
+    state.speake.hangup_and_flush();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        app.exit(0);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::process::exit(0);
+    });
+    Ok("Atualização baixada! Reiniciando GG-OPT...".to_string())
 }
 
 #[tauri::command]
