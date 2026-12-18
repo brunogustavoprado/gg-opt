@@ -1,8 +1,8 @@
 use crate::icons::{draw_icon, IconKind};
 use crate::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_HOVER, BG_CANVAS, BG_HOVER, BG_INSET, BG_SURFACE,
-    BG_SURFACE_ALT, BORDER_HAIRLINE, BORDER_STRONG, STATUS_DANGER, STATUS_OK, STATUS_WARN,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    BG_SURFACE_ALT, BG_TITLEBAR, BORDER_HAIRLINE, BORDER_STRONG, BORDER_TOP_SHEEN, STATUS_DANGER,
+    STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use egui::{
     Align2, Color32, FontId, Margin, Pos2, Rect, Response, RichText, Rounding, Sense, Stroke, Ui,
@@ -415,4 +415,590 @@ pub fn modal_scrim(ctx: &egui::Context) {
         Rounding::ZERO,
         Color32::from_black_alpha(150),
     );
+}
+
+/// Custom frameless dark titlebar with metallic top sheen, brand emblem, status pills, and window controls.
+pub fn custom_titlebar(ctx: &egui::Context, title: &str, right_pills: &[(&str, Color32)]) {
+    let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
+    egui::TopBottomPanel::top("custom_titlebar")
+        .exact_height(42.0)
+        .frame(
+            egui::Frame::none()
+                .fill(BG_TITLEBAR)
+                .inner_margin(Margin::symmetric(14.0, 0.0)),
+        )
+        .show(ctx, |ui| {
+            let panel_rect = ui.max_rect().expand2(Vec2::new(14.0, 0.0));
+            ui.painter().line_segment(
+                [panel_rect.left_top(), panel_rect.right_top()],
+                Stroke::new(1.0_f32, BORDER_TOP_SHEEN),
+            );
+            ui.painter().line_segment(
+                [panel_rect.left_bottom(), panel_rect.right_bottom()],
+                Stroke::new(1.0_f32, BORDER_HAIRLINE),
+            );
+
+            ui.horizontal_centered(|ui| {
+                // Brand emblem + title
+                let emblem_size = Vec2::splat(22.0);
+                let (emblem_rect, _) = ui.allocate_exact_size(emblem_size, Sense::hover());
+                if ui.is_rect_visible(emblem_rect) {
+                    let glow = Color32::from_rgba_unmultiplied(
+                        ACCENT_PRIMARY.r(),
+                        ACCENT_PRIMARY.g(),
+                        ACCENT_PRIMARY.b(),
+                        32,
+                    );
+                    let stroke = Color32::from_rgba_unmultiplied(
+                        ACCENT_PRIMARY.r(),
+                        ACCENT_PRIMARY.g(),
+                        ACCENT_PRIMARY.b(),
+                        115,
+                    );
+                    ui.painter().rect(
+                        emblem_rect,
+                        Rounding::same(6.0),
+                        glow,
+                        Stroke::new(1.0_f32, stroke),
+                    );
+                    draw_icon(
+                        ui.painter(),
+                        emblem_rect.center(),
+                        12.5_f32,
+                        IconKind::Bolt,
+                        ACCENT_PRIMARY,
+                    );
+                }
+
+                ui.label(
+                    RichText::new(title)
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new("WINDOWS KERNEL & DEBLOAT SUITE")
+                        .size(10.0)
+                        .color(TEXT_MUTED),
+                );
+
+                // Reserve right side for status pills + window controls; center region acts as drag handle
+                let pills_est_w: f32 = right_pills
+                    .iter()
+                    .map(|(txt, _)| (txt.len() as f32 * 6.5_f32) + 22.0_f32)
+                    .sum();
+                let controls_w = 104.0_f32;
+                let drag_w = (ui.available_width() - pills_est_w - controls_w).max(36.0_f32);
+                let (_drag_rect, drag_resp) =
+                    ui.allocate_exact_size(Vec2::new(drag_w, 38.0), Sense::click_and_drag());
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if drag_resp.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    // Close button (×)
+                    let (close_rect, close_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                    if ui.is_rect_visible(close_rect) {
+                        let fill = if close_resp.hovered() {
+                            Color32::from_rgba_unmultiplied(
+                                STATUS_DANGER.r(),
+                                STATUS_DANGER.g(),
+                                STATUS_DANGER.b(),
+                                60,
+                            )
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter()
+                            .rect_filled(close_rect, Rounding::same(5.0), fill);
+                        let col = if close_resp.hovered() {
+                            STATUS_DANGER
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let c = close_rect.center();
+                        let d = 4.2_f32;
+                        ui.painter().line_segment(
+                            [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+                            Stroke::new(1.3_f32, col),
+                        );
+                        ui.painter().line_segment(
+                            [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
+                            Stroke::new(1.3_f32, col),
+                        );
+                    }
+                    if close_resp.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+
+                    // Maximize / Restore button (□)
+                    let (max_rect, max_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                    if ui.is_rect_visible(max_rect) {
+                        if max_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(max_rect, Rounding::same(5.0), BG_HOVER);
+                        }
+                        let col = if max_resp.hovered() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let box_rect = Rect::from_center_size(max_rect.center(), Vec2::splat(9.0));
+                        ui.painter().rect_stroke(
+                            box_rect,
+                            Rounding::same(1.5),
+                            Stroke::new(1.2_f32, col),
+                        );
+                    }
+                    if max_resp.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                    }
+
+                    // Minimize button (—)
+                    let (min_rect, min_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                    if ui.is_rect_visible(min_rect) {
+                        if min_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(min_rect, Rounding::same(5.0), BG_HOVER);
+                        }
+                        let col = if min_resp.hovered() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let c = min_rect.center();
+                        ui.painter().line_segment(
+                            [Pos2::new(c.x - 4.5_f32, c.y), Pos2::new(c.x + 4.5_f32, c.y)],
+                            Stroke::new(1.3_f32, col),
+                        );
+                    }
+                    if min_resp.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+
+                    ui.add_space(4.0);
+                    for (txt, col) in right_pills.iter().rev() {
+                        badge(ui, txt, *col);
+                    }
+                });
+            });
+        });
+}
+
+/// 250-degree glowing multi-pass precision radial gauge card matching the dashboard prototype.
+pub fn glow_radial_gauge(
+    ui: &mut Ui,
+    header_label: &str,
+    pct_0_100: f32,
+    center_big: &str,
+    center_small: &str,
+    footer_text: &str,
+    accent: Color32,
+) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(header_label)
+                    .size(11.0)
+                    .strong()
+                    .color(TEXT_MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                if ui.is_rect_visible(dot_rect) {
+                    ui.painter().circle_filled(
+                        dot_rect.center(),
+                        4.0_f32,
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 65),
+                    );
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 2.2_f32, accent);
+                }
+            });
+        });
+
+        ui.vertical_centered(|ui| {
+            let gauge_size = Vec2::new(152.0, 122.0);
+            let (rect, _) = ui.allocate_exact_size(gauge_size, Sense::hover());
+            if ui.is_rect_visible(rect) {
+                let center = Pos2::new(rect.center().x, rect.center().y + 6.0);
+                let radius = 48.0_f32;
+                let start_deg = 145.0_f32;
+                let sweep_deg = 250.0_f32;
+                let steps = 56_usize;
+
+                // Subtle inner radial tick marks
+                for t in 0..=10 {
+                    let a = (start_deg + sweep_deg * (t as f32 / 10.0_f32)).to_radians();
+                    let p0 = Pos2::new(
+                        center.x + (radius - 10.5_f32) * a.cos(),
+                        center.y + (radius - 10.5_f32) * a.sin(),
+                    );
+                    let p1 = Pos2::new(
+                        center.x + (radius - 7.5_f32) * a.cos(),
+                        center.y + (radius - 7.5_f32) * a.sin(),
+                    );
+                    ui.painter()
+                        .line_segment([p0, p1], Stroke::new(1.0_f32, Color32::from_rgb(48, 55, 70)));
+                }
+
+                // Track arc
+                for i in 0..steps {
+                    let a0 = (start_deg + sweep_deg * (i as f32 / steps as f32)).to_radians();
+                    let a1 =
+                        (start_deg + sweep_deg * ((i + 1) as f32 / steps as f32)).to_radians();
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(center.x + radius * a0.cos(), center.y + radius * a0.sin()),
+                            Pos2::new(center.x + radius * a1.cos(), center.y + radius * a1.sin()),
+                        ],
+                        Stroke::new(9.0_f32, Color32::from_rgb(31, 36, 46)),
+                    );
+                }
+
+                // Active multi-pass bloom arc
+                let frac = (pct_0_100 / 100.0_f32).clamp(0.0_f32, 1.0_f32);
+                let active_steps = (steps as f32 * frac).round() as usize;
+                let glow_outer =
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22);
+                let glow_mid =
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 58);
+
+                for i in 0..active_steps {
+                    let a0 = (start_deg + sweep_deg * (i as f32 / steps as f32)).to_radians();
+                    let a1 =
+                        (start_deg + sweep_deg * ((i + 1) as f32 / steps as f32)).to_radians();
+                    let p0 = Pos2::new(center.x + radius * a0.cos(), center.y + radius * a0.sin());
+                    let p1 = Pos2::new(center.x + radius * a1.cos(), center.y + radius * a1.sin());
+                    ui.painter()
+                        .line_segment([p0, p1], Stroke::new(18.0_f32, glow_outer));
+                    ui.painter()
+                        .line_segment([p0, p1], Stroke::new(12.5_f32, glow_mid));
+                    ui.painter()
+                        .line_segment([p0, p1], Stroke::new(7.5_f32, accent));
+                }
+
+                // Bright tip cap
+                if active_steps > 0 {
+                    let end_a =
+                        (start_deg + sweep_deg * (active_steps as f32 / steps as f32)).to_radians();
+                    let tip = Pos2::new(
+                        center.x + radius * end_a.cos(),
+                        center.y + radius * end_a.sin(),
+                    );
+                    ui.painter().circle_filled(
+                        tip,
+                        6.5_f32,
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 85),
+                    );
+                    ui.painter().circle_filled(tip, 3.6_f32, Color32::WHITE);
+                }
+
+                ui.painter().text(
+                    Pos2::new(center.x, center.y - 4.0_f32),
+                    Align2::CENTER_CENTER,
+                    center_big,
+                    FontId::proportional(23.0),
+                    TEXT_PRIMARY,
+                );
+                ui.painter().text(
+                    Pos2::new(center.x, center.y + 16.0_f32),
+                    Align2::CENTER_CENTER,
+                    center_small,
+                    FontId::proportional(10.0),
+                    TEXT_MUTED,
+                );
+            }
+
+            ui.label(RichText::new(footer_text).size(11.5).color(TEXT_SECONDARY));
+        });
+    });
+}
+
+/// Custom Painter glowing area-filled sparkline chart matching `preview-dashboard.png`.
+pub fn glow_area_chart(
+    ui: &mut Ui,
+    title: &str,
+    pills: &[(&str, Color32)],
+    values: &[f64],
+    max_y: f64,
+    accent: Color32,
+    height: f32,
+) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(13.5).strong().color(TEXT_PRIMARY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (label, col) in pills.iter().rev() {
+                    badge(ui, label, *col);
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        let desired = Vec2::new(ui.available_width().max(160.0_f32), height);
+        let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect(
+            rect,
+            Rounding::same(7.0),
+            BG_INSET,
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
+        );
+
+        let plot = rect.shrink2(Vec2::new(8.0_f32, 8.0_f32));
+        let grid_col = Color32::from_rgb(32, 36, 47);
+
+        for row in 1..=3 {
+            let y = plot.top() + plot.height() * (row as f32 / 4.0_f32);
+            painter.line_segment(
+                [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+                Stroke::new(1.0_f32, grid_col),
+            );
+        }
+        for col in 1..=5 {
+            let x = plot.left() + plot.width() * (col as f32 / 6.0_f32);
+            painter.line_segment(
+                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                Stroke::new(1.0_f32, grid_col),
+            );
+        }
+
+        let sample_vals: Vec<f64> = if values.len() >= 2 {
+            values.to_vec()
+        } else {
+            let v = values.first().copied().unwrap_or(0.0);
+            vec![v, v]
+        };
+
+        let denom_y = max_y.max(1.0);
+        let n = sample_vals.len();
+        let mut pts = Vec::with_capacity(n);
+        for (i, v) in sample_vals.iter().enumerate() {
+            let t = i as f32 / (n - 1).max(1) as f32;
+            let norm = (*v / denom_y).clamp(0.0, 1.0) as f32;
+            let x = plot.left() + t * plot.width();
+            let y = plot.bottom() - norm * plot.height();
+            pts.push(Pos2::new(x, y));
+        }
+
+        // Gradient area mesh under curve
+        let top_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 82);
+        let bot_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 0);
+        let mut mesh = egui::epaint::Mesh::default();
+        for w in pts.windows(2) {
+            let p0 = w[0];
+            let p1 = w[1];
+            let b0 = Pos2::new(p0.x, plot.bottom());
+            let b1 = Pos2::new(p1.x, plot.bottom());
+            let i_tl = mesh.vertices.len() as u32;
+            mesh.colored_vertex(p0, top_col);
+            let i_bl = mesh.vertices.len() as u32;
+            mesh.colored_vertex(b0, bot_col);
+            let i_tr = mesh.vertices.len() as u32;
+            mesh.colored_vertex(p1, top_col);
+            let i_br = mesh.vertices.len() as u32;
+            mesh.colored_vertex(b1, bot_col);
+            mesh.add_triangle(i_tl, i_bl, i_tr);
+            mesh.add_triangle(i_tr, i_bl, i_br);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+
+        // 3-pass glowing curve
+        let glow_outer = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 44);
+        let glow_mid = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 105);
+        for w in pts.windows(2) {
+            painter.line_segment([w[0], w[1]], Stroke::new(6.0_f32, glow_outer));
+            painter.line_segment([w[0], w[1]], Stroke::new(3.2_f32, glow_mid));
+            painter.line_segment([w[0], w[1]], Stroke::new(1.8_f32, accent));
+        }
+
+        if let Some(last) = pts.last() {
+            painter.circle_filled(
+                *last,
+                5.5_f32,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 80),
+            );
+            painter.circle_filled(*last, 2.8_f32, Color32::WHITE);
+        }
+    });
+}
+
+/// Segmented LED meter bar matching the Memory Purge / Exterminator prototype card.
+pub fn segmented_led_bar(
+    ui: &mut Ui,
+    pct_0_100: f32,
+    segments: usize,
+    accent: Color32,
+    right_label: &str,
+) {
+    let seg_count = segments.max(6);
+    ui.horizontal(|ui| {
+        let label_reserve = (right_label.len() as f32 * 7.5_f32 + 12.0_f32).max(56.0_f32);
+        let bar_w = (ui.available_width() - label_reserve).max(90.0_f32);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 22.0), Sense::hover());
+
+        if ui.is_rect_visible(rect) {
+            ui.painter().rect(
+                rect,
+                Rounding::same(5.0),
+                BG_INSET,
+                Stroke::new(1.0_f32, BORDER_HAIRLINE),
+            );
+            let inner = rect.shrink2(Vec2::new(5.0_f32, 4.0_f32));
+            let gap = 3.0_f32;
+            let total_gaps = gap * (seg_count.saturating_sub(1) as f32);
+            let seg_w = ((inner.width() - total_gaps) / seg_count as f32).max(2.0_f32);
+            let lit = ((pct_0_100 / 100.0_f32).clamp(0.0_f32, 1.0_f32) * seg_count as f32).round()
+                as usize;
+            let glow = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 55);
+
+            for i in 0..seg_count {
+                let x = inner.left() + i as f32 * (seg_w + gap);
+                let seg_rect =
+                    Rect::from_min_size(Pos2::new(x, inner.top()), Vec2::new(seg_w, inner.height()));
+                if i < lit {
+                    ui.painter()
+                        .rect_filled(seg_rect.expand(1.2_f32), Rounding::same(2.5), glow);
+                    ui.painter()
+                        .rect_filled(seg_rect, Rounding::same(2.0), accent);
+                } else {
+                    ui.painter().rect_filled(
+                        seg_rect,
+                        Rounding::same(2.0),
+                        Color32::from_rgb(30, 34, 44),
+                    );
+                }
+            }
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(right_label)
+                    .size(12.0)
+                    .monospace()
+                    .strong()
+                    .color(accent),
+            );
+        });
+    });
+}
+
+/// Display refresh waveform preview with big XXX HZ readout matching `preview-modules.png`.
+pub fn display_wave_preview(ui: &mut Ui, hz: f64, accent: Color32) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("{:.0} HZ", hz))
+                .size(22.0)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            badge(ui, "EDID WAVEFORM", accent);
+        });
+    });
+    ui.add_space(4.0);
+
+    let desired = Vec2::new(ui.available_width().max(160.0_f32), 68.0_f32);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        Rounding::same(7.0),
+        BG_INSET,
+        Stroke::new(1.0_f32, BORDER_HAIRLINE),
+    );
+
+    let plot = rect.shrink2(Vec2::new(8.0_f32, 8.0_f32));
+    let grid_col = Color32::from_rgb(32, 36, 47);
+    for r in 1..=2 {
+        let y = plot.top() + plot.height() * (r as f32 / 3.0_f32);
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            Stroke::new(1.0_f32, grid_col),
+        );
+    }
+    for c in 1..=5 {
+        let x = plot.left() + plot.width() * (c as f32 / 6.0_f32);
+        painter.line_segment(
+            [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+            Stroke::new(1.0_f32, grid_col),
+        );
+    }
+
+    let cycles = (hz / 45.0_f64).clamp(2.0, 9.0) as f32;
+    let steps = 64_usize;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let phase = t * cycles * std::f32::consts::TAU;
+        let amp = 0.5_f32 + 0.36_f32 * phase.sin() + 0.08_f32 * (phase * 2.0_f32).cos();
+        let x = plot.left() + t * plot.width();
+        let y = plot.bottom() - amp.clamp(0.08_f32, 0.94_f32) * plot.height();
+        pts.push(Pos2::new(x, y));
+    }
+
+    let top_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 65);
+    let bot_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 0);
+    let mut mesh = egui::epaint::Mesh::default();
+    for w in pts.windows(2) {
+        let p0 = w[0];
+        let p1 = w[1];
+        let i_tl = mesh.vertices.len() as u32;
+        mesh.colored_vertex(p0, top_col);
+        let i_bl = mesh.vertices.len() as u32;
+        mesh.colored_vertex(Pos2::new(p0.x, plot.bottom()), bot_col);
+        let i_tr = mesh.vertices.len() as u32;
+        mesh.colored_vertex(p1, top_col);
+        let i_br = mesh.vertices.len() as u32;
+        mesh.colored_vertex(Pos2::new(p1.x, plot.bottom()), bot_col);
+        mesh.add_triangle(i_tl, i_bl, i_tr);
+        mesh.add_triangle(i_tr, i_bl, i_br);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+
+    let glow = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 55);
+    for w in pts.windows(2) {
+        painter.line_segment([w[0], w[1]], Stroke::new(5.0_f32, glow));
+        painter.line_segment([w[0], w[1]], Stroke::new(1.8_f32, accent));
+    }
+}
+
+/// Tinted Registry Diff highlight bar (+ Emerald / - Coral) matching `preview-modules.png`.
+pub fn diff_highlight_row(ui: &mut Ui, is_add: bool, text: &str) {
+    let col = if is_add { STATUS_OK } else { STATUS_DANGER };
+    let sign = if is_add { "+" } else { "-" };
+    let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 22);
+    let stroke = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 65);
+
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, stroke))
+        .rounding(Rounding::same(6.0))
+        .inner_margin(Margin::symmetric(9.0, 5.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(sign).size(12.0).monospace().strong().color(col));
+                ui.label(RichText::new(text).size(11.5).monospace().color(col));
+            });
+        });
 }

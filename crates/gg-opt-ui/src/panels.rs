@@ -1,14 +1,15 @@
 use crate::app::{impact_tag, GgOptApp, ManagerSubTab, OcCalcMode, ProcSortBy};
 use crate::icons::IconKind;
 use crate::theme::{
-    ACCENT_PRIMARY, BG_INSET, STATUS_DANGER, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    ACCENT_PRIMARY, ACCENT_PRIMARY_HOVER, BG_INSET, BG_SURFACE, BORDER_HAIRLINE, BORDER_STRONG,
+    STATUS_DANGER, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::widgets::{
-    badge, card, card_accent, danger_button, hero_header, inset_box, pill_toggle, primary_button,
-    segmented_bar, subtle_button,
+    badge, card, card_accent, danger_button, diff_highlight_row, display_wave_preview,
+    hero_header, inset_box, pill_toggle, primary_button, segmented_bar, segmented_led_bar,
+    subtle_button,
 };
-use egui::{Align, Color32, Layout, RichText, Rounding, ScrollArea, Sense, Ui, Vec2};
+use egui::{Align, Color32, FontId, Layout, RichText, Rounding, ScrollArea, Sense, Stroke, Ui, Vec2};
 use gg_opt_core::{RiskLevel, SnapshotEngine, TweakCategory, TweakState};
 use gg_opt_tweaks::m4_network::benchmark_dns_servers;
 use gg_opt_win32::cleaner::{clean_junk_categories, format_bytes, scan_junk_categories};
@@ -208,7 +209,18 @@ impl GgOptApp {
         ui.add_space(8.0);
 
         let total_found: u64 = self.junk_categories.iter().map(|c| c.size_bytes).sum();
+        let selected_found: u64 = self
+            .junk_categories
+            .iter()
+            .filter(|c| self.selected_junk.contains(&c.id))
+            .map(|c| c.size_bytes)
+            .sum();
         let total_files: usize = self.junk_categories.iter().map(|c| c.file_count).sum();
+        let led_pct = if total_found > 0 {
+            ((selected_found as f64 / total_found as f64) * 100.0) as f32
+        } else {
+            0.0_f32
+        };
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 badge(
@@ -234,6 +246,14 @@ impl GgOptApp {
                     }
                 });
             });
+            ui.add_space(6.0);
+            segmented_led_bar(
+                ui,
+                led_pct,
+                26,
+                STATUS_DANGER,
+                &format_bytes(selected_found),
+            );
         });
         ui.add_space(8.0);
 
@@ -504,7 +524,9 @@ impl GgOptApp {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
+                display_wave_preview(ui, self.oc_target_hz, STATUS_OK);
+                ui.add_space(8.0);
 
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Monitor:").color(TEXT_MUTED));
@@ -744,15 +766,49 @@ impl GgOptApp {
                             for c in 0..cores_to_show {
                                 let bit = 1u64 << c;
                                 let active = (*mask & bit) != 0;
-                                let btn = egui::Button::new(
-                                    RichText::new(format!("C{c}"))
-                                        .size(10.5)
-                                        .strong()
-                                        .color(if active { Color32::WHITE } else { TEXT_MUTED }),
-                                )
-                                .fill(if active { ACCENT_PRIMARY } else { Color32::from_rgb(24, 27, 34) })
-                                .rounding(Rounding::same(4.0));
-                                if ui.add(btn).clicked() {
+                                let (tile_rect, tile_resp) =
+                                    ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                                if ui.is_rect_visible(tile_rect) {
+                                    if active {
+                                        let glow = Color32::from_rgba_unmultiplied(
+                                            ACCENT_PRIMARY.r(),
+                                            ACCENT_PRIMARY.g(),
+                                            ACCENT_PRIMARY.b(),
+                                            48,
+                                        );
+                                        ui.painter().rect_filled(
+                                            tile_rect.expand(1.5_f32),
+                                            Rounding::same(5.5),
+                                            glow,
+                                        );
+                                    }
+                                    let fill = if active {
+                                        ACCENT_PRIMARY
+                                    } else {
+                                        BG_SURFACE
+                                    };
+                                    let stroke_col = if active {
+                                        ACCENT_PRIMARY_HOVER
+                                    } else if tile_resp.hovered() {
+                                        BORDER_STRONG
+                                    } else {
+                                        BORDER_HAIRLINE
+                                    };
+                                    ui.painter().rect(
+                                        tile_rect,
+                                        Rounding::same(4.5),
+                                        fill,
+                                        Stroke::new(1.0_f32, stroke_col),
+                                    );
+                                    ui.painter().text(
+                                        tile_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        format!("{c}"),
+                                        FontId::monospace(10.0),
+                                        if active { Color32::WHITE } else { TEXT_MUTED },
+                                    );
+                                }
+                                if tile_resp.clicked() {
                                     *mask ^= bit;
                                 }
                             }
@@ -932,6 +988,16 @@ impl GgOptApp {
         ui.add_space(6.0);
 
         let total_est_mb: u32 = self.exterminator_targets.iter().map(|t| t.est_ram_mb).sum();
+        let blocked_count = self
+            .exterminator_targets
+            .iter()
+            .filter(|t| is_ifeo_blocked(t.exe_name))
+            .count();
+        let blocked_pct = if self.exterminator_targets.is_empty() {
+            0.0_f32
+        } else {
+            (blocked_count as f32 / self.exterminator_targets.len() as f32) * 100.0_f32
+        };
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 badge(
@@ -942,6 +1008,14 @@ impl GgOptApp {
                 ui.label(RichText::new("Escudo IFEO (Debugger=systray.exe):").color(TEXT_SECONDARY));
                 pill_toggle(ui, &mut self.exterminator_ifeo);
             });
+            ui.add_space(6.0);
+            segmented_led_bar(
+                ui,
+                blocked_pct,
+                24,
+                STATUS_DANGER,
+                &format!("{blocked_count}/{} IFEO", self.exterminator_targets.len()),
+            );
         });
         ui.add_space(8.0);
 
@@ -1134,18 +1208,15 @@ impl GgOptApp {
                     if let Some(w) = m.warning {
                         ui.label(RichText::new(format!("Aviso: {w}")).size(11.5).color(STATUS_DANGER));
                     }
-                    inset_box(ui, |ui| {
-                        for d in diffs.iter().take(4) {
-                            ui.label(
-                                RichText::new(format!("{} : {} -> {}", d.target, d.before, d.after))
-                                    .size(11.0)
-                                    .monospace()
-                                    .color(TEXT_SECONDARY),
-                            );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for d in diffs.iter().take(2) {
+                            diff_highlight_row(ui, false, &format!("{}: {}", d.target, d.before));
+                            diff_highlight_row(ui, true, &format!("{}: {}", d.target, d.after));
                         }
-                        if diffs.len() > 4 {
+                        if diffs.len() > 2 {
                             ui.label(
-                                RichText::new(format!("... +{} chaves/entradas (clique em Gravar para ver todas)", diffs.len() - 4))
+                                RichText::new(format!("... +{} chaves/entradas (clique em Gravar para ver todas)", diffs.len() - 2))
                                     .size(10.5)
                                     .monospace()
                                     .color(TEXT_MUTED),

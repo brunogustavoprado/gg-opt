@@ -1,17 +1,16 @@
-use crate::icons::{draw_icon, IconKind};
+use crate::icons::IconKind;
 use crate::panels::risk_color;
 use crate::theme::{
-    ACCENT_PRIMARY, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BORDER_HAIRLINE,
-    BORDER_STRONG, STATUS_DANGER, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    ACCENT_PRIMARY, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BG_TITLEBAR,
+    BORDER_HAIRLINE, BORDER_STRONG, STATUS_DANGER, STATUS_OK, STATUS_WARN, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::widgets::{
-    badge, card, card_accent, danger_button, hero_header, inset_box, modal_scrim, pill_toggle,
-    primary_button, radial_gauge, score_bar, segmented_bar, sidebar_group_label,
-    sidebar_nav_item, subtle_button,
+    badge, card, card_accent, custom_titlebar, danger_button, diff_highlight_row, glow_area_chart,
+    glow_radial_gauge, hero_header, inset_box, modal_scrim, pill_toggle, primary_button, score_bar,
+    segmented_bar, sidebar_group_label, sidebar_nav_item, subtle_button,
 };
 use egui::{Align, Color32, Layout, Margin, RichText, Rounding, ScrollArea, Stroke, Ui, Vec2};
-use egui_plot::{Line, Plot, PlotPoints};
 use gg_opt_core::{
     ApplyResult, DiffItem, ProfileTier, RiskLevel, SnapshotEngine, SnapshotSummary, Tweak,
     TweakCategory, TweakState,
@@ -135,6 +134,7 @@ pub struct GgOptApp {
     pub active_execution: Option<ExecutionState>,
     pub applying: bool,
     pub action_logs: Vec<String>,
+    pub show_logs_drawer: bool,
 
     // Dashboard & Daemons
     pub sleep_bench: Option<SleepBenchmarkResult>,
@@ -216,6 +216,7 @@ impl GgOptApp {
             active_execution: None,
             applying: false,
             action_logs: vec!["Suite carregada com 100 ferramentas nativas.".into()],
+            show_logs_drawer: false,
             sleep_bench: None,
             islc_threshold_mb: cfg.islc_threshold_mb,
             watchlist_input: cfg.game_watchlist.join(", "),
@@ -581,77 +582,125 @@ impl eframe::App for GgOptApp {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
-        // Slim Precision Top Bar
-        egui::TopBottomPanel::top("top_bar")
-            .exact_height(50.0)
+        // Custom Frameless Metallic Titlebar
+        let admin_label = if self.sys.is_admin {
+            ("ADMIN", STATUS_OK)
+        } else {
+            ("LEITURA", STATUS_WARN)
+        };
+        let ram_pill = format!("{} GB RAM", self.sys.total_ram_gb);
+        let os_pill = format!(
+            "Win{} {}",
+            if self.sys.is_win11 { "11" } else { "10" },
+            self.sys.os_build
+        );
+        let gpu_pill = self.sys.gpu_vendor.label().to_string();
+        let pills: Vec<(&str, Color32)> = vec![
+            (admin_label.0, admin_label.1),
+            (&gpu_pill, TEXT_SECONDARY),
+            (&ram_pill, TEXT_SECONDARY),
+            (&os_pill, TEXT_SECONDARY),
+        ];
+        custom_titlebar(ctx, "GG-OPT", &pills);
+
+        // Compact Bottom Status Bar + Collapsible Activity Drawer
+        let latest_log = self
+            .action_logs
+            .last()
+            .map(String::as_str)
+            .unwrap_or("Pronto.");
+        let log_count = self.action_logs.len();
+        let form_str = if self.sys.is_laptop {
+            "Notebook"
+        } else {
+            "Desktop"
+        };
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(28.0)
             .frame(
                 egui::Frame::none()
-                    .fill(BG_SIDEBAR)
+                    .fill(BG_TITLEBAR)
                     .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(Margin::symmetric(16.0, 0.0)),
+                    .inner_margin(Margin::symmetric(14.0, 0.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        icon_rect,
-                        Rounding::same(6.0),
-                        Color32::from_rgba_unmultiplied(
-                            ACCENT_PRIMARY.r(),
-                            ACCENT_PRIMARY.g(),
-                            ACCENT_PRIMARY.b(),
-                            35,
-                        ),
-                    );
-                    draw_icon(
-                        ui.painter(),
-                        icon_rect.center(),
-                        15.0,
-                        IconKind::Bolt,
-                        ACCENT_PRIMARY,
-                    );
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                    if ui.is_rect_visible(dot_rect) {
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 3.0_f32, STATUS_OK);
+                    }
                     ui.label(
-                        RichText::new("GG-OPT")
-                            .size(17.0)
-                            .strong()
-                            .color(TEXT_PRIMARY),
+                        RichText::new(latest_log)
+                            .size(11.0)
+                            .monospace()
+                            .color(TEXT_SECONDARY),
                     );
-                    badge(ui, "3.2", ACCENT_PRIMARY);
-
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.sys.is_admin {
-                            badge(ui, "ADMIN", STATUS_OK);
+                        let toggle_txt = if self.show_logs_drawer {
+                            format!("Ocultar Logs ({log_count})")
                         } else {
-                            badge(ui, "SOMENTE LEITURA", STATUS_WARN);
+                            format!("Logs ({log_count})")
+                        };
+                        if subtle_button(ui, &toggle_txt).clicked() {
+                            self.show_logs_drawer = !self.show_logs_drawer;
                         }
-                        badge(
-                            ui,
-                            if self.sys.is_laptop { "Notebook" } else { "Desktop" },
-                            TEXT_SECONDARY,
-                        );
-                        badge(ui, self.sys.gpu_vendor.label(), TEXT_SECONDARY);
-                        badge(ui, &format!("{} GB RAM", self.sys.total_ram_gb), TEXT_SECONDARY);
-                        badge(
-                            ui,
-                            &format!(
-                                "Win{} {}",
-                                if self.sys.is_win11 { "11" } else { "10" },
-                                self.sys.os_build
-                            ),
-                            TEXT_SECONDARY,
+                        ui.label(
+                            RichText::new(format!("v3.3  ·  {form_str}"))
+                                .size(10.5)
+                                .color(TEXT_MUTED),
                         );
                     });
                 });
             });
 
-        // Grouped Left Sidebar
+        if self.show_logs_drawer {
+            egui::TopBottomPanel::bottom("logs_drawer")
+                .exact_height(138.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(BG_SIDEBAR)
+                        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                        .inner_margin(Margin::symmetric(14.0, 8.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("REGISTRO DE ATIVIDADE")
+                                .size(10.5)
+                                .strong()
+                                .color(TEXT_MUTED),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if subtle_button(ui, "Limpar").clicked() {
+                                self.action_logs.clear();
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    inset_box(ui, |ui| {
+                        ScrollArea::vertical().max_height(88.0).show(ui, |ui| {
+                            for line in self.action_logs.iter().rev().take(40) {
+                                ui.label(
+                                    RichText::new(line)
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(TEXT_SECONDARY),
+                                );
+                            }
+                        });
+                    });
+                });
+        }
+
+        // Calm Slim Left Sidebar (216px)
         egui::SidePanel::left("sidebar")
-            .exact_width(246.0)
+            .exact_width(216.0)
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(Margin::symmetric(12.0, 12.0)),
+                    .inner_margin(Margin::symmetric(10.0, 12.0)),
             )
             .show(ctx, |ui| {
                 let (score_pct, applied, total) = self.optimization_score_pct();
@@ -659,7 +708,7 @@ impl eframe::App for GgOptApp {
                     score_bar(ui, score_pct, &format!("Otimização ({applied}/{total})"));
                 });
 
-                ScrollArea::vertical().max_height(ui.available_height() - 165.0).show(ui, |ui| {
+                ScrollArea::vertical().show(ui, |ui| {
                     sidebar_group_label(ui, "VISÃO GERAL");
                     if sidebar_nav_item(
                         ui,
@@ -780,16 +829,6 @@ impl eframe::App for GgOptApp {
                         self.active_tab = NavTab::Snapshots;
                     }
                 });
-
-                ui.add_space(6.0);
-                ui.label(RichText::new("ATIVIDADE RECENTE").size(10.0).strong().color(TEXT_MUTED));
-                inset_box(ui, |ui| {
-                    ScrollArea::vertical().max_height(115.0).show(ui, |ui| {
-                        for line in self.action_logs.iter().rev().take(12) {
-                            ui.label(RichText::new(line).size(10.5).monospace().color(TEXT_MUTED));
-                        }
-                    });
-                });
             });
 
         // Main Workspace Canvas
@@ -881,7 +920,7 @@ impl eframe::App for GgOptApp {
                         ScrollArea::vertical().max_height(310.0).show(ui, |ui| {
                             for item in &modal.items {
                                 ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.spacing_mut().item_spacing.y = 4.0;
                                     ui.label(
                                         RichText::new(&item.target)
                                             .size(11.5)
@@ -889,20 +928,10 @@ impl eframe::App for GgOptApp {
                                             .monospace()
                                             .color(TEXT_PRIMARY),
                                     );
-                                    ui.label(
-                                        RichText::new(format!("  - {}", item.before))
-                                            .size(11.0)
-                                            .monospace()
-                                            .color(STATUS_DANGER),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("  + {}", item.after))
-                                            .size(11.0)
-                                            .monospace()
-                                            .color(STATUS_OK),
-                                    );
+                                    diff_highlight_row(ui, false, &item.before);
+                                    diff_highlight_row(ui, true, &item.after);
                                 });
-                                ui.separator();
+                                ui.add_space(6.0);
                             }
                         });
                     });
@@ -1036,7 +1065,7 @@ impl GgOptApp {
                 hero_header(
                     ui,
                     IconKind::Dashboard,
-                    "Cockpit de Performance",
+                    "Performance & Telemetria",
                     &self.sys.cpu_name,
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1045,87 +1074,92 @@ impl GgOptApp {
                     } else {
                         badge(ui, "Game Boost em espera", TEXT_MUTED);
                     }
+                    badge(
+                        ui,
+                        &format!("Timer {:.3} ms", snap.timer_res_ms),
+                        STATUS_WARN,
+                    );
                 });
             });
 
             ui.add_space(12.0);
 
-            // Top Precision Telemetry Gauges + Quick Stats
-            ui.columns(4, |cols| {
-                let score_col = if score_pct >= 65 {
-                    STATUS_OK
-                } else if score_pct >= 30 {
-                    ACCENT_PRIMARY
-                } else {
-                    STATUS_WARN
-                };
-                radial_gauge(
+            // Row 1: 3 Glowing 250° Precision Radial Gauges
+            ui.columns(3, |cols| {
+                glow_radial_gauge(
                     &mut cols[0],
-                    score_pct as f32,
-                    &format!("{score_pct}%"),
-                    "Score do Sistema",
-                    &format!("{applied} de {total} ativas"),
-                    score_col,
-                );
-
-                radial_gauge(
-                    &mut cols[1],
+                    "PROCESSADOR (CPU)",
                     snap.cpu_usage_pct,
                     &format!("{:.0}%", snap.cpu_usage_pct),
-                    "Uso de CPU",
-                    &format!("{} núcleos lógicos", self.sys.cpu_logical_cores),
+                    "UTILIZAÇÃO",
+                    &format!(
+                        "{} núcleos lógicos · {}",
+                        self.sys.cpu_logical_cores,
+                        self.sys.gpu_vendor.label()
+                    ),
                     ACCENT_PRIMARY,
                 );
 
-                radial_gauge(
-                    &mut cols[2],
-                    snap.ram_load_pct as f32,
-                    &format!("{}%", snap.ram_load_pct),
-                    "Memória RAM",
-                    &format!("{:.1} / {:.1} GB", snap.ram_used_gb, snap.ram_total_gb),
-                    STATUS_OK,
+                let score_col = if score_pct >= 65 {
+                    STATUS_OK
+                } else if score_pct >= 30 {
+                    STATUS_OK
+                } else {
+                    STATUS_WARN
+                };
+                glow_radial_gauge(
+                    &mut cols[1],
+                    "SCORE DO SISTEMA",
+                    score_pct as f32,
+                    &format!("{score_pct}%"),
+                    "OTIMIZADO",
+                    &format!("{applied} de {total} ferramentas ativas"),
+                    score_col,
                 );
 
-                card(&mut cols[3], |ui| {
-                    ui.label(RichText::new("Kernel & Processos").size(12.0).strong().color(TEXT_SECONDARY));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{:.3} ms", snap.timer_res_ms)).size(22.0).strong().color(STATUS_WARN));
-                    ui.label(RichText::new("Resolução do Timer").size(11.0).color(TEXT_MUTED));
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(format!("{}", snap.process_count)).size(20.0).strong().color(TEXT_PRIMARY));
-                    ui.label(RichText::new(format!("{:.1} GB RAM livre", snap.ram_avail_gb)).size(11.0).color(TEXT_MUTED));
-                });
+                glow_radial_gauge(
+                    &mut cols[2],
+                    "MEMÓRIA RAM",
+                    snap.ram_load_pct as f32,
+                    &format!("{}%", snap.ram_load_pct),
+                    "EM USO",
+                    &format!(
+                        "{:.1} / {:.1} GB ({:.1} GB livre)",
+                        snap.ram_used_gb, snap.ram_total_gb, snap.ram_avail_gb
+                    ),
+                    ACCENT_PRIMARY,
+                );
             });
 
             ui.add_space(12.0);
 
-            // Clean Sparklines
+            // Row 2: 2 Custom-Painted Glowing Area Sparkline Charts
             ui.columns(2, |cols| {
-                card(&mut cols[0], |ui| {
-                    ui.label(RichText::new("Carga de CPU (%)").size(12.5).strong().color(TEXT_SECONDARY));
-                    let pts: PlotPoints = snap.history_cpu.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
-                    Plot::new("cpu_plot_v3")
-                        .height(108.0)
-                        .include_y(0.0)
-                        .include_y(100.0)
-                        .show_axes([false, true])
-                        .show(ui, |plot_ui| {
-                            plot_ui.line(Line::new(pts).width(1.8_f32).color(ACCENT_PRIMARY));
-                        });
-                });
+                let cpu_vals: Vec<f64> = snap.history_cpu.iter().copied().collect();
+                let cpu_now = format!("{:.0}% ATUAL", snap.cpu_usage_pct);
+                let proc_lbl = format!("{} PROCESSOS", snap.process_count);
+                glow_area_chart(
+                    &mut cols[0],
+                    "Carga de CPU (%)",
+                    &[(&cpu_now, ACCENT_PRIMARY), (&proc_lbl, TEXT_SECONDARY)],
+                    &cpu_vals,
+                    100.0,
+                    ACCENT_PRIMARY,
+                    148.0,
+                );
 
-                card(&mut cols[1], |ui| {
-                    ui.label(RichText::new("Pressão de Memória (%)").size(12.5).strong().color(TEXT_SECONDARY));
-                    let pts: PlotPoints = snap.history_ram.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
-                    Plot::new("ram_plot_v3")
-                        .height(108.0)
-                        .include_y(0.0)
-                        .include_y(100.0)
-                        .show_axes([false, true])
-                        .show(ui, |plot_ui| {
-                            plot_ui.line(Line::new(pts).width(1.8_f32).color(STATUS_OK));
-                        });
-                });
+                let ram_vals: Vec<f64> = snap.history_ram.iter().copied().collect();
+                let ram_now = format!("{}% USO", snap.ram_load_pct);
+                let tmr_lbl = format!("{:.3} ms TIMER", snap.timer_res_ms);
+                glow_area_chart(
+                    &mut cols[1],
+                    "Pressão de Memória (%)",
+                    &[(&ram_now, STATUS_OK), (&tmr_lbl, STATUS_WARN)],
+                    &ram_vals,
+                    100.0,
+                    STATUS_OK,
+                    148.0,
+                );
             });
 
             ui.add_space(12.0);

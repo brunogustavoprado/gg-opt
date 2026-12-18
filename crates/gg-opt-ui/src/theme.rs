@@ -3,6 +3,7 @@ use egui::{Color32, FontData, FontDefinitions, FontFamily, Margin, Rounding, Str
 // "Carbon & Precision" Palette — Linear / Raycast inspired matte dark surface system
 pub const BG_CANVAS: Color32 = Color32::from_rgb(14, 15, 18);
 pub const BG_SIDEBAR: Color32 = Color32::from_rgb(19, 21, 26);
+pub const BG_TITLEBAR: Color32 = Color32::from_rgb(20, 22, 28);
 pub const BG_SURFACE: Color32 = Color32::from_rgb(24, 27, 34);
 pub const BG_SURFACE_ALT: Color32 = Color32::from_rgb(29, 33, 42);
 pub const BG_INSET: Color32 = Color32::from_rgb(11, 13, 17);
@@ -10,6 +11,7 @@ pub const BG_HOVER: Color32 = Color32::from_rgb(35, 39, 50);
 
 pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(38, 42, 53);
 pub const BORDER_STRONG: Color32 = Color32::from_rgb(56, 62, 78);
+pub const BORDER_TOP_SHEEN: Color32 = Color32::from_rgb(64, 70, 86);
 
 pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(94, 114, 255); // Electric Cobalt
 pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(118, 135, 255);
