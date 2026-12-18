@@ -3,6 +3,7 @@ pub mod gaming;
 pub mod icons;
 pub mod overlay;
 pub mod panels;
+pub mod speake;
 pub mod theme;
 pub mod widgets;
 

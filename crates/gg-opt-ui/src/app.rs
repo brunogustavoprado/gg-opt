@@ -1,6 +1,7 @@
 use crate::icons::IconKind;
 use crate::overlay::{close_mangohud_viewport, show_mangohud_viewport, OverlayConfig};
 use crate::panels::risk_color;
+use crate::speake::{render_speake_workspace, SpeakeUiState};
 use crate::theme::{
     ACCENT_PRIMARY, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BG_TITLEBAR,
     BORDER_HAIRLINE, BORDER_STRONG, STATUS_DANGER, STATUS_OK, STATUS_WARN, TEXT_MUTED,
@@ -42,6 +43,7 @@ use gg_opt_win32::process::{
     kill_explorer, launch_explorer, list_processes_detailed, DetailedProcess,
 };
 use gg_opt_win32::restore::create_restore_point;
+use gg_opt_win32::speake::{CallState, SpeakeService};
 use gg_opt_win32::tray::{SystemTrayService, TrayAction};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,6 +55,7 @@ use std::time::{Duration, Instant};
 pub enum AppMode {
     Optimization,
     Gaming,
+    Speake,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +262,8 @@ pub struct GgOptApp {
     pub last_fg_check: Instant,
     pub cached_fg_game: Option<String>,
     pub tray: SystemTrayService,
+    pub speake: SpeakeService,
+    pub speake_ui: SpeakeUiState,
     pub force_quit: bool,
 }
 
@@ -267,6 +272,10 @@ impl GgOptApp {
         let wake_ctx = ctx.clone();
         let tray = SystemTrayService::start(Box::new(move || {
             wake_ctx.request_repaint();
+        }));
+        let speake_wake = ctx.clone();
+        let speake = SpeakeService::start(Box::new(move || {
+            speake_wake.request_repaint();
         }));
         let overlay_visible_flag = Arc::new(AtomicBool::new(false));
         let pacer_flag = Arc::clone(&overlay_visible_flag);
@@ -398,6 +407,8 @@ impl GgOptApp {
             last_fg_check: Instant::now() - Duration::from_secs(5),
             cached_fg_game: None,
             tray,
+            speake,
+            speake_ui: SpeakeUiState::default(),
             force_quit: false,
         };
         app.refresh_running_exes();
@@ -862,7 +873,14 @@ impl eframe::App for GgOptApp {
         self.overlay_visible_flag
             .store(should_show_hud, Ordering::Relaxed);
 
-        if should_show_hud {
+        let speake_snap = self.speake.snapshot();
+        let speake_live = self.app_mode == AppMode::Speake
+            || speake_snap.mic_test_active
+            || !matches!(speake_snap.call_state, CallState::Idle);
+        self.speake
+            .set_meter_active(self.app_mode == AppMode::Speake && self.speake_ui.show_voice_settings);
+
+        if should_show_hud || speake_live {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.applying
             || self.gpu_watchdog.is_some()
@@ -878,20 +896,21 @@ impl eframe::App for GgOptApp {
             ctx.request_repaint_after(Duration::from_millis(160));
         }
 
-        // Clean Steam-Style Top Mode Bar (`OTIMIZAÇÃO` | `GAMING`)
+        // Clean Steam-Style Top Mode Bar (`OTIMIZAÇÃO` | `GAMING` | `SPEAKE`)
         let mut mode_idx = match self.app_mode {
             AppMode::Optimization => 0,
             AppMode::Gaming => 1,
+            AppMode::Speake => 2,
         };
-        if steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING"]) {
+        if steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING", "SPEAKE"]) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.action_logs
                 .push("GG-OPT minimizado para a Bandeja do Sistema.".into());
         }
-        self.app_mode = if mode_idx == 1 {
-            AppMode::Gaming
-        } else {
-            AppMode::Optimization
+        self.app_mode = match mode_idx {
+            1 => AppMode::Gaming,
+            2 => AppMode::Speake,
+            _ => AppMode::Optimization,
         };
 
         // Render Floating MangoHud Overlay only when enabled AND (not restricted OR foreground game active)
@@ -1001,6 +1020,9 @@ impl eframe::App for GgOptApp {
         match self.app_mode {
             AppMode::Gaming => {
                 self.render_gaming_workspace(ctx);
+            }
+            AppMode::Speake => {
+                render_speake_workspace(ctx, &self.speake, &mut self.speake_ui);
             }
             AppMode::Optimization => {
                 // Calm Slim Left Sidebar (216px)
