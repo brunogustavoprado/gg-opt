@@ -284,11 +284,12 @@ pub fn compute_fps_metrics(frame_deltas_ms: &[f32]) -> (f32, f32, f32) {
     (avg_fps, low_1pct_fps, latest_ms)
 }
 
-/// Applies real stutter/freeze decay when no Present/frame event arrived within `stall_elapsed_ms`.
+/// Applies stall/freeze decay only when no Present/frame event arrives across >2.2s
+/// (exceeds Windows ETW's 1-second kernel buffer flush cadence so steady FPS never oscillates to 1).
 pub fn compute_fps_with_stall_decay(frame_deltas_ms: &[f32], stall_elapsed_ms: f32) -> (f32, f32, f32) {
     let (mut fps, mut low1, mut cur_ms) = compute_fps_metrics(frame_deltas_ms);
-    if stall_elapsed_ms > 220.0 {
-        if stall_elapsed_ms >= 2500.0 {
+    if stall_elapsed_ms > 2200.0 {
+        if stall_elapsed_ms >= 3500.0 {
             return (0.0, 0.0, stall_elapsed_ms.min(999.9));
         }
         let stall_fps = (1000.0 / stall_elapsed_ms).clamp(0.0, 2000.0);
@@ -369,6 +370,7 @@ struct EtwFramesInner {
     active_pid: u32,
     last_qpc: i64,
     last_present: Option<Instant>,
+    seq: u64,
     deltas: VecDeque<(Instant, f32)>,
 }
 
@@ -387,7 +389,8 @@ impl FpsTrackerService {
                 active_pid: 0,
                 last_qpc: 0,
                 last_present: None,
-                deltas: VecDeque::with_capacity(180),
+                seq: 0,
+                deltas: VecDeque::with_capacity(240),
             }),
         });
 
@@ -538,10 +541,11 @@ fn run_dxgi_etw_consumer(
             if g.last_qpc > 0 && qpc > g.last_qpc {
                 let delta_ms = ((qpc - g.last_qpc) as f64 * 1000.0 / state.qpc_freq) as f32;
                 if (0.25..=3000.0).contains(&delta_ms) {
-                    if g.deltas.len() >= 180 {
+                    if g.deltas.len() >= 240 {
                         g.deltas.pop_front();
                     }
                     g.deltas.push_back((now, delta_ms));
+                    g.seq = g.seq.wrapping_add(1);
                 }
             }
             g.last_qpc = qpc;
@@ -572,10 +576,11 @@ fn run_dxgi_etw_consumer(
         props.Wnode.BufferSize = prop_size as u32;
         props.Wnode.ClientContext = 1; // QPC timestamps
         props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-        props.BufferSize = 64;
+        props.BufferSize = 8; // Small 8KB buffers flush quickly across kernel ETW boundaries
         props.MinimumBuffers = 2;
         props.MaximumBuffers = 16;
         props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        props.FlushTimer = 1;
         props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
 
         let mut sess_handle = CONTROLTRACE_HANDLE { Value: 0 };
@@ -663,6 +668,7 @@ fn run_fps_loop(
         let mut last_dwm_present = Instant::now();
         let mut dwm_deltas: VecDeque<f32> = VecDeque::with_capacity(90);
         let mut last_publish = Instant::now();
+        let mut last_etw_seq = 0u64;
 
         while !stop_bg.load(Ordering::Relaxed) {
             let pid = target_pid.load(Ordering::Relaxed);
@@ -704,23 +710,31 @@ fn run_fps_loop(
                 last_publish = Instant::now();
 
                 // Prefer real per-game DXGI/D3D9 ETW Present timings when targeted and active
+                let mut new_etw_samples: Vec<f32> = Vec::new();
+                let mut etw_stall_ms = 0.0_f32;
                 let etw_metrics = if pid != 0 {
                     etw_state.inner.lock().ok().and_then(|mut g| {
                         let now = Instant::now();
                         while let Some((ts, _)) = g.deltas.front() {
-                            if g.deltas.len() > 8 && now.duration_since(*ts) > Duration::from_millis(900) {
+                            if g.deltas.len() > 8 && now.duration_since(*ts) > Duration::from_millis(1800) {
                                 g.deltas.pop_front();
                             } else {
                                 break;
                             }
                         }
                         if g.active_pid == pid && !g.deltas.is_empty() {
+                            let new_cnt = (g.seq.wrapping_sub(last_etw_seq) as usize).min(g.deltas.len());
+                            if new_cnt > 0 {
+                                let skip = g.deltas.len().saturating_sub(new_cnt);
+                                new_etw_samples.extend(g.deltas.iter().skip(skip).map(|(_, ms)| *ms));
+                                last_etw_seq = g.seq;
+                            }
                             let slice: Vec<f32> = g.deltas.iter().map(|(_, ms)| *ms).collect();
-                            let stall_ms = g
+                            etw_stall_ms = g
                                 .last_present
                                 .map(|lp| lp.elapsed().as_secs_f32() * 1000.0)
                                 .unwrap_or(0.0);
-                            Some(compute_fps_with_stall_decay(&slice, stall_ms))
+                            Some(compute_fps_with_stall_decay(&slice, etw_stall_ms))
                         } else {
                             None
                         }
@@ -743,7 +757,20 @@ fn run_fps_loop(
                     g.fps_1pct_low = low1;
                     g.frametime_ms = cur_ms;
                     g.source = source;
-                    if cur_ms > 0.1 {
+                    if source == FpsSource::DxgiEtw {
+                        for ms in new_etw_samples {
+                            if g.history_ms.len() >= 72 {
+                                g.history_ms.pop_front();
+                            }
+                            g.history_ms.push_back(ms);
+                        }
+                        if etw_stall_ms > 2200.0 && cur_ms > 0.1 {
+                            if g.history_ms.len() >= 72 {
+                                g.history_ms.pop_front();
+                            }
+                            g.history_ms.push_back(cur_ms);
+                        }
+                    } else if cur_ms > 0.1 {
                         if g.history_ms.len() >= 72 {
                             g.history_ms.pop_front();
                         }
@@ -802,12 +829,18 @@ mod tests {
     #[test]
     fn stutter_decay_drops_fps_when_presents_stall() {
         let frames = vec![8.33_f32; 30]; // ~120 FPS normal
-        let (fps_500, low_500, ms_500) = compute_fps_with_stall_decay(&frames, 500.0);
-        assert!((fps_500 - 2.0).abs() < 0.05);
-        assert!((low_500 - 2.0).abs() < 0.05);
-        assert!((ms_500 - 500.0).abs() < 0.05);
+        // Normal 1s ETW kernel buffer flush latency (~950ms) must NOT drop steady FPS to 1
+        let (fps_batch, _, _) = compute_fps_with_stall_decay(&frames, 950.0);
+        assert!(fps_batch > 115.0);
 
-        let (fps_freeze, _, _) = compute_fps_with_stall_decay(&frames, 3000.0);
+        // Genuine 2.5s stall drops smoothly
+        let (fps_stall, low_stall, ms_stall) = compute_fps_with_stall_decay(&frames, 2500.0);
+        assert!((fps_stall - 0.4).abs() < 0.05);
+        assert!((low_stall - 0.4).abs() < 0.05);
+        assert!((ms_stall - 2500.0).abs() < 0.05);
+
+        // Full >3.5s freeze reports 0 FPS
+        let (fps_freeze, _, _) = compute_fps_with_stall_decay(&frames, 3600.0);
         assert_eq!(fps_freeze, 0.0);
     }
 }
