@@ -15,6 +15,7 @@ pub mod restore;
 pub mod services;
 pub mod speake;
 pub mod tray;
+pub mod updater;
 
 use thiserror::Error;
 

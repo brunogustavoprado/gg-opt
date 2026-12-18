@@ -11,6 +11,7 @@ use crate::widgets::{
     badge, card, card_accent, danger_button, diff_highlight_row, glow_area_chart,
     glow_radial_gauge, hero_header, inset_box, modal_scrim, pill_toggle, primary_button, score_bar,
     segmented_bar, sidebar_group_label, sidebar_nav_item, steam_mode_titlebar, subtle_button,
+    TitlebarUpdateVisual,
 };
 use egui::{Align, Color32, Layout, Margin, RichText, Rounding, ScrollArea, Stroke, Ui, Vec2};
 use gg_opt_core::{
@@ -45,6 +46,10 @@ use gg_opt_win32::process::{
 use gg_opt_win32::restore::create_restore_point;
 use gg_opt_win32::speake::{CallState, SpeakeService};
 use gg_opt_win32::tray::{SystemTrayService, TrayAction};
+use gg_opt_win32::updater::{
+    check_github_update, open_url_in_browser, UpdateCheckResult, GITHUB_REPO_URL, LOCAL_GIT_SHA,
+    LOCAL_VERSION,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -159,6 +164,13 @@ pub struct ExecutionState {
     pub rx: Receiver<ApplyEvent>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateUiStatus {
+    Idle,
+    Checking,
+    Result(UpdateCheckResult),
+}
+
 pub struct GgOptApp {
     pub sys: SystemContext,
     pub telemetry: TelemetryService,
@@ -266,6 +278,9 @@ pub struct GgOptApp {
     pub speake_ui: SpeakeUiState,
     pub force_quit: bool,
     pub window_hidden: bool,
+    pub update_status: UpdateUiStatus,
+    pub update_rx: Option<Receiver<UpdateCheckResult>>,
+    pub show_update_popup: bool,
 }
 
 impl GgOptApp {
@@ -412,6 +427,9 @@ impl GgOptApp {
             speake_ui: SpeakeUiState::default(),
             force_quit: false,
             window_hidden: false,
+            update_status: UpdateUiStatus::Idle,
+            update_rx: None,
+            show_update_popup: false,
         };
         app.refresh_running_exes();
         app.refresh_states();
@@ -785,6 +803,39 @@ impl GgOptApp {
                 }
             }
         }
+
+        let upd_res = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = upd_res {
+            let log_msg = match &res {
+                UpdateCheckResult::UpToDate { remote_sha, .. } => {
+                    format!("GG-OPT atualizado (commit {remote_sha} no GitHub).")
+                }
+                UpdateCheckResult::UpdateAvailable {
+                    local_sha,
+                    remote_sha,
+                    ..
+                } => format!(
+                    "Nova versão no GitHub: {remote_sha} (local: {local_sha})."
+                ),
+                UpdateCheckResult::Error(e) => format!("Verificação GitHub: {e}"),
+            };
+            self.action_logs.push(log_msg);
+            self.update_status = UpdateUiStatus::Result(res);
+            self.update_rx = None;
+        }
+    }
+
+    pub fn start_update_check(&mut self) {
+        if matches!(self.update_status, UpdateUiStatus::Checking) {
+            return;
+        }
+        self.update_status = UpdateUiStatus::Checking;
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = check_github_update();
+            let _ = tx.send(res);
+        });
     }
 }
 
@@ -892,6 +943,7 @@ impl eframe::App for GgOptApp {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.applying
             || self.gpu_watchdog.is_some()
+            || matches!(self.update_status, UpdateUiStatus::Checking)
             || self
                 .gpu_stability_test
                 .as_ref()
@@ -910,7 +962,47 @@ impl eframe::App for GgOptApp {
             AppMode::Gaming => 1,
             AppMode::Speake => 2,
         };
-        if steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING", "SPEAKE"]) {
+        let (upd_visual, upd_tooltip) = match &self.update_status {
+            UpdateUiStatus::Idle => (
+                TitlebarUpdateVisual::Idle,
+                format!("Verificar atualizações no GitHub (v{LOCAL_VERSION} · {LOCAL_GIT_SHA})"),
+            ),
+            UpdateUiStatus::Checking => (
+                TitlebarUpdateVisual::Checking,
+                "Verificando atualizações no GitHub...".to_string(),
+            ),
+            UpdateUiStatus::Result(UpdateCheckResult::UpToDate { remote_sha, .. }) => (
+                TitlebarUpdateVisual::UpToDate,
+                format!("Atualizado com o GitHub ({remote_sha})"),
+            ),
+            UpdateUiStatus::Result(UpdateCheckResult::UpdateAvailable { remote_sha, .. }) => (
+                TitlebarUpdateVisual::UpdateAvailable,
+                format!("Atualização disponível no GitHub ({remote_sha}) — clique para ver"),
+            ),
+            UpdateUiStatus::Result(UpdateCheckResult::Error(err)) => {
+                (TitlebarUpdateVisual::Error, format!("Erro ao verificar: {err}"))
+            }
+        };
+        let tb = steam_mode_titlebar(
+            ctx,
+            &mut mode_idx,
+            &["OTIMIZAÇÃO", "GAMING", "SPEAKE"],
+            upd_visual,
+            &upd_tooltip,
+        );
+        if tb.update_clicked {
+            let needs_check = matches!(
+                self.update_status,
+                UpdateUiStatus::Idle | UpdateUiStatus::Result(UpdateCheckResult::Error(_))
+            );
+            if needs_check {
+                self.show_update_popup = true;
+                self.start_update_check();
+            } else {
+                self.show_update_popup = !self.show_update_popup;
+            }
+        }
+        if tb.close_clicked {
             self.window_hidden = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             let msg = if self.speake.is_in_call() {
@@ -1217,6 +1309,127 @@ impl eframe::App for GgOptApp {
             || self.active_execution.is_some();
         if has_modal {
             modal_scrim(ctx);
+        }
+
+        // Floating GitHub Update Checker Popup
+        if self.show_update_popup {
+            egui::Area::new(egui::Id::new("github_update_popup"))
+                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-14.0, 52.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::same(14.0))
+                        .show(ui, |ui| {
+                            ui.set_width(330.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Atualização · GitHub")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    badge(
+                                        ui,
+                                        &format!("v{LOCAL_VERSION} · {LOCAL_GIT_SHA}"),
+                                        TEXT_MUTED,
+                                    );
+                                });
+                            });
+                            ui.add_space(8.0);
+
+                            let mut target_url = GITHUB_REPO_URL.to_string();
+                            inset_box(ui, |ui| match &self.update_status {
+                                UpdateUiStatus::Idle => {
+                                    ui.label(
+                                        RichText::new(
+                                            "Clique em \"Verificar agora\" para consultar o branch main.",
+                                        )
+                                        .size(12.0)
+                                        .color(TEXT_SECONDARY),
+                                    );
+                                }
+                                UpdateUiStatus::Checking => {
+                                    ui.label(
+                                        RichText::new("Consultando branch main no GitHub...")
+                                            .size(12.0)
+                                            .color(ACCENT_PRIMARY),
+                                    );
+                                }
+                                UpdateUiStatus::Result(UpdateCheckResult::UpToDate {
+                                    remote_sha,
+                                    commit_message,
+                                    ..
+                                }) => {
+                                    ui.label(
+                                        RichText::new("Você já está na versão mais recente!")
+                                            .size(12.5)
+                                            .strong()
+                                            .color(STATUS_OK),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!("{remote_sha} · {commit_message}"))
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(TEXT_SECONDARY),
+                                    );
+                                }
+                                UpdateUiStatus::Result(UpdateCheckResult::UpdateAvailable {
+                                    remote_sha,
+                                    commit_message,
+                                    html_url,
+                                    ..
+                                }) => {
+                                    target_url = html_url.clone();
+                                    ui.label(
+                                        RichText::new("Nova atualização disponível no GitHub!")
+                                            .size(12.5)
+                                            .strong()
+                                            .color(STATUS_WARN),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Novo commit: {remote_sha} · {commit_message}"
+                                        ))
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(TEXT_SECONDARY),
+                                    );
+                                }
+                                UpdateUiStatus::Result(UpdateCheckResult::Error(err)) => {
+                                    ui.label(
+                                        RichText::new(err)
+                                            .size(11.5)
+                                            .color(STATUS_DANGER),
+                                    );
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                let is_checking =
+                                    matches!(self.update_status, UpdateUiStatus::Checking);
+                                ui.add_enabled_ui(!is_checking, |ui| {
+                                    if primary_button(ui, "Verificar agora").clicked() {
+                                        self.start_update_check();
+                                    }
+                                });
+                                if subtle_button(ui, "Abrir GitHub").clicked() {
+                                    open_url_in_browser(&target_url);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if subtle_button(ui, "Fechar").clicked() {
+                                        self.show_update_popup = false;
+                                    }
+                                });
+                            });
+                        });
+                });
         }
 
         // 15s GPU Overclock Watchdog Modal

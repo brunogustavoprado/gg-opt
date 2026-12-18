@@ -1426,6 +1426,23 @@ mod win_http {
     }
 }
 
+pub(crate) fn winhttp_request(
+    method: &str,
+    full_url: &str,
+    extra_headers: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    #[cfg(windows)]
+    {
+        win_http::request(method, full_url, extra_headers, body)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (method, full_url, extra_headers, body);
+        Err("WinHTTP disponível apenas no Windows".into())
+    }
+}
+
 fn url_encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for b in s.bytes() {

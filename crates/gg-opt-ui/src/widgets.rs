@@ -305,13 +305,31 @@ pub fn segmented_bar<T: Copy + PartialEq>(
     changed
 }
 
-/// Steam-style frameless titlebar with clean top mode switcher (`OTIMIZAÇÃO` | `GAMING`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitlebarUpdateVisual {
+    Idle,
+    Checking,
+    UpToDate,
+    UpdateAvailable,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TitlebarActions {
+    pub close_clicked: bool,
+    pub update_clicked: bool,
+}
+
+/// Steam-style frameless titlebar with clean top mode switcher (`OTIMIZAÇÃO` | `GAMING` | `SPEAKE`)
+/// and right-aligned GitHub update checker + window controls.
 pub fn steam_mode_titlebar(
     ctx: &egui::Context,
     active_idx: &mut usize,
     modes: &[&str],
-) -> bool {
-    let mut close_clicked = false;
+    update_visual: TitlebarUpdateVisual,
+    update_tooltip: &str,
+) -> TitlebarActions {
+    let mut actions = TitlebarActions::default();
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     egui::TopBottomPanel::top("custom_titlebar")
@@ -414,7 +432,7 @@ pub fn steam_mode_titlebar(
                 }
 
                 // Draggable spacer
-                let controls_w = 104.0_f32;
+                let controls_w = 140.0_f32;
                 let drag_w = (ui.available_width() - controls_w).max(24.0_f32);
                 let (_drag_rect, drag_resp) =
                     ui.allocate_exact_size(Vec2::new(drag_w, 40.0), Sense::click_and_drag());
@@ -461,7 +479,7 @@ pub fn steam_mode_titlebar(
                         );
                     }
                     if close_resp.clicked() {
-                        close_clicked = true;
+                        actions.close_clicked = true;
                     }
 
                     // Maximize (□)
@@ -510,11 +528,99 @@ pub fn steam_mode_titlebar(
                     if min_resp.clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
+
+                    // GitHub Update Check icon button
+                    let (upd_rect, upd_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                    if ui.is_rect_visible(upd_rect) {
+                        let base_col = match update_visual {
+                            TitlebarUpdateVisual::Idle => TEXT_SECONDARY,
+                            TitlebarUpdateVisual::Checking => ACCENT_PRIMARY,
+                            TitlebarUpdateVisual::UpToDate => STATUS_OK,
+                            TitlebarUpdateVisual::UpdateAvailable => STATUS_WARN,
+                            TitlebarUpdateVisual::Error => STATUS_DANGER,
+                        };
+                        let col = if upd_resp.hovered() {
+                            if update_visual == TitlebarUpdateVisual::Idle {
+                                TEXT_PRIMARY
+                            } else {
+                                base_col
+                            }
+                        } else {
+                            base_col
+                        };
+                        let bg = if upd_resp.hovered() {
+                            BG_HOVER
+                        } else if update_visual == TitlebarUpdateVisual::UpdateAvailable {
+                            Color32::from_rgba_unmultiplied(
+                                STATUS_WARN.r(),
+                                STATUS_WARN.g(),
+                                STATUS_WARN.b(),
+                                28,
+                            )
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        if bg != Color32::TRANSPARENT {
+                            ui.painter().rect_filled(upd_rect, Rounding::same(5.0), bg);
+                        }
+
+                        // Circular refresh arc + arrowhead
+                        let center = upd_rect.center();
+                        let radius = 5.3_f32;
+                        let rot = if update_visual == TitlebarUpdateVisual::Checking {
+                            ctx.input(|i| (i.time as f32) * 5.2_f32)
+                        } else {
+                            -0.65_f32
+                        };
+                        let sweep = std::f32::consts::PI * 1.48_f32;
+                        let steps = 16usize;
+                        let pts: Vec<Pos2> = (0..=steps)
+                            .map(|k| {
+                                let a = rot + sweep * (k as f32 / steps as f32);
+                                Pos2::new(center.x + a.cos() * radius, center.y + a.sin() * radius)
+                            })
+                            .collect();
+                        ui.painter()
+                            .add(egui::Shape::line(pts, Stroke::new(1.35_f32, col)));
+
+                        let end_a = rot + sweep;
+                        let tip = Pos2::new(
+                            center.x + end_a.cos() * radius,
+                            center.y + end_a.sin() * radius,
+                        );
+                        let back_a = end_a - 0.55_f32;
+                        let in_r = radius - 2.3_f32;
+                        let out_r = radius + 2.3_f32;
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                tip,
+                                Pos2::new(
+                                    center.x + back_a.cos() * in_r,
+                                    center.y + back_a.sin() * in_r,
+                                ),
+                                Pos2::new(
+                                    center.x + back_a.cos() * out_r,
+                                    center.y + back_a.sin() * out_r,
+                                ),
+                            ],
+                            col,
+                            Stroke::NONE,
+                        ));
+
+                        if update_visual == TitlebarUpdateVisual::UpdateAvailable {
+                            let dot = Pos2::new(upd_rect.right() - 4.5, upd_rect.top() + 4.5);
+                            ui.painter().circle_filled(dot, 2.5_f32, STATUS_WARN);
+                        }
+                    }
+                    if upd_resp.on_hover_text(update_tooltip).clicked() {
+                        actions.update_clicked = true;
+                    }
                 });
             });
         });
 
-    close_clicked
+    actions
 }
 
 /// 240-degree precision radial arc gauge drawn directly via Painter.
