@@ -165,9 +165,10 @@ impl Default for VoiceConfig {
 
 const DEFAULT_SUPABASE_URL: &str = "https://gzpyombzlkmmzzxpfhgd.supabase.co";
 const DEFAULT_SUPABASE_KEY: &str = "sb_publishable_ryJeFYLb4XmA50UjdV8QrA_lbKSXgOZ";
-const DEFAULT_TURN_SERVER: &str = "free.expressturn.com:3478";
-const DEFAULT_TURN_USER: &str = "000000002113050117";
-const DEFAULT_TURN_PASS: &str = "d1dGtAoSrp6iX0zZ08eUvJyngek=";
+const DEFAULT_TURN_SERVER: &str = "turn.cloudflare.com:3478";
+const DEFAULT_CF_TURN_KEY_ID: &str = "c5f7951bdc7dc315520ebed4d34af8bc";
+const DEFAULT_CF_TURN_API_TOKEN: &str =
+    "5fcbafb4911f35024826aa3d68649213c0bdd67a669bddc0a6b7c22f5331b030";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -177,6 +178,8 @@ pub struct CloudConfig {
     pub turn_server: String,
     pub turn_username: String,
     pub turn_credential: String,
+    pub cf_turn_key_id: String,
+    pub cf_turn_api_token: String,
 }
 
 impl Default for CloudConfig {
@@ -185,8 +188,10 @@ impl Default for CloudConfig {
             supabase_url: DEFAULT_SUPABASE_URL.to_string(),
             supabase_anon_key: DEFAULT_SUPABASE_KEY.to_string(),
             turn_server: DEFAULT_TURN_SERVER.to_string(),
-            turn_username: DEFAULT_TURN_USER.to_string(),
-            turn_credential: DEFAULT_TURN_PASS.to_string(),
+            turn_username: String::new(),
+            turn_credential: String::new(),
+            cf_turn_key_id: DEFAULT_CF_TURN_KEY_ID.to_string(),
+            cf_turn_api_token: DEFAULT_CF_TURN_API_TOKEN.to_string(),
         }
     }
 }
@@ -208,9 +213,107 @@ impl CloudConfig {
         !self.supabase_url.trim().is_empty() && !self.supabase_anon_key.trim().is_empty()
     }
 
-    pub fn is_turn_configured(&self) -> bool {
-        !self.turn_server.trim().is_empty()
+    pub fn is_cf_turn_configured(&self) -> bool {
+        !self.cf_turn_key_id.trim().is_empty() && !self.cf_turn_api_token.trim().is_empty()
     }
+
+    pub fn is_turn_configured(&self) -> bool {
+        self.is_cf_turn_configured() || !self.turn_server.trim().is_empty()
+    }
+}
+
+pub fn parse_cloudflare_turn_response(body: &str) -> Result<(String, String, String), String> {
+    let val: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| format!("JSON inválido do Cloudflare TURN: {e}"))?;
+    let Some(ice) = val.get("iceServers") else {
+        return Err("Resposta Cloudflare sem campo 'iceServers'".into());
+    };
+    let candidates: Vec<&serde_json::Value> = if let Some(arr) = ice.as_array() {
+        arr.iter().collect()
+    } else if ice.is_object() {
+        vec![ice]
+    } else {
+        Vec::new()
+    };
+
+    for entry in candidates {
+        let user = entry
+            .get("username")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let pass = entry
+            .get("credential")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if user.is_empty() || pass.is_empty() {
+            continue;
+        }
+        let mut urls: Vec<&str> = Vec::new();
+        if let Some(arr) = entry.get("urls").and_then(|v| v.as_array()) {
+            for u in arr {
+                if let Some(s) = u.as_str() {
+                    urls.push(s);
+                }
+            }
+        } else if let Some(s) = entry.get("urls").and_then(|v| v.as_str()) {
+            urls.push(s);
+        } else if let Some(s) = entry.get("url").and_then(|v| v.as_str()) {
+            urls.push(s);
+        }
+
+        let pick = urls
+            .iter()
+            .copied()
+            .find(|u| u.starts_with("turn:") && u.contains("transport=udp"))
+            .or_else(|| {
+                urls.iter()
+                    .copied()
+                    .find(|u| u.starts_with("turn:") && !u.contains("transport=tcp"))
+            })
+            .or_else(|| urls.iter().copied().find(|u| u.starts_with("turn:")));
+
+        let host_port = pick
+            .and_then(|u| {
+                let rest = u.strip_prefix("turn:")?;
+                let hp = rest.split('?').next().unwrap_or(rest).trim();
+                if hp.is_empty() { None } else { Some(hp.to_string()) }
+            })
+            .unwrap_or_else(|| DEFAULT_TURN_SERVER.to_string());
+
+        return Ok((host_port, user.to_string(), pass.to_string()));
+    }
+
+    Err("Cloudflare TURN não retornou credenciais válidas".into())
+}
+
+#[cfg(windows)]
+fn fetch_cloudflare_turn_credentials(
+    key_id: &str,
+    api_token: &str,
+) -> Result<(String, String, String), String> {
+    let key = key_id.trim();
+    let tok = api_token.trim();
+    if key.is_empty() || tok.is_empty() {
+        return Err("Cloudflare TURN Key ID ou API Token vazio".into());
+    }
+    let url =
+        format!("https://rtc.live.cloudflare.com/v1/turn/keys/{key}/credentials/generate-ice-servers");
+    let hdrs = format!("Authorization: Bearer {tok}\r\nContent-Type: application/json\r\n");
+    let (status, body) = winhttp_request("POST", &url, &hdrs, Some(r#"{"ttl":86400}"#))?;
+    if !(200..=299).contains(&status) {
+        return Err(format!("HTTP {status} ao gerar credenciais Cloudflare TURN"));
+    }
+    parse_cloudflare_turn_response(&body)
+}
+
+#[cfg(not(windows))]
+fn fetch_cloudflare_turn_credentials(
+    _key_id: &str,
+    _api_token: &str,
+) -> Result<(String, String, String), String> {
+    Err("Cloudflare TURN fetch disponível apenas no Windows".into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,16 +522,21 @@ impl SpeakePersistState {
             st.cloud_cfg.supabase_url = DEFAULT_SUPABASE_URL.to_string();
             st.cloud_cfg.supabase_anon_key = DEFAULT_SUPABASE_KEY.to_string();
         }
-        if st.cloud_cfg.turn_server.trim().is_empty()
-            || st
-                .cloud_cfg
-                .turn_server
-                .trim()
-                .eq_ignore_ascii_case("openrelay.metered.ca:80")
+        let old_srv = st.cloud_cfg.turn_server.trim();
+        if old_srv.is_empty()
+            || old_srv.eq_ignore_ascii_case("openrelay.metered.ca:80")
+            || old_srv.eq_ignore_ascii_case("free.expressturn.com:3478")
         {
             st.cloud_cfg.turn_server = DEFAULT_TURN_SERVER.to_string();
-            st.cloud_cfg.turn_username = DEFAULT_TURN_USER.to_string();
-            st.cloud_cfg.turn_credential = DEFAULT_TURN_PASS.to_string();
+            st.cloud_cfg.turn_username.clear();
+            st.cloud_cfg.turn_credential.clear();
+            if st.cloud_cfg.cf_turn_key_id.trim().is_empty() {
+                st.cloud_cfg.cf_turn_key_id = DEFAULT_CF_TURN_KEY_ID.to_string();
+            }
+            if st.cloud_cfg.cf_turn_api_token.trim().is_empty() {
+                st.cloud_cfg.cf_turn_api_token = DEFAULT_CF_TURN_API_TOKEN.to_string();
+            }
+            need_save = true;
         }
         // Remove legacy friends without a valid Discord-style #Tag
         st.friends.retain(|f| f.tag.contains('#'));
@@ -1027,18 +1135,23 @@ const STUN_BINDING_RESP: u16 = 0x0101;
 const TURN_ALLOCATE_REQ: u16 = 0x0003;
 const TURN_REFRESH_REQ: u16 = 0x0004;
 const TURN_CREATE_PERM_REQ: u16 = 0x0008;
+const TURN_CHANNEL_BIND_REQ: u16 = 0x0009;
 const TURN_SEND_IND: u16 = 0x0016;
 const TURN_DATA_IND: u16 = 0x0017;
 const TURN_ALLOCATE_RESP: u16 = 0x0103;
 const TURN_REFRESH_RESP: u16 = 0x0104;
 const TURN_CREATE_PERM_RESP: u16 = 0x0108;
+const TURN_CHANNEL_BIND_RESP: u16 = 0x0109;
 const TURN_ALLOCATE_ERR: u16 = 0x0113;
 const TURN_REFRESH_ERR: u16 = 0x0114;
 const TURN_CREATE_PERM_ERR: u16 = 0x0118;
+const TURN_CHANNEL_BIND_ERR: u16 = 0x0119;
+const VOICE_CHANNEL_NUM: u16 = 0x4000;
 
 const ATTR_USERNAME: u16 = 0x0006;
 const ATTR_MESSAGE_INTEGRITY: u16 = 0x0008;
 const ATTR_ERROR_CODE: u16 = 0x0009;
+const ATTR_CHANNEL_NUMBER: u16 = 0x000C;
 const ATTR_LIFETIME: u16 = 0x000D;
 const ATTR_XOR_PEER_ADDR: u16 = 0x0012;
 const ATTR_DATA: u16 = 0x0013;
@@ -1181,6 +1294,40 @@ pub fn build_turn_send_indication(tx_id: [u8; 12], peer: SocketAddr, data: &[u8]
     Some(buf)
 }
 
+pub fn build_turn_channel_bind(
+    tx_id: [u8; 12],
+    channel_num: u16,
+    peer: SocketAddr,
+    user: &str,
+    pass: &str,
+    realm: &str,
+    nonce: &str,
+) -> Option<Vec<u8>> {
+    let xor_peer = encode_xor_ipv4(peer)?;
+    let ch = channel_num.to_be_bytes();
+    let mut buf = Vec::with_capacity(180);
+    buf.extend_from_slice(&TURN_CHANNEL_BIND_REQ.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    buf.extend_from_slice(&TURN_COOKIE);
+    buf.extend_from_slice(&tx_id);
+    push_stun_attr(&mut buf, ATTR_CHANNEL_NUMBER, &[ch[0], ch[1], 0, 0]);
+    push_stun_attr(&mut buf, ATTR_XOR_PEER_ADDR, &xor_peer);
+    push_stun_attr(&mut buf, ATTR_USERNAME, user.as_bytes());
+    push_stun_attr(&mut buf, ATTR_REALM, realm.as_bytes());
+    push_stun_attr(&mut buf, ATTR_NONCE, nonce.as_bytes());
+    let key = md5_digest(format!("{user}:{realm}:{pass}").as_bytes());
+    finish_turn_message(&mut buf, Some(&key));
+    Some(buf)
+}
+
+pub fn build_turn_channel_data(channel_num: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + data.len());
+    out.extend_from_slice(&channel_num.to_be_bytes());
+    out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
 pub fn build_stun_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
     let mut pkt = [0u8; 20];
     pkt[0..2].copy_from_slice(&STUN_BINDING_REQ.to_be_bytes());
@@ -1203,6 +1350,9 @@ pub enum TurnMessage {
     CreatePermOk {
         tx_id: [u8; 12],
     },
+    ChannelBindOk {
+        tx_id: [u8; 12],
+    },
     RefreshOk {
         tx_id: [u8; 12],
         lifetime_secs: u32,
@@ -1223,10 +1373,25 @@ pub enum TurnMessage {
         peer_addr: SocketAddr,
         data: Vec<u8>,
     },
+    ChannelData {
+        channel_num: u16,
+        data: Vec<u8>,
+    },
     Other,
 }
 
 pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
+    if buf.len() >= 4 && (buf[0] & 0xC0) == 0x40 {
+        let channel_num = u16::from_be_bytes([buf[0], buf[1]]);
+        let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+        if 4 + len <= buf.len() {
+            return Some(TurnMessage::ChannelData {
+                channel_num,
+                data: buf[4..4 + len].to_vec(),
+            });
+        }
+        return None;
+    }
     if buf.len() < 20 || buf[4..8] != TURN_COOKIE || (buf[0] & 0xC0) != 0 {
         return None;
     }
@@ -1290,7 +1455,8 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
             lifetime_secs: lifetime.unwrap_or(240),
         }),
         TURN_CREATE_PERM_RESP => Some(TurnMessage::CreatePermOk { tx_id }),
-        TURN_ALLOCATE_ERR | TURN_REFRESH_ERR | TURN_CREATE_PERM_ERR => {
+        TURN_CHANNEL_BIND_RESP => Some(TurnMessage::ChannelBindOk { tx_id }),
+        TURN_ALLOCATE_ERR | TURN_REFRESH_ERR | TURN_CREATE_PERM_ERR | TURN_CHANNEL_BIND_ERR => {
             let code = err_code.unwrap_or(401);
             if matches!(code, 401 | 438) {
                 if let Some(n) = nonce {
@@ -1328,6 +1494,7 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
 // ============================================================================
 
 const VOICE_MAGIC: &[u8; 4] = b"GGVF";
+const VOICE_MAGIC_V2: &[u8; 4] = b"GGV2";
 
 pub fn encode_voice_payload(seq: u32, sample_rate_khz: u8, sample_count: u16, adpcm: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(11 + adpcm.len());
@@ -1339,6 +1506,27 @@ pub fn encode_voice_payload(seq: u32, sample_rate_khz: u8, sample_count: u16, ad
     out
 }
 
+pub fn encode_voice_payload_fec(
+    seq: u32,
+    sample_rate_khz: u8,
+    sample_count: u16,
+    cur_adpcm: &[u8],
+    prev_adpcm: Option<&[u8]>,
+) -> Vec<u8> {
+    let prev_len = prev_adpcm.map(|p| p.len()).unwrap_or(0);
+    let mut out = Vec::with_capacity(13 + cur_adpcm.len() + prev_len);
+    out.extend_from_slice(VOICE_MAGIC_V2);
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.push(sample_rate_khz);
+    out.extend_from_slice(&sample_count.to_le_bytes());
+    out.extend_from_slice(&(cur_adpcm.len().min(u16::MAX as usize) as u16).to_le_bytes());
+    out.extend_from_slice(cur_adpcm);
+    if let Some(prev) = prev_adpcm {
+        out.extend_from_slice(prev);
+    }
+    out
+}
+
 pub fn decode_voice_payload(buf: &[u8]) -> Option<(u32, u8, u16, &[u8])> {
     if buf.len() < 11 || &buf[0..4] != VOICE_MAGIC {
         return None;
@@ -1347,6 +1535,27 @@ pub fn decode_voice_payload(buf: &[u8]) -> Option<(u32, u8, u16, &[u8])> {
     let sample_rate_khz = buf[8];
     let sample_count = u16::from_le_bytes([buf[9], buf[10]]);
     Some((seq, sample_rate_khz, sample_count, &buf[11..]))
+}
+
+pub fn decode_voice_payload_fec(buf: &[u8]) -> Option<(u32, u8, u16, &[u8], Option<&[u8]>)> {
+    if buf.len() >= 13 && &buf[0..4] == VOICE_MAGIC_V2 {
+        let seq = u32::from_le_bytes(buf[4..8].try_into().ok()?);
+        let sample_rate_khz = buf[8];
+        let sample_count = u16::from_le_bytes([buf[9], buf[10]]);
+        let cur_len = u16::from_le_bytes([buf[11], buf[12]]) as usize;
+        let end_cur = 13 + cur_len;
+        if end_cur > buf.len() {
+            return None;
+        }
+        let cur = &buf[13..end_cur];
+        let prev = if end_cur < buf.len() {
+            Some(&buf[end_cur..])
+        } else {
+            None
+        };
+        return Some((seq, sample_rate_khz, sample_count, cur, prev));
+    }
+    decode_voice_payload(buf).map(|(seq, sr, cnt, cur)| (seq, sr, cnt, cur, None))
 }
 
 pub fn parse_discord_tag(name_hint: &str, raw_input: &str) -> Result<(String, String), String> {
@@ -3870,12 +4079,91 @@ fn next_tx_id(seq: &mut u64, tag: &[u8; 4]) -> [u8; 12] {
     tx
 }
 
+fn insert_remote_frame_locked(
+    g: &mut SpeakeShared,
+    sr: u32,
+    seq: u32,
+    samples: Vec<i16>,
+) {
+    if samples.is_empty() {
+        return;
+    }
+    let stale_or_dup = g
+        .last_played_seq
+        .map(|last| (seq.wrapping_sub(last) as i32) <= 0)
+        .unwrap_or(false)
+        || g.playback_queue
+            .iter()
+            .any(|f| f.kind == PlaybackKind::Remote && f.seq == Some(seq));
+    if stale_or_dup {
+        return;
+    }
+    let max_q = ((g.persist.voice_cfg.jitter_buffer_ms / 20).clamp(1, 6) as usize).max(4) * 2;
+    while g.playback_queue.len() >= max_q {
+        if let Some(pos) = g
+            .playback_queue
+            .iter()
+            .position(|f| f.kind != PlaybackKind::Chime)
+        {
+            g.playback_queue.remove(pos);
+        } else {
+            break;
+        }
+    }
+    let insert_at = g
+        .playback_queue
+        .iter()
+        .position(|f| match (f.kind, f.seq) {
+            (PlaybackKind::Remote, Some(existing_seq)) => {
+                (seq.wrapping_sub(existing_seq) as i32) < 0
+            }
+            _ => false,
+        })
+        .unwrap_or(g.playback_queue.len());
+    g.playback_queue.insert(
+        insert_at,
+        PlaybackFrame {
+            sample_rate: sr,
+            samples,
+            seq: Some(seq),
+            kind: PlaybackKind::Remote,
+        },
+    );
+}
+
+fn enqueue_decoded_remote_frame(shared: &Arc<Mutex<SpeakeShared>>, data: &[u8]) {
+    let Some((seq, sr_khz, count, cur_adpcm, prev_adpcm)) = decode_voice_payload_fec(data) else {
+        return;
+    };
+    let sr = (sr_khz as u32 * 1000).clamp(8_000, 48_000);
+    let cur_samples = decode_adpcm(cur_adpcm, count as usize);
+    let prev_samples = prev_adpcm
+        .map(|p| decode_adpcm(p, count as usize))
+        .filter(|s| !s.is_empty());
+
+    if let Ok(mut g) = shared.lock() {
+        g.packets_recv = g.packets_recv.saturating_add(1);
+        if matches!(g.call_state, CallState::Active { .. }) {
+            if let Some(prev) = prev_samples {
+                insert_remote_frame_locked(&mut g, sr, seq.wrapping_sub(1), prev);
+            }
+            insert_remote_frame_locked(&mut g, sr, seq, cur_samples);
+        }
+    }
+}
+
 fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>) {
     #[cfg(windows)]
     win_audio::elevate_audio_thread_priority();
 
     let mut sock: Option<UdpSocket> = None;
     let mut cfg = CloudConfig::default();
+    let mut active_turn_server = String::new();
+    let mut active_turn_user = String::new();
+    let mut active_turn_pass = String::new();
+    let mut cf_creds_fetched_at: Option<Instant> = None;
+    let mut last_cf_fetch_try: Option<Instant> = None;
+    let mut cf_refresh_needed = false;
     let mut turn_sa: Option<SocketAddr> = None;
     let mut realm = String::new();
     let mut nonce = String::new();
@@ -3889,6 +4177,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
     let mut pending_perm_tx: Option<([u8; 12], SocketAddr)> = None;
     let mut perm_confirmed_for: Option<SocketAddr> = None;
     let mut last_perm_sent = Instant::now() - Duration::from_secs(300);
+    let mut pending_chan_tx: Option<([u8; 12], SocketAddr)> = None;
+    let mut channel_bound_for: Option<SocketAddr> = None;
+    let mut last_chan_sent = Instant::now() - Duration::from_secs(300);
     let mut last_ping_sent = Instant::now() - Duration::from_secs(10);
     let mut pending_ping: Option<([u8; 12], Instant)> = None;
     let mut auth_fail_streak: u8 = 0;
@@ -3930,12 +4221,6 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             cfg = new_cfg;
             prev_gen = cur_gen;
             last_resolve_try = Instant::now();
-            turn_sa = if cfg.is_turn_configured() {
-                resolve_turn(&cfg.turn_server)
-            } else {
-                None
-            };
-            sock = bind_turn_udp_socket();
             realm.clear();
             nonce.clear();
             relayed_addr = None;
@@ -3947,6 +4232,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             last_perm_addr = None;
             pending_perm_tx = None;
             perm_confirmed_for = None;
+            pending_chan_tx = None;
+            channel_bound_for = None;
             last_ping_sent = Instant::now() - Duration::from_secs(10);
             pending_ping = None;
             missed_pings = 0;
@@ -3955,20 +4242,100 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             auth_fail_streak = 0;
             auth_backoff_until = None;
 
-            if cfg.is_turn_configured() && turn_sa.is_none() {
+            if cfg.is_cf_turn_configured() {
+                active_turn_server.clear();
+                active_turn_user.clear();
+                active_turn_pass.clear();
+                cf_creds_fetched_at = None;
+                last_cf_fetch_try = None;
+                cf_refresh_needed = true;
+                turn_sa = None;
+                sock = None;
                 if let Ok(mut g) = shared.lock() {
                     g.turn_ready = false;
                     g.turn_perm_confirmed = false;
                     g.turn_relay_addr = None;
                     g.turn_latency_ms = None;
-                    g.turn_status = "Host TURN inválido / DNS falhou".into();
+                    g.turn_status = "Obtendo relay Cloudflare SP...".into();
+                }
+            } else {
+                cf_refresh_needed = false;
+                cf_creds_fetched_at = None;
+                active_turn_server = cfg.turn_server.trim().to_string();
+                active_turn_user = cfg.turn_username.trim().to_string();
+                active_turn_pass = cfg.turn_credential.trim().to_string();
+                turn_sa = if !active_turn_server.is_empty() {
+                    resolve_turn(&active_turn_server)
+                } else {
+                    None
+                };
+                sock = bind_turn_udp_socket();
+                if cfg.is_turn_configured() && turn_sa.is_none() {
+                    if let Ok(mut g) = shared.lock() {
+                        g.turn_ready = false;
+                        g.turn_perm_confirmed = false;
+                        g.turn_relay_addr = None;
+                        g.turn_latency_ms = None;
+                        g.turn_status = "Host TURN inválido / DNS falhou".into();
+                    }
                 }
             }
         }
 
-        if cfg.is_turn_configured() && turn_sa.is_none() && last_resolve_try.elapsed() >= Duration::from_secs(5) {
+        if cfg.is_cf_turn_configured() {
+            let creds_stale = cf_creds_fetched_at
+                .map(|t| t.elapsed() >= Duration::from_secs(72_000))
+                .unwrap_or(true);
+            let throttle_ok = last_cf_fetch_try
+                .map(|t| t.elapsed() >= Duration::from_secs(5))
+                .unwrap_or(true);
+            if (cf_refresh_needed || active_turn_user.is_empty() || creds_stale) && throttle_ok {
+                last_cf_fetch_try = Some(Instant::now());
+                match fetch_cloudflare_turn_credentials(&cfg.cf_turn_key_id, &cfg.cf_turn_api_token)
+                {
+                    Ok((srv, user, pass)) => {
+                        active_turn_server = srv;
+                        active_turn_user = user;
+                        active_turn_pass = pass;
+                        cf_creds_fetched_at = Some(Instant::now());
+                        cf_refresh_needed = false;
+                        turn_sa = resolve_turn(&active_turn_server);
+                        sock = bind_turn_udp_socket();
+                        realm.clear();
+                        nonce.clear();
+                        relayed_addr = None;
+                        perm_confirmed_for = None;
+                        pending_perm_tx = None;
+                        channel_bound_for = None;
+                        pending_chan_tx = None;
+                        pending_alloc_tx = None;
+                        pending_refresh_tx = None;
+                        missed_pings = 0;
+                        pending_ping = None;
+                        auth_fail_streak = 0;
+                        auth_backoff_until = None;
+                        last_alloc_try = Instant::now() - Duration::from_secs(10);
+                    }
+                    Err(err) => {
+                        if active_turn_user.is_empty() {
+                            if let Ok(mut g) = shared.lock() {
+                                g.turn_ready = false;
+                                g.turn_perm_confirmed = false;
+                                g.turn_status = format!("Cloudflare TURN: {err}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if cfg.is_turn_configured()
+            && !active_turn_server.is_empty()
+            && turn_sa.is_none()
+            && last_resolve_try.elapsed() >= Duration::from_secs(5)
+        {
             last_resolve_try = Instant::now();
-            turn_sa = resolve_turn(&cfg.turn_server);
+            turn_sa = resolve_turn(&active_turn_server);
         }
         if turn_sa.is_some() && sock.is_none() {
             sock = bind_turn_udp_socket();
@@ -3991,8 +4358,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             pending_alloc_tx = Some(tx);
             let creds = if !realm.is_empty() && !nonce.is_empty() {
                 Some((
-                    cfg.turn_username.as_str(),
-                    cfg.turn_credential.as_str(),
+                    active_turn_user.as_str(),
+                    active_turn_pass.as_str(),
                     realm.as_str(),
                     nonce.as_str(),
                 ))
@@ -4017,8 +4384,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         pending_refresh_tx = Some(tx);
                         let req = build_turn_refresh_request(
                             tx,
-                            &cfg.turn_username,
-                            &cfg.turn_credential,
+                            &active_turn_user,
+                            &active_turn_pass,
                             &realm,
                             &nonce,
                         );
@@ -4027,7 +4394,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         }
                     } else {
                         // Allocation timed out across 3 refresh attempts -> rebind socket & re-allocate
-                        if let Some(new_sa) = resolve_turn(&cfg.turn_server) {
+                        if let Some(new_sa) = resolve_turn(&active_turn_server) {
                             turn_sa = Some(new_sa);
                         }
                         sock = bind_turn_udp_socket();
@@ -4036,6 +4403,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         relayed_addr = None;
                         perm_confirmed_for = None;
                         pending_perm_tx = None;
+                        channel_bound_for = None;
+                        pending_chan_tx = None;
                         pending_alloc_tx = None;
                         pending_refresh_tx = None;
                         missed_pings = 0;
@@ -4060,8 +4429,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                 pending_refresh_tx = Some(tx);
                 let req = build_turn_refresh_request(
                     tx,
-                    &cfg.turn_username,
-                    &cfg.turn_credential,
+                    &active_turn_user,
+                    &active_turn_pass,
                     &realm,
                     &nonce,
                 );
@@ -4071,7 +4440,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             }
         }
 
-        // 3. CreatePermission whenever active call peer relay address changes, retry until confirmed, or refresh every 60s
+        // 3. CreatePermission + ChannelBind whenever active call peer relay address changes
         if let Some(peer_sa) = perm_target {
             if relayed_addr.is_some() && !realm.is_empty() && !nonce.is_empty() {
                 if perm_confirmed_for != Some(peer_sa) {
@@ -4085,8 +4454,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         let req = build_turn_create_permission(
                             tx,
                             peer_sa,
-                            &cfg.turn_username,
-                            &cfg.turn_credential,
+                            &active_turn_user,
+                            &active_turn_pass,
                             &realm,
                             &nonce,
                         );
@@ -4102,8 +4471,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                     let req = build_turn_create_permission(
                         tx,
                         peer_sa,
-                        &cfg.turn_username,
-                        &cfg.turn_credential,
+                        &active_turn_user,
+                        &active_turn_pass,
                         &realm,
                         &nonce,
                     );
@@ -4111,17 +4480,51 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         did_io = true;
                     }
                 }
+
+                if perm_confirmed_for == Some(peer_sa) {
+                    let need_chan = if channel_bound_for != Some(peer_sa) {
+                        pending_chan_tx.map(|(_, s)| s != peer_sa).unwrap_or(true)
+                            || last_chan_sent.elapsed() >= Duration::from_millis(1500)
+                    } else {
+                        last_chan_sent.elapsed() >= Duration::from_secs(240)
+                    };
+                    if need_chan {
+                        last_chan_sent = Instant::now();
+                        let tx = next_tx_id(&mut tx_seq, b"TRNC");
+                        pending_chan_tx = Some((tx, peer_sa));
+                        if let Some(req) = build_turn_channel_bind(
+                            tx,
+                            VOICE_CHANNEL_NUM,
+                            peer_sa,
+                            &active_turn_user,
+                            &active_turn_pass,
+                            &realm,
+                            &nonce,
+                        ) {
+                            if udp.send_to(&req, srv_sa).is_ok() {
+                                did_io = true;
+                            }
+                        }
+                    }
+                }
             }
-        } else if last_perm_addr.is_some() || perm_confirmed_for.is_some() || pending_perm_tx.is_some() {
+        } else if last_perm_addr.is_some()
+            || perm_confirmed_for.is_some()
+            || pending_perm_tx.is_some()
+            || channel_bound_for.is_some()
+            || pending_chan_tx.is_some()
+        {
             last_perm_addr = None;
             pending_perm_tx = None;
             perm_confirmed_for = None;
+            pending_chan_tx = None;
+            channel_bound_for = None;
             if let Ok(mut g) = shared.lock() {
                 g.turn_perm_confirmed = false;
             }
         }
 
-        // 3b. Measure real UDP voice RTT + detect dead UDP path / NAT mapping change
+        // 3b. Measure real UDP voice RTT + detect dead UDP path
         let mut need_rebind = false;
         if relayed_addr.is_some() && last_ping_sent.elapsed() >= Duration::from_secs(5) {
             if pending_ping.is_some() {
@@ -4140,7 +4543,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             }
         }
 
-        // 4. Drain outgoing ADPCM voice frames; send via TURN Send Indication once peer IP permission is confirmed
+        // 4. Drain outgoing ADPCM voice frames; prefer ChannelData (4B header) once ChannelBind confirms
         if !need_rebind {
             let pending_voice: Vec<Vec<u8>> = shared
                 .lock()
@@ -4150,6 +4553,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             if !pending_voice.is_empty() {
                 if let (Some(_rel), Some(peer_sa)) = (relayed_addr, perm_target) {
                     if perm_confirmed_for.map(|p| p.ip()) == Some(peer_sa.ip()) {
+                        let use_chan = channel_bound_for == Some(peer_sa);
                         let mut sent_ok = 0u64;
                         let mut requeue: Vec<Vec<u8>> = Vec::new();
                         let mut hit_wouldblock = false;
@@ -4158,10 +4562,13 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 requeue.push(voice_payload);
                                 continue;
                             }
-                            let tx = next_tx_id(&mut tx_seq, b"TRNS");
-                            if let Some(ind) =
+                            let pkt = if use_chan {
+                                Some(build_turn_channel_data(VOICE_CHANNEL_NUM, &voice_payload))
+                            } else {
+                                let tx = next_tx_id(&mut tx_seq, b"TRNS");
                                 build_turn_send_indication(tx, peer_sa, &voice_payload)
-                            {
+                            };
+                            if let Some(ind) = pkt {
                                 match udp.send_to(&ind, srv_sa) {
                                     Ok(_) => {
                                         did_io = true;
@@ -4190,7 +4597,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             }
         }
 
-        // 5. Receive TURN responses & Data Indications (non-blocking burst up to 32 packets)
+        // 5. Receive TURN responses, ChannelData & Data Indications (non-blocking burst up to 32 packets)
         if !need_rebind {
             for _ in 0..32 {
                 let Ok((n, src)) = udp.recv_from(&mut recv_buf) else {
@@ -4215,6 +4622,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 TURN_CREATE_PERM_ERR => {
                                     pending_perm_tx.map(|(t, _)| t == tx_id).unwrap_or(false)
                                 }
+                                TURN_CHANNEL_BIND_ERR => {
+                                    pending_chan_tx.map(|(t, _)| t == tx_id).unwrap_or(false)
+                                }
                                 _ => false,
                             };
                             if !valid_tx {
@@ -4226,6 +4636,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                             nonce = nc;
                             if code == 401 {
                                 auth_fail_streak = auth_fail_streak.saturating_add(1);
+                                if auth_fail_streak >= 3 && cfg.is_cf_turn_configured() {
+                                    cf_refresh_needed = true;
+                                }
                                 if auth_fail_streak >= 5 {
                                     auth_backoff_until = Some(Instant::now() + Duration::from_secs(10));
                                     if let Ok(mut g) = shared.lock() {
@@ -4245,7 +4658,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                     pending_alloc_tx = Some(tx);
                                     let req = build_turn_allocate_request(
                                         tx,
-                                        Some((&cfg.turn_username, &cfg.turn_credential, &realm, &nonce)),
+                                        Some((&active_turn_user, &active_turn_pass, &realm, &nonce)),
                                     );
                                     let _ = udp.send_to(&req, srv_sa);
                                 }
@@ -4257,8 +4670,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                     pending_refresh_tx = Some(tx_r);
                                     let ref_req = build_turn_refresh_request(
                                         tx_r,
-                                        &cfg.turn_username,
-                                        &cfg.turn_credential,
+                                        &active_turn_user,
+                                        &active_turn_pass,
                                         &realm,
                                         &nonce,
                                     );
@@ -4273,12 +4686,30 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                         let perm_req = build_turn_create_permission(
                                             tx_p,
                                             peer_sa,
-                                            &cfg.turn_username,
-                                            &cfg.turn_credential,
+                                            &active_turn_user,
+                                            &active_turn_pass,
                                             &realm,
                                             &nonce,
                                         );
                                         let _ = udp.send_to(&perm_req, srv_sa);
+                                    }
+                                }
+                                TURN_CHANNEL_BIND_ERR if relayed_addr.is_some() => {
+                                    if let Some(peer_sa) = perm_target {
+                                        last_chan_sent = Instant::now();
+                                        let tx_c = next_tx_id(&mut tx_seq, b"TRNC");
+                                        pending_chan_tx = Some((tx_c, peer_sa));
+                                        if let Some(chan_req) = build_turn_channel_bind(
+                                            tx_c,
+                                            VOICE_CHANNEL_NUM,
+                                            peer_sa,
+                                            &active_turn_user,
+                                            &active_turn_pass,
+                                            &realm,
+                                            &nonce,
+                                        ) {
+                                            let _ = udp.send_to(&chan_req, srv_sa);
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -4301,6 +4732,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                             alloc_lifetime_secs = lifetime_secs;
                             perm_confirmed_for = None;
                             pending_perm_tx = None;
+                            channel_bound_for = None;
+                            pending_chan_tx = None;
                             last_refresh = Instant::now();
                             refresh_pending_since = None;
                             refresh_attempts = 0;
@@ -4318,7 +4751,11 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 g.turn_ready = true;
                                 g.turn_perm_confirmed = false;
                                 g.turn_relay_addr = Some(rel_str.clone());
-                                g.turn_status = format!("Relay TURN Ativo ({rel})");
+                                g.turn_status = if cfg.is_cf_turn_configured() {
+                                    format!("Cloudflare SP Ativo ({rel})")
+                                } else {
+                                    format!("Relay TURN Ativo ({rel})")
+                                };
                                 if changed {
                                     let target_tag = match &g.call_state {
                                         CallState::Active { peer_tag, .. } => Some(peer_tag.clone()),
@@ -4354,6 +4791,14 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 perm_confirmed_for = Some(sa);
                                 if let Ok(mut g) = shared.lock() {
                                     g.turn_perm_confirmed = true;
+                                }
+                            }
+                        }
+                        TurnMessage::ChannelBindOk { tx_id } => {
+                            if let Some((expected_tx, sa)) = pending_chan_tx {
+                                if expected_tx == tx_id {
+                                    pending_chan_tx = None;
+                                    channel_bound_for = Some(sa);
                                 }
                             }
                         }
@@ -4395,6 +4840,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 TURN_CREATE_PERM_ERR => {
                                     pending_perm_tx.map(|(t, _)| t == tx_id).unwrap_or(false)
                                 }
+                                TURN_CHANNEL_BIND_ERR => {
+                                    pending_chan_tx.map(|(t, _)| t == tx_id).unwrap_or(false)
+                                }
                                 _ => false,
                             };
                             if !valid_tx {
@@ -4405,7 +4853,13 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                     g.turn_perm_confirmed = false;
                                     g.turn_status = "TURN rejeitou IP do peer (403)".into();
                                 }
+                            } else if msg_type == TURN_CHANNEL_BIND_ERR && code == 403 {
+                                pending_chan_tx = None;
+                                channel_bound_for = None;
                             } else if matches!(code, 437 | 401 | 438 | 441 | 486 | 508) {
+                                if code == 401 && cfg.is_cf_turn_configured() {
+                                    cf_refresh_needed = true;
+                                }
                                 need_rebind = true;
                                 break;
                             } else if msg_type == TURN_ALLOCATE_ERR {
@@ -4435,68 +4889,13 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 .unwrap_or(false);
                             if peer_matches {
                                 missed_pings = 0;
-                                if let Some((seq, sr_khz, count, adpcm)) = decode_voice_payload(&data)
-                                {
-                                    let sr = (sr_khz as u32 * 1000).clamp(8_000, 48_000);
-                                    let samples = decode_adpcm(adpcm, count as usize);
-                                    if let Ok(mut g) = shared.lock() {
-                                        g.packets_recv = g.packets_recv.saturating_add(1);
-                                        if !samples.is_empty()
-                                            && matches!(g.call_state, CallState::Active { .. })
-                                        {
-                                            let stale_or_dup = g
-                                                .last_played_seq
-                                                .map(|last| (seq.wrapping_sub(last) as i32) <= 0)
-                                                .unwrap_or(false)
-                                                || g.playback_queue.iter().any(|f| {
-                                                    f.kind == PlaybackKind::Remote
-                                                        && f.seq == Some(seq)
-                                                });
-                                            if !stale_or_dup {
-                                                let max_q = ((g.persist.voice_cfg.jitter_buffer_ms
-                                                    / 20)
-                                                    .clamp(1, 6)
-                                                    as usize)
-                                                    .max(4)
-                                                    * 2;
-                                                while g.playback_queue.len() >= max_q {
-                                                    if let Some(pos) =
-                                                        g.playback_queue.iter().position(|f| {
-                                                            f.kind != PlaybackKind::Chime
-                                                        })
-                                                    {
-                                                        g.playback_queue.remove(pos);
-                                                    } else {
-                                                        break;
-                                                    }
-                                                }
-                                                let insert_at = g
-                                                    .playback_queue
-                                                    .iter()
-                                                    .position(|f| match (f.kind, f.seq) {
-                                                        (
-                                                            PlaybackKind::Remote,
-                                                            Some(existing_seq),
-                                                        ) => {
-                                                            (seq.wrapping_sub(existing_seq) as i32)
-                                                                < 0
-                                                        }
-                                                        _ => false,
-                                                    })
-                                                    .unwrap_or(g.playback_queue.len());
-                                                g.playback_queue.insert(
-                                                    insert_at,
-                                                    PlaybackFrame {
-                                                        sample_rate: sr,
-                                                        samples,
-                                                        seq: Some(seq),
-                                                        kind: PlaybackKind::Remote,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
+                                enqueue_decoded_remote_frame(&shared, &data);
+                            }
+                        }
+                        TurnMessage::ChannelData { channel_num, data } => {
+                            if channel_num == VOICE_CHANNEL_NUM && channel_bound_for.is_some() {
+                                missed_pings = 0;
+                                enqueue_decoded_remote_frame(&shared, &data);
                             }
                         }
                         TurnMessage::Other => {}
@@ -4505,8 +4904,10 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             }
         }
         if need_rebind {
-            if let Some(new_sa) = resolve_turn(&cfg.turn_server) {
-                turn_sa = Some(new_sa);
+            if !active_turn_server.is_empty() {
+                if let Some(new_sa) = resolve_turn(&active_turn_server) {
+                    turn_sa = Some(new_sa);
+                }
             }
             sock = bind_turn_udp_socket();
             realm.clear();
@@ -4514,6 +4915,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             relayed_addr = None;
             perm_confirmed_for = None;
             pending_perm_tx = None;
+            channel_bound_for = None;
+            pending_chan_tx = None;
             pending_alloc_tx = None;
             pending_refresh_tx = None;
             missed_pings = 0;
@@ -4596,6 +4999,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
     let mut open_cap: Option<OpenCapture> = None;
     let mut _timer_guard: Option<win_audio::HighResTimerGuard> = None;
     let mut prev_silent_frame: Option<Vec<i16>> = None;
+    let mut prev_sent_adpcm: Option<Vec<u8>> = None;
     let mut was_tx_call = false;
 
     while !stop_flag.load(Ordering::Relaxed) {
@@ -4635,6 +5039,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
             drop(open_cap.take());
             dsp.reset();
             prev_silent_frame = None;
+            prev_sent_adpcm = None;
             was_tx_call = false;
             if let Ok(mut g) = shared.lock() {
                 g.local_mic_db = -60.0;
@@ -4653,6 +5058,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                 drop(open_cap.take());
                 dsp.reset();
                 prev_silent_frame = None;
+                prev_sent_adpcm = None;
                 was_tx_call = false;
             }
         }
@@ -4809,6 +5215,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                         let mut preroll_adpcm: Option<(usize, Vec<u8>)> = None;
                         let outgoing_payload = if is_active_call && stats.transmitting {
                             if !was_tx_call {
+                                prev_sent_adpcm = None;
                                 if let Some(mut pre) = prev_silent_frame.take() {
                                     if pre.len() == rec_samples && !pre.is_empty() {
                                         let in_gain = (cfg.input_gain_pct / 100.0).clamp(0.0, 2.5);
@@ -4840,9 +5247,36 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                             } else {
                                 prev_silent_frame = None;
                             }
+                            prev_sent_adpcm = None;
                             was_tx_call = false;
                             None
                         };
+
+                        let mut queued_packets: Vec<Vec<u8>> = Vec::new();
+                        if is_active_call {
+                            if let Some((pre_cnt, pre_adpcm)) = preroll_adpcm {
+                                let pkt_adpcm = (pre_cnt, pre_adpcm);
+                                queued_packets.push(encode_voice_payload_fec(
+                                    0,
+                                    (cap.sample_rate / 1000) as u8,
+                                    pkt_adpcm.0 as u16,
+                                    &pkt_adpcm.1,
+                                    None,
+                                ));
+                                prev_sent_adpcm = Some(pkt_adpcm.1);
+                            }
+                            if let Some(adpcm) = outgoing_payload {
+                                let payload = encode_voice_payload_fec(
+                                    0,
+                                    (cap.sample_rate / 1000) as u8,
+                                    rec_samples as u16,
+                                    &adpcm,
+                                    prev_sent_adpcm.as_deref(),
+                                );
+                                queued_packets.push(payload);
+                                prev_sent_adpcm = Some(adpcm);
+                            }
+                        }
 
                         if let Ok(mut g) = shared.lock() {
                             g.local_mic_db = stats.level_db;
@@ -4865,29 +5299,13 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                             }
 
                             if now_active {
-                                if let Some((pre_cnt, pre_adpcm)) = preroll_adpcm {
-                                    if g.outgoing_voice_turn.len() < 47 {
-                                        let seq = g.voice_seq;
-                                        g.voice_seq = g.voice_seq.wrapping_add(1);
-                                        let payload = encode_voice_payload(
-                                            seq,
-                                            (cap.sample_rate / 1000) as u8,
-                                            pre_cnt as u16,
-                                            &pre_adpcm,
-                                        );
-                                        g.outgoing_voice_turn.push_back(payload);
-                                    }
-                                }
-                                if let Some(adpcm) = outgoing_payload {
+                                for mut payload in queued_packets {
                                     if g.outgoing_voice_turn.len() < 48 {
                                         let seq = g.voice_seq;
                                         g.voice_seq = g.voice_seq.wrapping_add(1);
-                                        let payload = encode_voice_payload(
-                                            seq,
-                                            (cap.sample_rate / 1000) as u8,
-                                            rec_samples as u16,
-                                            &adpcm,
-                                        );
+                                        if payload.len() >= 8 {
+                                            payload[4..8].copy_from_slice(&seq.to_le_bytes());
+                                        }
                                         g.outgoing_voice_turn.push_back(payload);
                                     }
                                 }
@@ -4909,6 +5327,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
             drop(open_cap.take());
             dsp.reset();
             prev_silent_frame = None;
+            prev_sent_adpcm = None;
             was_tx_call = false;
             std::thread::sleep(Duration::from_millis(80));
         }
@@ -4989,9 +5408,12 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
     let mut first_queued_at: Option<Instant> = None;
     let mut drain_started_at: Option<Instant> = None;
     let mut last_frame_at = Instant::now() - Duration::from_secs(1);
+    let mut last_remote_samples: Vec<i16> = Vec::new();
+    let mut last_remote_sr: u32 = 24_000;
+    let mut plc_consecutive: u8 = 0;
 
     while !stop_flag.load(Ordering::Relaxed) {
-        let (cfg, friend_vol, queue_len, active_call, mic_test, active_or_test) =
+        let (cfg, friend_vol, queue_len, active_call, mic_test, active_or_test, turn_rtt) =
             if let Ok(g) = shared.lock() {
                 let friend_vol = match &g.call_state {
                     CallState::Active { friend_id, .. } => g
@@ -5012,9 +5434,10 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
                     is_call,
                     g.mic_test_active,
                     active || !g.playback_queue.is_empty(),
+                    g.turn_latency_ms,
                 )
             } else {
-                (VoiceConfig::default(), 1.0, 0, false, false, false)
+                (VoiceConfig::default(), 1.0, 0, false, false, false, None)
             };
 
         if !active_or_test {
@@ -5034,6 +5457,8 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
             drop(open_out.take());
             jitter_primed = false;
             first_queued_at = None;
+            last_remote_samples.clear();
+            plc_consecutive = 0;
             if let Ok(mut g) = shared.lock() {
                 g.remote_rms = 0.0;
                 g.remote_speaking = false;
@@ -5054,29 +5479,63 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
             }
         }
 
-        let underrun = queue_len == 0
-            && open_out
-                .as_ref()
-                .map(|o| o.inflight_count() == 0)
-                .unwrap_or(true);
-        if last_frame_at.elapsed() > Duration::from_millis(160) || underrun {
-            jitter_primed = false;
-        }
+        let inflight_now = open_out.as_ref().map(|o| o.inflight_count()).unwrap_or(0);
         let target_jitter_frames = if mic_test {
             1
         } else {
-            (cfg.jitter_buffer_ms / 20).clamp(1, 6) as usize
+            match turn_rtt {
+                Some(rtt) if rtt <= 60 => (cfg.jitter_buffer_ms.min(40) / 20).clamp(2, 6) as usize,
+                Some(rtt) if rtt <= 120 => (cfg.jitter_buffer_ms.max(60) / 20).clamp(3, 6) as usize,
+                Some(_) => (cfg.jitter_buffer_ms.max(100) / 20).clamp(5, 6) as usize,
+                None => (cfg.jitter_buffer_ms / 20).clamp(2, 6) as usize,
+            }
         };
-        if !jitter_primed && queue_len > 0 && queue_len < target_jitter_frames {
+
+        let mut plc_frame: Option<PlaybackFrame> = None;
+        if active_call
+            && jitter_primed
+            && queue_len == 0
+            && inflight_now <= 1
+            && last_frame_at.elapsed() >= Duration::from_millis(22)
+            && last_frame_at.elapsed() < Duration::from_millis(80)
+            && plc_consecutive < 2
+            && !last_remote_samples.is_empty()
+        {
+            plc_consecutive = plc_consecutive.saturating_add(1);
+            let n = last_remote_samples.len();
+            let mut synth = Vec::with_capacity(n);
+            if plc_consecutive == 1 {
+                for &s in &last_remote_samples {
+                    synth.push(((s as f32) * 0.55).round() as i16);
+                }
+            } else {
+                let nf = n.max(1) as f32;
+                for (i, &s) in last_remote_samples.iter().enumerate() {
+                    let env = 0.25 * (1.0 - (i as f32 / nf));
+                    synth.push(((s as f32) * env).round() as i16);
+                }
+            }
+            plc_frame = Some(PlaybackFrame {
+                sample_rate: last_remote_sr,
+                samples: synth,
+                seq: None,
+                kind: PlaybackKind::Remote,
+            });
+        }
+
+        let underrun = queue_len == 0 && inflight_now == 0 && plc_frame.is_none();
+        if last_frame_at.elapsed() > Duration::from_millis(160) || underrun {
+            jitter_primed = false;
+        }
+        if plc_frame.is_none() && !jitter_primed && queue_len > 0 && queue_len < target_jitter_frames {
             let has_chime = shared
                 .lock()
                 .ok()
                 .and_then(|g| g.playback_queue.front().map(|f| f.kind == PlaybackKind::Chime))
                 .unwrap_or(false);
             let queued_since = *first_queued_at.get_or_insert_with(Instant::now);
-            if !has_chime
-                && queued_since.elapsed() < Duration::from_millis(cfg.jitter_buffer_ms.max(20) as u64)
-            {
+            let max_wait_ms = (target_jitter_frames as u64 * 20).max(20);
+            if !has_chime && queued_since.elapsed() < Duration::from_millis(max_wait_ms) {
                 std::thread::sleep(Duration::from_millis(6));
                 continue;
             }
@@ -5088,9 +5547,8 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
             first_queued_at = None;
         }
 
-        if !mic_test {
-            let inflight = open_out.as_ref().map(|o| o.inflight_count()).unwrap_or(0);
-            if inflight >= target_jitter_frames.max(2) && queue_len < target_jitter_frames * 2 {
+        if plc_frame.is_none() && !mic_test {
+            if inflight_now >= target_jitter_frames.max(2) && queue_len < target_jitter_frames * 2 {
                 if let Some(ref out) = open_out {
                     unsafe { WaitForSingleObject(out.ev, 4) };
                     continue;
@@ -5098,14 +5556,16 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
             }
         }
 
-        let pop_frame = shared.lock().ok().and_then(|mut g| {
-            let f = g.playback_queue.pop_front()?;
-            if f.kind == PlaybackKind::Remote {
-                if let Some(s) = f.seq {
-                    g.last_played_seq = Some(s);
+        let pop_frame = plc_frame.or_else(|| {
+            shared.lock().ok().and_then(|mut g| {
+                let f = g.playback_queue.pop_front()?;
+                if f.kind == PlaybackKind::Remote {
+                    if let Some(s) = f.seq {
+                        g.last_played_seq = Some(s);
+                    }
                 }
-            }
-            Some(f)
+                Some(f)
+            })
         });
         let Some(frame) = pop_frame else {
             if let Some(ref out) = open_out {
@@ -5269,7 +5729,11 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
                     let level_db = rms_to_db(rms);
                     last_frame_at = Instant::now();
 
-                    if frame.kind == PlaybackKind::Remote && active_call {
+                    if frame.kind == PlaybackKind::Remote && active_call && frame.seq.is_some() {
+                        last_remote_samples.clear();
+                        last_remote_samples.extend_from_slice(&frame.samples[..n]);
+                        last_remote_sr = desired_sr;
+                        plc_consecutive = 0;
                         if let Ok(mut g) = shared.lock() {
                             g.remote_rms = rms;
                             g.remote_level_db = level_db;
@@ -5771,5 +6235,79 @@ mod tests {
             g.outgoing_cloud.pop_back(),
             Some(OutgoingCloudAction::Signal { kind, .. }) if kind == "FRIEND_ACCEPT"
         ));
+    }
+
+    #[test]
+    fn parse_cloudflare_turn_response_extracts_udp_server_and_creds() {
+        let json = r#"{
+            "iceServers": [
+                { "urls": ["stun:stun.cloudflare.com:3478"] },
+                {
+                    "urls": [
+                        "turn:turn.cloudflare.com:3478?transport=udp",
+                        "turn:turn.cloudflare.com:3478?transport=tcp"
+                    ],
+                    "username": "cf_user_123",
+                    "credential": "cf_pass_456"
+                }
+            ]
+        }"#;
+        let (srv, user, pass) = parse_cloudflare_turn_response(json).unwrap();
+        assert_eq!(srv, "turn.cloudflare.com:3478");
+        assert_eq!(user, "cf_user_123");
+        assert_eq!(pass, "cf_pass_456");
+
+        let single_obj = r#"{
+            "iceServers": {
+                "urls": ["turn:global.turn.cloudflare.com:3478?transport=udp"],
+                "username": "u2",
+                "credential": "p2"
+            }
+        }"#;
+        let (s2, u2, p2) = parse_cloudflare_turn_response(single_obj).unwrap();
+        assert_eq!(s2, "global.turn.cloudflare.com:3478");
+        assert_eq!(u2, "u2");
+        assert_eq!(p2, "p2");
+    }
+
+    #[test]
+    fn turn_channel_bind_and_channel_data_round_trip() {
+        let peer: SocketAddr = "172.64.10.20:40001".parse().unwrap();
+        let req = build_turn_channel_bind(
+            *b"TRNC_BIND_01",
+            VOICE_CHANNEL_NUM,
+            peer,
+            "u",
+            "p",
+            "cloudflare",
+            "n",
+        )
+        .unwrap();
+        assert_eq!(u16::from_be_bytes([req[0], req[1]]), TURN_CHANNEL_BIND_REQ);
+
+        let payload = encode_voice_payload_fec(55, 24, 480, &[1, 2, 3], Some(&[4, 5, 6]));
+        let cdata = build_turn_channel_data(VOICE_CHANNEL_NUM, &payload);
+        assert_eq!(
+            parse_turn_message(&cdata),
+            Some(TurnMessage::ChannelData {
+                channel_num: VOICE_CHANNEL_NUM,
+                data: payload,
+            })
+        );
+    }
+
+    #[test]
+    fn voice_payload_v2_fec_round_trip_and_v1_compat() {
+        let v1 = encode_voice_payload(10, 16, 320, &[9, 8, 7]);
+        let (seq1, sr1, cnt1, cur1, prev1) = decode_voice_payload_fec(&v1).unwrap();
+        assert_eq!((seq1, sr1, cnt1, cur1, prev1), (10, 16, 320, &[9u8, 8, 7][..], None));
+
+        let v2 = encode_voice_payload_fec(11, 24, 480, &[1, 2, 3, 4], Some(&[5, 6, 7]));
+        let (seq2, sr2, cnt2, cur2, prev2) = decode_voice_payload_fec(&v2).unwrap();
+        assert_eq!(seq2, 11);
+        assert_eq!(sr2, 24);
+        assert_eq!(cnt2, 480);
+        assert_eq!(cur2, &[1u8, 2, 3, 4]);
+        assert_eq!(prev2, Some(&[5u8, 6, 7][..]));
     }
 }

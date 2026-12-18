@@ -1606,12 +1606,38 @@ fn render_voice_studio(
             });
 
             ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                cols[0].label(
+                    RichText::new("Cloudflare TURN Key ID (São Paulo)")
+                        .size(11.5)
+                        .color(TEXT_SECONDARY),
+                );
+                cols[0].add_sized(
+                    Vec2::new(cols[0].available_width() - 8.0, 28.0),
+                    egui::TextEdit::singleline(&mut ui_state.cloud_draft.cf_turn_key_id)
+                        .hint_text("cf_turn_key_id (opcional se usar TURN manual)"),
+                );
+
+                cols[1].label(
+                    RichText::new("Cloudflare API Token")
+                        .size(11.5)
+                        .color(TEXT_SECONDARY),
+                );
+                cols[1].add_sized(
+                    Vec2::new(cols[1].available_width() - 8.0, 28.0),
+                    egui::TextEdit::singleline(&mut ui_state.cloud_draft.cf_turn_api_token)
+                        .password(true)
+                        .hint_text("api_token_cloudflare"),
+                );
+            });
+
+            ui.add_space(8.0);
             ui.columns(3, |cols| {
                 cols[0].label(RichText::new("TURN Server (host:porta)").size(11.5).color(TEXT_SECONDARY));
                 cols[0].add_sized(
                     Vec2::new(cols[0].available_width() - 8.0, 28.0),
                     egui::TextEdit::singleline(&mut ui_state.cloud_draft.turn_server)
-                        .hint_text("free.expressturn.com:3478"),
+                        .hint_text("turn.cloudflare.com:3478"),
                 );
 
                 cols[1].label(RichText::new("TURN Username").size(11.5).color(TEXT_SECONDARY));
