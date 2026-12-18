@@ -59,9 +59,15 @@ pub fn render_speake_workspace(
         ui_state.selected_friend_id = snap.friends.first().map(|f| f.id.clone());
     }
 
-    if let Some(ref sel_id) = ui_state.selected_friend_id {
-        if snap.friends.iter().any(|f| &f.id == sel_id && f.unread > 0) {
-            speake.mark_read(sel_id);
+    if !ui_state.show_voice_settings && snap.mic_test_active {
+        speake.toggle_mic_test();
+    }
+
+    if !ui_state.show_voice_settings && !ui_state.show_friend_requests {
+        if let Some(ref sel_id) = ui_state.selected_friend_id {
+            if snap.friends.iter().any(|f| &f.id == sel_id && f.unread > 0) {
+                speake.mark_read(sel_id);
+            }
         }
     }
 
@@ -113,6 +119,59 @@ pub fn render_speake_workspace(
                     });
                 });
                 ui.add_space(12.0);
+            }
+
+            // Compact Persistent Active/Outgoing Call Banner when in Settings or Friend Requests
+            if ui_state.show_voice_settings || ui_state.show_friend_requests {
+                let active_banner = match &snap.call_state {
+                    CallState::Active {
+                        friend_id,
+                        friend_name,
+                        started_at,
+                        ..
+                    } => Some((
+                        friend_id.clone(),
+                        format!(
+                            "Em chamada com {friend_name} ({:02}:{:02})",
+                            started_at.elapsed().as_secs() / 60,
+                            started_at.elapsed().as_secs() % 60
+                        ),
+                    )),
+                    CallState::OutgoingRing { friend_id, .. } => {
+                        let fname = snap
+                            .friends
+                            .iter()
+                            .find(|f| &f.id == friend_id)
+                            .map(|f| f.name.as_str())
+                            .unwrap_or("Amigo");
+                        Some((friend_id.clone(), format!("Chamando {fname}...")))
+                    }
+                    _ => None,
+                };
+                if let Some((fid, banner_txt)) = active_banner {
+                    card_accent(ui, STATUS_OK, |ui| {
+                        ui.horizontal(|ui| {
+                            badge(ui, "VOZ ATIVA", STATUS_OK);
+                            ui.label(
+                                RichText::new(banner_txt)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if danger_button(ui, "Desligar").clicked() {
+                                    speake.hangup_call();
+                                }
+                                if subtle_button(ui, "Voltar à Chamada").clicked() {
+                                    ui_state.selected_friend_id = Some(fid);
+                                    ui_state.show_voice_settings = false;
+                                    ui_state.show_friend_requests = false;
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(10.0);
+                }
             }
 
             if ui_state.show_voice_settings {
@@ -185,21 +244,24 @@ fn render_speake_sidebar(
                                     .unwrap_or_else(|| "EM CALL".into());
                                 (label, STATUS_OK)
                             } else if snap.supabase_connected {
-                                let ping = snap
-                                    .turn_latency_ms
-                                    .map(|m| format!("ONLINE · {m}ms"))
-                                    .unwrap_or_else(|| {
-                                        if snap.turn_ready {
-                                            "ONLINE · VOZ OK".into()
-                                        } else {
-                                            "ONLINE".into()
-                                        }
-                                    });
-                                (ping, STATUS_OK)
+                                if !snap.turn_ready {
+                                    ("ONLINE · SEM TURN".into(), STATUS_WARN)
+                                } else {
+                                    let ping = snap
+                                        .turn_latency_ms
+                                        .map(|m| format!("ONLINE · {m}ms"))
+                                        .unwrap_or_else(|| "ONLINE · VOZ OK".into());
+                                    (ping, STATUS_OK)
+                                }
+                            } else if snap.supabase_error.is_some() {
+                                ("ERRO NUVEM".to_string(), STATUS_DANGER)
                             } else {
                                 ("CONECTANDO...".to_string(), STATUS_WARN)
                             };
-                            badge(ui, &status_lbl, status_col);
+                            let resp = ui.scope(|ui| badge(ui, &status_lbl, status_col)).response;
+                            if let Some(ref err) = snap.supabase_error {
+                                resp.on_hover_text(err);
+                            }
                         });
                     });
 
@@ -333,8 +395,14 @@ fn render_speake_sidebar(
                 .show(ui, |ui| {
                     let status_txt = if snap.voice_cfg.muted {
                         ("Microfone Mutado", STATUS_DANGER)
+                    } else if snap.voice_cfg.deafened {
+                        ("Áudio Ensurdecido", STATUS_WARN)
                     } else if matches!(snap.call_state, CallState::Active { .. }) {
                         ("Em Chamada Online", STATUS_OK)
+                    } else if matches!(snap.call_state, CallState::OutgoingRing { .. }) {
+                        ("Chamando...", STATUS_WARN)
+                    } else if matches!(snap.call_state, CallState::IncomingRing { .. }) {
+                        ("Recebendo Chamada", STATUS_OK)
                     } else if snap.mic_test_active {
                         ("Testando Mic", STATUS_WARN)
                     } else {
@@ -379,22 +447,36 @@ fn render_speake_sidebar(
                         }
                     }
                     ui.add_space(7.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        let mute_lbl = if snap.voice_cfg.muted { "Desmutar" } else { "Mutar" };
-                        if dock_toggle_btn(ui, mute_lbl, snap.voice_cfg.muted, STATUS_DANGER).clicked()
+                    ui.columns(3, |cols| {
+                        let mute_lbl = if snap.voice_cfg.muted { "Mutado" } else { "Mutar" };
+                        if dock_toggle_btn_full(
+                            &mut cols[0],
+                            mute_lbl,
+                            snap.voice_cfg.muted,
+                            STATUS_DANGER,
+                        )
+                        .clicked()
                         {
                             speake.update_voice_cfg(|c| c.muted = !c.muted);
                         }
-                        let deaf_lbl = if snap.voice_cfg.deafened { "Ouvir" } else { "Surdo" };
-                        if dock_toggle_btn(ui, deaf_lbl, snap.voice_cfg.deafened, STATUS_WARN)
-                            .clicked()
+                        let deaf_lbl = if snap.voice_cfg.deafened {
+                            "Surdo"
+                        } else {
+                            "Ensurdecer"
+                        };
+                        if dock_toggle_btn_full(
+                            &mut cols[1],
+                            deaf_lbl,
+                            snap.voice_cfg.deafened,
+                            STATUS_WARN,
+                        )
+                        .clicked()
                         {
                             speake.update_voice_cfg(|c| c.deafened = !c.deafened);
                         }
-                        if dock_toggle_btn(
-                            ui,
-                            "Config. Voz",
+                        if dock_toggle_btn_full(
+                            &mut cols[2],
+                            "Voz",
                             ui_state.show_voice_settings,
                             ACCENT_PRIMARY,
                         )
@@ -447,13 +529,18 @@ fn render_friend_row(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 draw_avatar(ui, &friend.name, 30.0, friend.online, in_call_with);
+                let text_max_w = (ui.available_width() - 72.0).max(60.0);
                 ui.vertical(|ui| {
+                    ui.set_max_width(text_max_w);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(
-                        RichText::new(&friend.name)
-                            .size(12.5)
-                            .strong()
-                            .color(TEXT_PRIMARY),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&friend.name)
+                                .size(12.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        )
+                        .truncate(),
                     );
                     let sub = if in_call_with {
                         "Em chamada"
@@ -462,14 +549,17 @@ fn render_friend_row(
                     } else {
                         "Offline"
                     };
-                    ui.label(
-                        RichText::new(format!("{sub} · {}", friend.tag))
-                            .size(10.0)
-                            .color(if in_call_with || friend.online {
-                                STATUS_OK
-                            } else {
-                                TEXT_MUTED
-                            }),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{sub} · {}", friend.tag))
+                                .size(10.0)
+                                .color(if in_call_with || friend.online {
+                                    STATUS_OK
+                                } else {
+                                    TEXT_MUTED
+                                }),
+                        )
+                        .truncate(),
                     );
                 });
 
@@ -814,15 +904,15 @@ fn render_friend_chat_view(
                 if subtle_button(ui, "Config. de Voz").clicked() {
                     ui_state.show_voice_settings = true;
                 }
-                let active_or_ringing = matches!(
+                let in_any_call = !matches!(&snap.call_state, CallState::Idle);
+                if matches!(
                     &snap.call_state,
                     CallState::Active { .. } | CallState::OutgoingRing { .. }
-                );
-                if active_or_ringing {
+                ) {
                     if danger_button(ui, "Encerrar Voz").clicked() {
                         speake.hangup_call();
                     }
-                } else if emerald_button(ui, "Ligar (Voz)").clicked() {
+                } else if !in_any_call && emerald_button(ui, "Ligar (Voz)").clicked() {
                     speake.start_call(&friend.id);
                 }
             });
@@ -845,8 +935,8 @@ fn render_friend_chat_view(
     }
 
     // Chat Messages Area
-    let input_reserve = 56.0;
-    let chat_h = (ui.available_height() - input_reserve).max(160.0);
+    let input_reserve = 74.0;
+    let chat_h = (ui.available_height() - input_reserve).max(80.0);
     egui::Frame::none()
         .fill(BG_INSET)
         .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
@@ -988,6 +1078,8 @@ fn render_active_call_stage(
                 );
                 let (local_status, local_col) = if snap.voice_cfg.muted {
                     ("Mutado", STATUS_DANGER)
+                } else if snap.voice_cfg.deafened {
+                    ("Surdo", STATUS_WARN)
                 } else if snap.local_speaking {
                     ("Falando", STATUS_OK)
                 } else {
@@ -1020,7 +1112,7 @@ fn render_active_call_stage(
 
         ui.add_space(10.0);
 
-        // Row 3: Per-Friend Volume & Quick Call Controls
+        // Row 3: Per-Friend Volume & Quick Call Controls (separated to avoid horizontal clipping)
         ui.horizontal(|ui| {
             let mut fvol = peer.volume_pct;
             ui.label(
@@ -1028,6 +1120,7 @@ fn render_active_call_stage(
                     .size(11.5)
                     .color(TEXT_SECONDARY),
             );
+            ui.spacing_mut().slider_width = 140.0;
             if ui
                 .add(
                     egui::Slider::new(&mut fvol, 0.0..=200.0)
@@ -1038,26 +1131,29 @@ fn render_active_call_stage(
             {
                 speake.set_friend_volume(&peer.id, fvol);
             }
+        });
 
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let mute_lbl = if snap.voice_cfg.muted {
+                "Mutado"
+            } else {
+                "Mutar"
+            };
+            if dock_toggle_btn(ui, mute_lbl, snap.voice_cfg.muted, STATUS_DANGER).clicked() {
+                speake.update_voice_cfg(|c| c.muted = !c.muted);
+            }
+            let deaf_lbl = if snap.voice_cfg.deafened {
+                "Surdo"
+            } else {
+                "Ensurdecer"
+            };
+            if dock_toggle_btn(ui, deaf_lbl, snap.voice_cfg.deafened, STATUS_WARN).clicked() {
+                speake.update_voice_cfg(|c| c.deafened = !c.deafened);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if danger_button(ui, "Desligar").clicked() {
                     speake.hangup_call();
-                }
-                let deaf_lbl = if snap.voice_cfg.deafened {
-                    "Surdo"
-                } else {
-                    "Ensurdecer"
-                };
-                if dock_toggle_btn(ui, deaf_lbl, snap.voice_cfg.deafened, STATUS_WARN).clicked() {
-                    speake.update_voice_cfg(|c| c.deafened = !c.deafened);
-                }
-                let mute_lbl = if snap.voice_cfg.muted {
-                    "Mutado"
-                } else {
-                    "Mutar"
-                };
-                if dock_toggle_btn(ui, mute_lbl, snap.voice_cfg.muted, STATUS_DANGER).clicked() {
-                    speake.update_voice_cfg(|c| c.muted = !c.muted);
                 }
             });
         });

@@ -1076,6 +1076,7 @@ impl eframe::App for GgOptApp {
         }
         if tb.close_clicked {
             self.window_hidden = true;
+            self.speake.set_meter_active(false);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             let msg = if self.speake.is_in_call() {
                 "GG-OPT minimizado para a Bandeja — chamada Speake continua ativa em segundo plano."
