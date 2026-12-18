@@ -112,6 +112,8 @@ mod win_tray {
     };
 
     const WM_TRAY_CALLBACK: u32 = WM_APP + 101;
+    const WM_SHOW_EXISTING: u32 = WM_APP + 102;
+    const TRAY_WND_CLASS: &str = "GGOPT_TRAY_HIDDEN_WND";
     const NIM_ADD: u32 = 0x0000_0000;
     const NIM_DELETE: u32 = 0x0000_0002;
     const NIF_MESSAGE: u32 = 0x0000_0001;
@@ -153,7 +155,7 @@ mod win_tray {
             };
 
             let hinst: HINSTANCE = GetModuleHandleW(std::ptr::null());
-            let class_name = to_wide_null("GGOPT_TRAY_HIDDEN_WND");
+            let class_name = to_wide_null(TRAY_WND_CLASS);
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: 0,
@@ -189,6 +191,20 @@ mod win_tray {
                 return;
             }
             hwnd_store.store(hwnd as isize, Ordering::Relaxed);
+
+            // Allow non-elevated second launches to signal an elevated tray window via WM_SHOW_EXISTING.
+            let user32_w = to_wide_null("user32.dll");
+            let h_user32 = LoadLibraryW(user32_w.as_ptr());
+            if !h_user32.is_null() {
+                type ChangeWindowMessageFilterExFn =
+                    unsafe extern "system" fn(HWND, u32, u32, *mut c_void) -> i32;
+                if let Some(p) = GetProcAddress(h_user32, b"ChangeWindowMessageFilterEx\0".as_ptr()) {
+                    let change_filter: ChangeWindowMessageFilterExFn = std::mem::transmute_copy(&p);
+                    const MSGFLT_ALLOW: u32 = 1;
+                    change_filter(hwnd, WM_SHOW_EXISTING, MSGFLT_ALLOW, std::ptr::null_mut());
+                }
+                FreeLibrary(h_user32);
+            }
 
             let tray_ctx = Box::new(TrayCtx {
                 tx,
@@ -260,6 +276,17 @@ mod win_tray {
             }
             return 0;
         }
+        if msg == WM_SHOW_EXISTING {
+            let ctx_ptr = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, -21)
+                as *mut TrayCtx;
+            restore_main_hwnd();
+            if !ctx_ptr.is_null() {
+                let ctx = &*ctx_ptr;
+                let _ = ctx.tx.send(TrayAction::ShowWindow);
+                (ctx.wake)();
+            }
+            return 0;
+        }
         if msg == WM_CLOSE {
             DestroyWindow(hwnd);
             return 0;
@@ -271,7 +298,7 @@ mod win_tray {
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
-    unsafe fn restore_main_hwnd() {
+    pub(super) unsafe fn restore_main_hwnd() {
         let title_w = to_wide_null("GG-OPT — Windows Performance & Optimization Suite");
         let main_hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
         if !main_hwnd.is_null() {
@@ -279,6 +306,15 @@ mod win_tray {
             ShowWindow(main_hwnd, SW_RESTORE);
             SetForegroundWindow(main_hwnd);
         }
+    }
+
+    pub(super) unsafe fn focus_tray_window() {
+        let class_w = to_wide_null(TRAY_WND_CLASS);
+        let tray_hwnd = FindWindowW(class_w.as_ptr(), std::ptr::null());
+        if !tray_hwnd.is_null() {
+            PostMessageW(tray_hwnd, WM_SHOW_EXISTING, 0, 0);
+        }
+        restore_main_hwnd();
     }
 
     fn stop_etw_fps_trace() {
@@ -370,6 +406,63 @@ mod win_tray {
     fn _unused_void(_: *mut c_void) {}
 }
 
+pub struct SingleInstanceGuard {
+    #[cfg(windows)]
+    handle: isize,
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.handle != 0 {
+            unsafe {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(self.handle as _);
+            }
+        }
+    }
+}
+
+/// Acquires the process-wide single-instance mutex (`Local\GG_OPT_SINGLE_INSTANCE_MUTEX`).
+/// Returns `None` if another GG-OPT instance is already running.
+pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+        };
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let name_w = to_wide_null("Local\\GG_OPT_SINGLE_INSTANCE_MUTEX");
+        let handle = CreateMutexW(std::ptr::null(), 0, name_w.as_ptr());
+        let err = GetLastError();
+        if handle.is_null() {
+            if err == ERROR_ACCESS_DENIED {
+                return None;
+            }
+            return Some(SingleInstanceGuard { handle: 0 });
+        }
+        if err == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        Some(SingleInstanceGuard {
+            handle: handle as isize,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Some(SingleInstanceGuard {})
+    }
+}
+
+/// Signals an existing GG-OPT instance to restore from tray and come to the foreground.
+pub fn focus_existing_instance() {
+    #[cfg(windows)]
+    unsafe {
+        win_tray::focus_tray_window();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,5 +471,18 @@ mod tests {
     fn notify_icon_data_w_size_matches_win32() {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<NotifyIconDataW>(), 976);
+    }
+
+    #[test]
+    fn single_instance_guard_prevents_second_acquire_until_dropped() {
+        let g1 = acquire_single_instance();
+        assert!(g1.is_some(), "expected first acquire_single_instance to succeed");
+        assert!(
+            acquire_single_instance().is_none(),
+            "expected second acquire_single_instance to fail while first guard is held"
+        );
+        drop(g1);
+        let g2 = acquire_single_instance();
+        assert!(g2.is_some(), "expected acquire_single_instance to succeed after drop");
     }
 }

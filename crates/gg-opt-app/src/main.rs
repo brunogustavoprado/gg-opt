@@ -88,7 +88,7 @@ fn main() {
         attach_parent_console_if_cli();
 
         if args.iter().any(|a| a == "--version" || a == "-V") {
-            println!("gg-opt 1.0.0");
+            println!(concat!("gg-opt ", env!("CARGO_PKG_VERSION")));
             return;
         }
         if args.iter().any(|a| a == "--list") {
@@ -154,10 +154,29 @@ fn main() {
         return;
     }
 
-    if !no_elevate && !gg_opt_win32::is_elevated() && try_relaunch_elevated() {
-        return;
+    let mut instance_guard = match gg_opt_win32::tray::acquire_single_instance() {
+        Some(g) => Some(g),
+        None => {
+            gg_opt_win32::tray::focus_existing_instance();
+            return;
+        }
+    };
+
+    if !no_elevate && !gg_opt_win32::is_elevated() {
+        drop(instance_guard.take());
+        if try_relaunch_elevated() {
+            return;
+        }
+        instance_guard = match gg_opt_win32::tray::acquire_single_instance() {
+            Some(g) => Some(g),
+            None => {
+                gg_opt_win32::tray::focus_existing_instance();
+                return;
+            }
+        };
     }
 
+    let _keep_single_instance = instance_guard;
     if let Err(e) = gg_opt_ui::run_gui() {
         eprintln!("Failed to start GG-OPT GUI: {e}");
         std::process::exit(1);
