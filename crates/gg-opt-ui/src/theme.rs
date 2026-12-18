@@ -1,29 +1,29 @@
 use egui::{Color32, FontData, FontDefinitions, FontFamily, Margin, Rounding, Stroke, Style, Visuals};
 
-// "Cinema Obsidian" Palette — Netflix-inspired pitch-black obsidian depth & crimson highlights
-pub const BG_CANVAS: Color32 = Color32::from_rgb(10, 10, 12);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(14, 14, 16);
-pub const BG_TITLEBAR: Color32 = Color32::from_rgb(12, 12, 14);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(20, 20, 23);
-pub const BG_SURFACE_ALT: Color32 = Color32::from_rgb(28, 28, 33);
-pub const BG_INSET: Color32 = Color32::from_rgb(13, 13, 16);
-pub const BG_HOVER: Color32 = Color32::from_rgb(38, 38, 44);
+// "Obsidian & Indigo" Palette — Official GG-OPT Logo Colors (#5E72FF Indigo + #2DD4A0 Emerald on Deep Obsidian)
+pub const BG_CANVAS: Color32 = Color32::from_rgb(9, 10, 15);
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(13, 15, 22);
+pub const BG_TITLEBAR: Color32 = Color32::from_rgb(11, 13, 19);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(18, 21, 30);
+pub const BG_SURFACE_ALT: Color32 = Color32::from_rgb(25, 29, 41);
+pub const BG_INSET: Color32 = Color32::from_rgb(11, 13, 19);
+pub const BG_HOVER: Color32 = Color32::from_rgb(32, 37, 52);
 
-pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(32, 32, 38);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(54, 54, 64);
-pub const BORDER_TOP_SHEEN: Color32 = Color32::from_rgb(229, 9, 20);
+pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(30, 35, 49);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(49, 57, 80);
+pub const BORDER_TOP_SHEEN: Color32 = Color32::from_rgb(94, 114, 255);
 
-pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(229, 9, 20); // Cinema Crimson
-pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(246, 18, 29);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(44, 10, 13, 255);
+pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(94, 114, 255); // Official GG-OPT Electric Indigo
+pub const ACCENT_PRIMARY_HOVER: Color32 = Color32::from_rgb(122, 139, 255);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(18, 22, 46, 255);
 
-pub const STATUS_OK: Color32 = Color32::from_rgb(46, 213, 145);     // Crisp Emerald
-pub const STATUS_WARN: Color32 = Color32::from_rgb(255, 184, 48);   // Warm Gold
-pub const STATUS_DANGER: Color32 = Color32::from_rgb(255, 68, 79);  // Signal Red
+pub const STATUS_OK: Color32 = Color32::from_rgb(45, 212, 160);     // Official Mint Emerald
+pub const STATUS_WARN: Color32 = Color32::from_rgb(245, 176, 65);   // Warm Amber
+pub const STATUS_DANGER: Color32 = Color32::from_rgb(255, 90, 95);  // Signal Coral
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(247, 247, 250);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(184, 184, 194);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(120, 120, 132);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 247, 252);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(176, 184, 202);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(112, 121, 142);
 
 pub fn install_native_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -92,12 +92,12 @@ pub fn apply_carbon_theme(ctx: &egui::Context) {
     style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     style.visuals.widgets.hovered.rounding = Rounding::same(8.0);
 
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(56, 18, 22);
+    style.visuals.widgets.active.bg_fill = Color32::from_rgb(28, 34, 64);
     style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_PRIMARY);
     style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     style.visuals.widgets.active.rounding = Rounding::same(8.0);
 
-    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(229, 9, 20, 64);
+    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(94, 114, 255, 60);
     style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_PRIMARY);
 
     style.spacing.item_spacing = egui::vec2(12.0, 10.0);

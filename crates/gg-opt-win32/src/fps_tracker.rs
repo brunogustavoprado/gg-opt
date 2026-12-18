@@ -130,6 +130,16 @@ pub fn foreground_window_game_with_pid(known_game_exes: &[String]) -> Option<(St
             "epicgameslauncher.exe",
             "riotclientux.exe",
             "gg-opt.exe",
+            "screenclippinghost.exe",
+            "snippingtool.exe",
+            "screensketch.exe",
+            "sharex.exe",
+            "lightshot.exe",
+            "greenshot.exe",
+            "gyazo.exe",
+            "gamebar.exe",
+            "gamebarpresencewriter.exe",
+            "textinputhost.exe",
         ];
         if IGNORED.iter().any(|x| *x == low) {
             return None;
@@ -175,6 +185,16 @@ pub fn foreground_any_app_pid() -> Option<(String, u32)> {
             "shellexperiencehost.exe",
             "startmenuexperiencehost.exe",
             "lockapp.exe",
+            "screenclippinghost.exe",
+            "snippingtool.exe",
+            "screensketch.exe",
+            "sharex.exe",
+            "lightshot.exe",
+            "greenshot.exe",
+            "gyazo.exe",
+            "gamebar.exe",
+            "gamebarpresencewriter.exe",
+            "textinputhost.exe",
         ];
         if SHELL_IGNORED.iter().any(|x| *x == low) {
             return None;

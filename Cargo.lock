@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-app"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "eframe",
  "gg-opt-core",
@@ -1208,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-core"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "gg-opt-sysinfo",
  "gg-opt-win32",
@@ -1224,7 +1224,7 @@ version = "1.0.0"
 
 [[package]]
 name = "gg-opt-sysinfo"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-telemetry"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-tweaks"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "gg-opt-core",
  "gg-opt-sysinfo",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-ui"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-win32"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "serde",
  "serde_json",

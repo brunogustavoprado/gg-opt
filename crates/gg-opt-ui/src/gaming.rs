@@ -5,11 +5,11 @@ use crate::overlay::{
 };
 use crate::theme::{
     ACCENT_PRIMARY, ACCENT_PRIMARY_HOVER, BG_INSET, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT,
-    BORDER_HAIRLINE, BORDER_STRONG, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY,
+    BORDER_HAIRLINE, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
 use crate::widgets::{
-    badge, card, card_accent, hero_header, inset_box, pill_toggle, primary_button,
+    badge, card, card_accent, hero_header, inset_box, modal_scrim, pill_toggle, primary_button,
     segmented_bar, subtle_button,
 };
 use egui::{
@@ -153,8 +153,8 @@ impl GgOptApp {
             hero_header(
                 ui,
                 IconKind::Gamepad,
-                "Biblioteca Gaming Console",
-                "Detecção automática Steam, Epic, Xbox Game Pass, Riot, GOG & Ubisoft com Game Boost 1-Clique.",
+                "Gaming Hub",
+                "Sua biblioteca unificada com Game Boost em 1 clique & HUD estilo MangoHud.",
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let scan_btn = ui.add_enabled(
@@ -162,10 +162,12 @@ impl GgOptApp {
                     egui::Button::new(
                         RichText::new(if scanning { "Escaneando..." } else { "Reescanear" })
                             .strong()
+                            .size(12.2)
                             .color(Color32::WHITE),
                     )
                     .fill(ACCENT_PRIMARY)
-                    .rounding(Rounding::same(7.0)),
+                    .stroke(Stroke::new(1.0_f32, ACCENT_PRIMARY_HOVER))
+                    .rounding(Rounding::same(8.0)),
                 );
                 if scan_btn.clicked() {
                     let (tx, rx) = mpsc::channel();
@@ -174,14 +176,17 @@ impl GgOptApp {
                         let _ = tx.send(scan_installed_games());
                     });
                 }
-                if subtle_button(ui, "Configurar Overlay").clicked() {
+                if subtle_button(ui, "Overlay HUD").clicked() {
                     self.gaming_subtab = GamingSubTab::Overlay;
+                }
+                if subtle_button(ui, "+ Adicionar .exe").clicked() {
+                    self.show_add_game_modal = true;
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
-        // Selected Game Featured Console Hero Banner
+        // Selected Game Featured Netflix Cinema Stage
         let selected_game = self
             .selected_game_id
             .as_ref()
@@ -192,97 +197,117 @@ impl GgOptApp {
         if let Some(ref hero) = selected_game {
             let (pr, pg, pb) = hero.platform.color_rgb();
             let plat_col = Color32::from_rgb(pr, pg, pb);
-            card_accent(ui, plat_col, |ui| {
-                ui.horizontal(|ui| {
-                    // Poster thumbnail (102 x 146)
-                    let poster_size = Vec2::new(102.0, 146.0);
-                    let tex = self.cover_textures.get(&hero.id).and_then(|o| o.as_ref());
-                    draw_poster_box(ui, poster_size, hero, tex, plat_col);
-                    ui.add_space(10.0);
+            let hero_border = Color32::from_rgba_unmultiplied(
+                ACCENT_PRIMARY.r(),
+                ACCENT_PRIMARY.g(),
+                ACCENT_PRIMARY.b(),
+                75,
+            );
+            egui::Frame::none()
+                .fill(BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, hero_border))
+                .rounding(Rounding::same(14.0))
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::vec2(0.0, 8.0),
+                    blur: 24.0,
+                    spread: 0.0,
+                    color: Color32::from_black_alpha(120),
+                })
+                .inner_margin(Margin::symmetric(18.0, 16.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let poster_size = Vec2::new(118.0, 162.0);
+                        let tex = self.cover_textures.get(&hero.id).and_then(|o| o.as_ref());
+                        draw_poster_box(ui, poster_size, hero, tex, plat_col);
+                        ui.add_space(12.0);
 
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            badge(ui, hero.platform.label(), plat_col);
-                            badge(ui, &format_game_size(hero.size_bytes), TEXT_SECONDARY);
-                            if let Some(ref exe) = hero.exe_name {
-                                badge(ui, exe, TEXT_MUTED);
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&hero.title)
-                                .size(22.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        if !hero.install_dir.is_empty() {
-                            ui.label(
-                                RichText::new(&hero.install_dir)
-                                    .size(11.0)
-                                    .monospace()
-                                    .color(TEXT_MUTED),
-                            );
-                        }
-                        ui.add_space(10.0);
-
-                        ui.horizontal_wrapped(|ui| {
-                            let play_btn = egui::Button::new(
-                                RichText::new("▶  JOGAR COM GAME BOOST")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(Color32::from_rgb(10, 10, 12)),
-                            )
-                            .fill(Color32::WHITE)
-                            .stroke(Stroke::new(1.0_f32, Color32::WHITE))
-                            .rounding(Rounding::same(8.0));
-                            if ui.add(play_btn).clicked() {
-                                self.launch_with_boost(hero);
-                            }
-
-                            if subtle_button(ui, "Abrir Pasta").clicked() {
-                                open_install_folder(&hero.install_dir);
-                            }
-
-                            if let Some(ref exe) = hero.exe_name {
-                                let mut wl = self.telemetry.controls.get_watchlist();
-                                let exe_low = exe.to_lowercase();
-                                let in_wl = wl.iter().any(|w| w.trim().eq_ignore_ascii_case(&exe_low));
-                                let wl_label = if in_wl {
-                                    "✓ Na Watchlist Boost"
-                                } else {
-                                    "+ Auto-Boost Watchlist"
-                                };
-                                if subtle_button(ui, wl_label).clicked() {
-                                    if in_wl {
-                                        wl.retain(|w| !w.trim().eq_ignore_ascii_case(&exe_low));
-                                    } else {
-                                        wl.push(exe.clone());
-                                    }
-                                    self.watchlist_input = wl.join(", ");
-                                    self.telemetry.controls.set_watchlist(wl);
-                                    let _ = self.telemetry.controls.export_config().save();
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                badge(ui, hero.platform.label(), plat_col);
+                                badge(ui, &format_game_size(hero.size_bytes), TEXT_SECONDARY);
+                                if let Some(ref exe) = hero.exe_name {
+                                    badge(ui, exe, TEXT_MUTED);
                                 }
-                            }
-
-                            let mut ov = self.overlay_cfg.enabled;
-                            if pill_toggle(ui, &mut ov).changed() {
-                                self.overlay_cfg.enabled = ov;
-                                let _ = self.overlay_cfg.save();
-                            }
+                            });
+                            ui.add_space(6.0);
                             ui.label(
-                                RichText::new("Overlay FPS")
-                                    .size(12.0)
-                                    .color(TEXT_SECONDARY),
+                                RichText::new(&hero.title)
+                                    .size(25.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
                             );
+                            if !hero.install_dir.is_empty() {
+                                ui.label(
+                                    RichText::new(truncate_str(&hero.install_dir, 64))
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                            ui.add_space(14.0);
+
+                            ui.horizontal_wrapped(|ui| {
+                                let play_btn = egui::Button::new(
+                                    RichText::new("▶   JOGAR AGORA")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(Color32::from_rgb(9, 10, 15)),
+                                )
+                                .fill(Color32::WHITE)
+                                .stroke(Stroke::new(1.0_f32, Color32::WHITE))
+                                .min_size(Vec2::new(146.0, 34.0))
+                                .rounding(Rounding::same(8.0));
+                                if ui.add(play_btn).clicked() {
+                                    self.launch_with_boost(hero);
+                                }
+
+                                if subtle_button(ui, "Abrir Pasta").clicked() {
+                                    open_install_folder(&hero.install_dir);
+                                }
+
+                                if let Some(ref exe) = hero.exe_name {
+                                    let mut wl = self.telemetry.controls.get_watchlist();
+                                    let exe_low = exe.to_lowercase();
+                                    let in_wl =
+                                        wl.iter().any(|w| w.trim().eq_ignore_ascii_case(&exe_low));
+                                    let wl_label = if in_wl {
+                                        "✓ Auto-Boost Ativo"
+                                    } else {
+                                        "+ Auto-Boost"
+                                    };
+                                    if subtle_button(ui, wl_label).clicked() {
+                                        if in_wl {
+                                            wl.retain(|w| !w.trim().eq_ignore_ascii_case(&exe_low));
+                                        } else {
+                                            wl.push(exe.clone());
+                                        }
+                                        self.watchlist_input = wl.join(", ");
+                                        self.telemetry.controls.set_watchlist(wl);
+                                        let _ = self.telemetry.controls.export_config().save();
+                                    }
+                                }
+
+                                ui.add_space(4.0);
+                                let mut ov = self.overlay_cfg.enabled;
+                                if pill_toggle(ui, &mut ov).changed() {
+                                    self.overlay_cfg.enabled = ov;
+                                    let _ = self.overlay_cfg.save();
+                                }
+                                ui.label(
+                                    RichText::new("Overlay FPS")
+                                        .size(12.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
                         });
                     });
                 });
-            });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
         }
 
-        // Filter bar + Search + Add Custom Game
-        ui.horizontal_wrapped(|ui| {
+        // Clean Filter Chips + Right-Aligned Search Bar (never clips)
+        ui.horizontal(|ui| {
             let filters = [
                 (None, "Todos"),
                 (Some(GamePlatform::Steam), "Steam"),
@@ -310,36 +335,15 @@ impl GgOptApp {
                 }
             }
 
-            ui.add_space(8.0);
-            ui.label(RichText::new("Buscar:").color(TEXT_MUTED));
-            ui.text_edit_singleline(&mut self.game_search);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.game_search)
+                        .hint_text("Buscar jogo...")
+                        .desired_width(175.0),
+                );
+            });
         });
-
-        ui.add_space(6.0);
-        // Inline Custom Exe Adder
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Adicionar .exe:").size(11.5).color(TEXT_MUTED));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.custom_game_title)
-                    .hint_text("Nome do Jogo")
-                    .desired_width(140.0),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.custom_game_path)
-                    .hint_text(r"C:\Games\MeuJogo\jogo.exe")
-                    .desired_width(250.0),
-            );
-            if subtle_button(ui, "+ Adicionar").clicked() && !self.custom_game_path.trim().is_empty()
-            {
-                if add_custom_game(&self.custom_game_title, &self.custom_game_path).is_ok() {
-                    self.custom_game_title.clear();
-                    self.custom_game_path.clear();
-                    self.games = scan_installed_games();
-                    self.action_logs.push("Jogo customizado adicionado à biblioteca.".into());
-                }
-            }
-        });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         if self.games.is_empty() {
             inset_box(ui, |ui| {
@@ -347,110 +351,213 @@ impl GgOptApp {
                     RichText::new(if scanning {
                         "Escaneando pastas Steam, Epic, Xbox, Riot, GOG e Ubisoft..."
                     } else {
-                        "Nenhum jogo detectado automaticamente. Adicione manualmente pelo caminho do .exe acima ou clique em Reescanear."
+                        "Nenhum jogo detectado automaticamente. Clique em \"+ Adicionar .exe\" no topo ou em Reescanear."
                     })
                     .color(TEXT_MUTED),
                 );
             });
-            return;
-        }
+        } else {
+            let q = self.game_search.to_lowercase();
+            let filtered: Vec<DetectedGame> = self
+                .games
+                .iter()
+                .filter(|g| {
+                    let plat_ok = match self.game_filter {
+                        None => true,
+                        Some(p) => g.platform == p,
+                    };
+                    let search_ok = q.is_empty() || g.title.to_lowercase().contains(&q);
+                    plat_ok && search_ok
+                })
+                .cloned()
+                .collect();
 
-        let q = self.game_search.to_lowercase();
-        let filtered: Vec<DetectedGame> = self
-            .games
-            .iter()
-            .filter(|g| {
-                let plat_ok = match self.game_filter {
-                    None => true,
-                    Some(p) => g.platform == p,
-                };
-                let search_ok = q.is_empty() || g.title.to_lowercase().contains(&q);
-                plat_ok && search_ok
-            })
-            .cloned()
-            .collect();
+            let avail_w = ui.available_width().max(420.0);
+            let cols = (avail_w / 172.0).floor().clamp(2.0, 6.0) as usize;
+            let gap = 14.0_f32;
+            let card_w = ((avail_w - (cols as f32 - 1.0) * gap) / cols as f32).floor();
+            let poster_h = (card_w * 1.40).clamp(210.0, 290.0);
 
-        let avail_w = ui.available_width().max(420.0);
-        let cols = (avail_w / 186.0).floor().clamp(2.0, 6.0) as usize;
-        let card_w = ((avail_w - (cols as f32 - 1.0) * 12.0) / cols as f32).floor();
-        let poster_h = (card_w * 1.28).clamp(170.0, 235.0);
+            let mut clicked_id: Option<String> = None;
+            let mut launch_target: Option<DetectedGame> = None;
 
-        let mut clicked_id: Option<String> = None;
-        let mut launch_target: Option<DetectedGame> = None;
+            ScrollArea::vertical().show(ui, |ui| {
+                for row_games in filtered.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for g in row_games {
+                            let is_sel = selected_game.as_ref().map(|s| s.id == g.id).unwrap_or(false);
+                            let (pr, pg, pb) = g.platform.color_rgb();
+                            let plat_col = Color32::from_rgb(pr, pg, pb);
 
-        ScrollArea::vertical().show(ui, |ui| {
-            for row_games in filtered.chunks(cols) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    for g in row_games {
-                        let is_sel = selected_game.as_ref().map(|s| s.id == g.id).unwrap_or(false);
-                        let (pr, pg, pb) = g.platform.color_rgb();
-                        let plat_col = Color32::from_rgb(pr, pg, pb);
-
-                        let (card_rect, card_resp) = ui.allocate_exact_size(
-                            Vec2::new(card_w, poster_h + 58.0),
-                            Sense::click(),
-                        );
-                        if ui.is_rect_visible(card_rect) {
-                            let hovered = card_resp.hovered();
-                            let border = if is_sel {
-                                ACCENT_PRIMARY
-                            } else if hovered {
-                                BORDER_STRONG
-                            } else {
-                                BORDER_HAIRLINE
-                            };
-                            let fill = if hovered { BG_SURFACE_ALT } else { BG_SURFACE };
-                            ui.painter().rect(
-                                card_rect,
-                                Rounding::same(10.0),
-                                fill,
-                                Stroke::new(if is_sel { 1.8_f32 } else { 1.0_f32 }, border),
+                            let (card_rect, card_resp) = ui.allocate_exact_size(
+                                Vec2::new(card_w, poster_h),
+                                Sense::click(),
                             );
+                            if ui.is_rect_visible(card_rect) {
+                                let hovered = card_resp.hovered();
+                                let tex = self.cover_textures.get(&g.id).and_then(|o| o.as_ref());
+                                paint_poster_in_rect(ui.painter(), card_rect, g, tex, plat_col);
 
-                            let poster_rect = Rect::from_min_size(
-                                Pos2::new(card_rect.left() + 6.0, card_rect.top() + 6.0),
-                                Vec2::new(card_w - 12.0, poster_h - 6.0),
-                            );
-                            let tex = self.cover_textures.get(&g.id).and_then(|o| o.as_ref());
-                            paint_poster_in_rect(ui.painter(), poster_rect, g, tex, plat_col);
+                                // Smooth bottom gradient scrim over lower 42% for floating Netflix title
+                                let scrim_bands = 6usize;
+                                let scrim_top = card_rect.bottom() - card_rect.height() * 0.44;
+                                let band_h = (card_rect.bottom() - scrim_top) / scrim_bands as f32;
+                                for b in 0..scrim_bands {
+                                    let alpha = ((b + 1) as f32 / scrim_bands as f32 * 230.0) as u8;
+                                    let y0 = scrim_top + b as f32 * band_h;
+                                    let y1 = (y0 + band_h + 1.0).min(card_rect.bottom() - 1.0);
+                                    let rnd = if b == scrim_bands - 1 {
+                                        Rounding {
+                                            nw: 0.0,
+                                            ne: 0.0,
+                                            sw: 11.0,
+                                            se: 11.0,
+                                        }
+                                    } else {
+                                        Rounding::ZERO
+                                    };
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_max(
+                                            Pos2::new(card_rect.left() + 1.0, y0),
+                                            Pos2::new(card_rect.right() - 1.0, y1),
+                                        ),
+                                        rnd,
+                                        Color32::from_rgba_unmultiplied(8, 10, 15, alpha),
+                                    );
+                                }
 
-                            // Title + Footer
-                            let title_pos = Pos2::new(card_rect.left() + 10.0, poster_rect.bottom() + 10.0);
-                            let short_title = truncate_str(&g.title, 20);
-                            ui.painter().text(
-                                title_pos,
-                                Align2::LEFT_TOP,
-                                short_title,
-                                FontId::proportional(12.5),
-                                TEXT_PRIMARY,
-                            );
-                            ui.painter().text(
-                                Pos2::new(card_rect.left() + 10.0, poster_rect.bottom() + 29.0),
-                                Align2::LEFT_TOP,
-                                format!("{} · {}", g.platform.label(), format_game_size(g.size_bytes)),
-                                FontId::proportional(10.5),
-                                TEXT_MUTED,
-                            );
+                                // Floating title + subtitle directly inside poster bottom
+                                let short_title = truncate_str(&g.title, 20);
+                                ui.painter().text(
+                                    Pos2::new(card_rect.left() + 12.0, card_rect.bottom() - 38.0),
+                                    Align2::LEFT_TOP,
+                                    short_title,
+                                    FontId::proportional(13.5),
+                                    TEXT_PRIMARY,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(card_rect.left() + 12.0, card_rect.bottom() - 20.0),
+                                    Align2::LEFT_TOP,
+                                    format!(
+                                        "{} · {}",
+                                        g.platform.label(),
+                                        format_game_size(g.size_bytes)
+                                    ),
+                                    FontId::proportional(10.5),
+                                    TEXT_SECONDARY,
+                                );
+
+                                // Hover quick-play pill badge in top-right
+                                if hovered {
+                                    let play_pill = Rect::from_min_size(
+                                        Pos2::new(card_rect.right() - 62.0, card_rect.top() + 8.0),
+                                        Vec2::new(54.0, 20.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        play_pill,
+                                        Rounding::same(99.0),
+                                        STATUS_OK,
+                                    );
+                                    ui.painter().text(
+                                        play_pill.center(),
+                                        Align2::CENTER_CENTER,
+                                        "▶ JOGAR",
+                                        FontId::proportional(9.5),
+                                        Color32::from_rgb(9, 10, 15),
+                                    );
+                                }
+
+                                // Outer luminous border on selection/hover
+                                let border = if is_sel {
+                                    ACCENT_PRIMARY
+                                } else if hovered {
+                                    ACCENT_PRIMARY_HOVER
+                                } else {
+                                    BORDER_HAIRLINE
+                                };
+                                ui.painter().rect_stroke(
+                                    card_rect,
+                                    Rounding::same(12.0),
+                                    Stroke::new(
+                                        if is_sel || hovered { 2.0_f32 } else { 1.0_f32 },
+                                        border,
+                                    ),
+                                );
+                            }
+
+                            if card_resp.clicked() {
+                                clicked_id = Some(g.id.clone());
+                            }
+                            if card_resp.double_clicked() {
+                                launch_target = Some(g.clone());
+                            }
                         }
+                    });
+                    ui.add_space(gap);
+                }
+            });
 
-                        if card_resp.clicked() {
-                            clicked_id = Some(g.id.clone());
-                        }
-                        if card_resp.double_clicked() {
-                            launch_target = Some(g.clone());
-                        }
-                    }
-                });
-                ui.add_space(12.0);
+            if let Some(id) = clicked_id {
+                self.selected_game_id = Some(id);
             }
-        });
-
-        if let Some(id) = clicked_id {
-            self.selected_game_id = Some(id);
+            if let Some(g) = launch_target {
+                self.launch_with_boost(&g);
+            }
         }
-        if let Some(g) = launch_target {
-            self.launch_with_boost(&g);
+
+        // Clean Modal for Adding Custom Game (.exe)
+        if self.show_add_game_modal {
+            modal_scrim(ctx);
+            egui::Window::new("Adicionar Jogo Manualmente")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .fixed_size(Vec2::new(400.0, 195.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new("Nome do Jogo")
+                            .size(11.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.add_sized(
+                        Vec2::new(ui.available_width(), 30.0),
+                        egui::TextEdit::singleline(&mut self.custom_game_title)
+                            .hint_text("Ex: Valorant"),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Caminho do Executável (.exe)")
+                            .size(11.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.add_sized(
+                        Vec2::new(ui.available_width(), 30.0),
+                        egui::TextEdit::singleline(&mut self.custom_game_path)
+                            .hint_text(r"Ex: C:\Games\MeuJogo\jogo.exe"),
+                    );
+                    ui.add_space(14.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let valid = !self.custom_game_path.trim().is_empty();
+                        ui.add_enabled_ui(valid, |ui| {
+                            if primary_button(ui, "Adicionar").clicked() {
+                                if add_custom_game(&self.custom_game_title, &self.custom_game_path)
+                                    .is_ok()
+                                {
+                                    self.custom_game_title.clear();
+                                    self.custom_game_path.clear();
+                                    self.games = scan_installed_games();
+                                    self.show_add_game_modal = false;
+                                    self.action_logs
+                                        .push("Jogo customizado adicionado à biblioteca.".into());
+                                }
+                            }
+                        });
+                        if subtle_button(ui, "Cancelar").clicked() {
+                            self.show_add_game_modal = false;
+                        }
+                    });
+                });
         }
     }
 
@@ -718,12 +825,7 @@ fn paint_poster_in_rect(
     tex: Option<&egui::TextureHandle>,
     plat_col: Color32,
 ) {
-    painter.rect(
-        rect,
-        Rounding::same(7.0),
-        BG_INSET,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(plat_col.r(), plat_col.g(), plat_col.b(), 80)),
-    );
+    painter.rect_filled(rect, Rounding::same(12.0), BG_INSET);
 
     if let Some(t) = tex {
         painter.image(
@@ -733,9 +835,49 @@ fn paint_poster_in_rect(
             Color32::WHITE,
         );
     } else {
-        // Stylized console monogram poster when no local artwork exists
-        let accent_bg = Color32::from_rgba_unmultiplied(plat_col.r(), plat_col.g(), plat_col.b(), 28);
-        painter.rect_filled(rect.shrink(2.0), Rounding::same(6.0), accent_bg);
+        // Stylized cinema multi-band artwork when no local cover exists
+        let mut h = 0u32;
+        for b in game.title.as_bytes() {
+            h = h.wrapping_mul(31).wrapping_add(*b as u32);
+        }
+        let hue_pair = match h % 4 {
+            0 => (Color32::from_rgb(28, 36, 82), Color32::from_rgb(13, 16, 30)),
+            1 => (Color32::from_rgb(20, 68, 66), Color32::from_rgb(11, 18, 24)),
+            2 => (Color32::from_rgb(66, 34, 88), Color32::from_rgb(16, 14, 28)),
+            _ => (Color32::from_rgb(74, 42, 28), Color32::from_rgb(18, 14, 16)),
+        };
+        let bands = 6usize;
+        let bh = (rect.height() - 2.0) / bands as f32;
+        for idx in 0..bands {
+            let t = idx as f32 / (bands - 1) as f32;
+            let r = (hue_pair.0.r() as f32 * (1.0 - t) + hue_pair.1.r() as f32 * t) as u8;
+            let g = (hue_pair.0.g() as f32 * (1.0 - t) + hue_pair.1.g() as f32 * t) as u8;
+            let b = (hue_pair.0.b() as f32 * (1.0 - t) + hue_pair.1.b() as f32 * t) as u8;
+            let rnd = if idx == 0 {
+                Rounding { nw: 11.0, ne: 11.0, sw: 0.0, se: 0.0 }
+            } else if idx == bands - 1 {
+                Rounding { nw: 0.0, ne: 0.0, sw: 11.0, se: 11.0 }
+            } else {
+                Rounding::ZERO
+            };
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(rect.left() + 1.0, rect.top() + 1.0 + idx as f32 * bh),
+                    Pos2::new(rect.right() - 1.0, (rect.top() + 1.0 + (idx + 1) as f32 * bh + 0.5).min(rect.bottom() - 1.0)),
+                ),
+                rnd,
+                Color32::from_rgb(r, g, b),
+            );
+        }
+
+        // Subtle centered glowing monogram medallion
+        let medallion = Pos2::new(rect.center().x, rect.top() + rect.height() * 0.42);
+        painter.circle(
+            medallion,
+            28.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34)),
+        );
         let initials: String = game
             .title
             .split_whitespace()
@@ -744,23 +886,23 @@ fn paint_poster_in_rect(
             .collect::<String>()
             .to_uppercase();
         painter.text(
-            rect.center(),
+            medallion,
             Align2::CENTER_CENTER,
             if initials.is_empty() { "GG".to_string() } else { initials },
-            FontId::proportional(28.0),
-            plat_col,
+            FontId::proportional(24.0),
+            TEXT_PRIMARY,
         );
     }
 
-    // Platform corner pill
+    // Sleek floating platform pill (top-left)
     let pill = Rect::from_min_size(
-        Pos2::new(rect.left() + 6.0, rect.top() + 6.0),
-        Vec2::new(66.0, 16.0),
+        Pos2::new(rect.left() + 8.0, rect.top() + 8.0),
+        Vec2::new(62.0, 18.0),
     );
     painter.rect_filled(
         pill,
-        Rounding::same(4.0),
-        Color32::from_rgba_unmultiplied(10, 12, 16, 205),
+        Rounding::same(99.0),
+        Color32::from_rgba_unmultiplied(9, 10, 15, 215),
     );
     painter.text(
         pill.center(),

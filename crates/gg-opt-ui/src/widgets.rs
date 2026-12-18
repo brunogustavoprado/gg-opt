@@ -60,64 +60,40 @@ pub fn inset_box<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// Full-width Netflix-style cinema hero banner with crimson edge accent and bold typography.
+/// Clean hero header with glowing rounded indigo icon pill, bold title, and muted subtitle.
+/// Intentionally avoids full-width frame expansion so right-side controls/badges stay aligned.
 pub fn hero_header(ui: &mut Ui, icon: IconKind, title: &str, subtitle: &str) {
-    let glow_border = Color32::from_rgba_unmultiplied(
-        ACCENT_PRIMARY.r(),
-        ACCENT_PRIMARY.g(),
-        ACCENT_PRIMARY.b(),
-        72,
-    );
-    egui::Frame::none()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, glow_border))
-        .rounding(Rounding::same(14.0))
-        .shadow(egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 8.0),
-            blur: 22.0,
-            spread: 0.0,
-            color: Color32::from_black_alpha(120),
-        })
-        .inner_margin(Margin::symmetric(18.0, 14.0))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let icon_box = Vec2::splat(42.0);
-                let (rect, _) = ui.allocate_exact_size(icon_box, Sense::hover());
-                if ui.is_rect_visible(rect) {
-                    let fill = Color32::from_rgba_unmultiplied(
-                        ACCENT_PRIMARY.r(),
-                        ACCENT_PRIMARY.g(),
-                        ACCENT_PRIMARY.b(),
-                        36,
-                    );
-                    let stroke = Color32::from_rgba_unmultiplied(
-                        ACCENT_PRIMARY.r(),
-                        ACCENT_PRIMARY.g(),
-                        ACCENT_PRIMARY.b(),
-                        120,
-                    );
-                    ui.painter().rect(
-                        rect,
-                        Rounding::same(11.0),
-                        fill,
-                        Stroke::new(1.0_f32, stroke),
-                    );
-                    draw_icon(ui.painter(), rect.center(), 20.0, icon, ACCENT_PRIMARY);
-                }
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(
-                        RichText::new(title)
-                            .size(22.5)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.label(RichText::new(subtitle).size(12.5).color(TEXT_SECONDARY));
-                });
-            });
+    ui.horizontal(|ui| {
+        let icon_box = Vec2::splat(38.0);
+        let (rect, _) = ui.allocate_exact_size(icon_box, Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let fill = Color32::from_rgba_unmultiplied(
+                ACCENT_PRIMARY.r(),
+                ACCENT_PRIMARY.g(),
+                ACCENT_PRIMARY.b(),
+                30,
+            );
+            let stroke = Color32::from_rgba_unmultiplied(
+                ACCENT_PRIMARY.r(),
+                ACCENT_PRIMARY.g(),
+                ACCENT_PRIMARY.b(),
+                105,
+            );
+            ui.painter()
+                .rect(rect, Rounding::same(10.0), fill, Stroke::new(1.0_f32, stroke));
+            draw_icon(ui.painter(), rect.center(), 18.5, icon, ACCENT_PRIMARY);
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(
+                RichText::new(title)
+                    .size(21.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.label(RichText::new(subtitle).size(12.0).color(TEXT_MUTED));
         });
+    });
 }
 
 /// Sidebar group label (clean muted uppercase).
@@ -293,16 +269,17 @@ pub fn pill_toggle(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
-/// Full-pill translucent status badge.
+/// Crisp non-wrapping translucent status pill badge.
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
-    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 85);
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 24);
+    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 80);
     egui::Frame::none()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke))
-        .rounding(Rounding::same(99.0))
-        .inner_margin(Margin::symmetric(9.0, 3.0))
+        .rounding(Rounding::same(6.0))
+        .inner_margin(Margin::symmetric(8.0, 2.5))
         .show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.label(RichText::new(text).size(10.5).strong().color(color));
         });
 }
@@ -384,7 +361,7 @@ pub fn steam_mode_titlebar(
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     egui::TopBottomPanel::top("custom_titlebar")
-        .exact_height(54.0)
+        .exact_height(52.0)
         .frame(
             egui::Frame::none()
                 .fill(BG_TITLEBAR)
