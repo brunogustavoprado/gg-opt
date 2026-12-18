@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="78" viewBox="0 0 440 78" fill="none">
+  <defs>
+    <linearGradient id="btnBg" x1="0" y1="0" x2="440" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5E72FF"/>
+      <stop offset="55%" stop-color="#4B5FF5"/>
+      <stop offset="100%" stop-color="#3B4CE0"/>
+    </linearGradient>
+    <linearGradient id="btnStroke" x1="0" y1="0" x2="440" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#96A4FF" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#5E72FF" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#2DD4A0" stop-opacity="0.7"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer subtle glow frame -->
+  <rect x="2" y="2" width="436" height="74" rx="14" fill="#0E0F12"/>
+  <rect x="3" y="3" width="434" height="72" rx="13" fill="url(#btnBg)" stroke="url(#btnStroke)" stroke-width="1.5"/>
+  <rect x="4" y="4" width="432" height="35" rx="12" fill="url(#sheen)"/>
+
+  <!-- Left icon pill -->
+  <rect x="18" y="16" width="46" height="46" rx="10" fill="#0E0F12" fill-opacity="0.24" stroke="#FFFFFF" stroke-opacity="0.18"/>
+  <path d="M41 27V44M41 44L34 37M41 44L48 37" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 49H50" stroke="#2DD4A0" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- Main CTA Text -->
+  <text x="80" y="37" fill="#FFFFFF" font-family="Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="19" font-weight="800" letter-spacing="0.6">
+    BAIXAR GG-OPT v3.2
+  </text>
+  <text x="80" y="57" fill="#DDE3FF" font-family="Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600" letter-spacing="0.3">
+    Windows 10 / 11 x64  ·  EXE Nativo Único  ·  3.6 MB
+  </text>
+
+  <!-- Right chevron badge -->
+  <circle cx="404" cy="39" r="14" fill="#FFFFFF" fill-opacity="0.14"/>
+  <path d="M401 33L407 39L401 45" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
