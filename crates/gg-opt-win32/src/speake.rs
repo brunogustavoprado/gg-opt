@@ -165,9 +165,9 @@ impl Default for VoiceConfig {
 
 const DEFAULT_SUPABASE_URL: &str = "https://gzpyombzlkmmzzxpfhgd.supabase.co";
 const DEFAULT_SUPABASE_KEY: &str = "sb_publishable_ryJeFYLb4XmA50UjdV8QrA_lbKSXgOZ";
-const DEFAULT_TURN_SERVER: &str = "openrelay.metered.ca:80";
-const DEFAULT_TURN_USER: &str = "openrelayproject";
-const DEFAULT_TURN_PASS: &str = "openrelayproject";
+const DEFAULT_TURN_SERVER: &str = "free.expressturn.com:3478";
+const DEFAULT_TURN_USER: &str = "000000002113050117";
+const DEFAULT_TURN_PASS: &str = "d1dGtAoSrp6iX0zZ08eUvJyngek=";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -365,7 +365,13 @@ impl SpeakePersistState {
             st.cloud_cfg.supabase_url = DEFAULT_SUPABASE_URL.to_string();
             st.cloud_cfg.supabase_anon_key = DEFAULT_SUPABASE_KEY.to_string();
         }
-        if st.cloud_cfg.turn_server.trim().is_empty() {
+        if st.cloud_cfg.turn_server.trim().is_empty()
+            || st
+                .cloud_cfg
+                .turn_server
+                .trim()
+                .eq_ignore_ascii_case("openrelay.metered.ca:80")
+        {
             st.cloud_cfg.turn_server = DEFAULT_TURN_SERVER.to_string();
             st.cloud_cfg.turn_username = DEFAULT_TURN_USER.to_string();
             st.cloud_cfg.turn_credential = DEFAULT_TURN_PASS.to_string();

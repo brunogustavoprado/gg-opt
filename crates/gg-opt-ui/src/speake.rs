@@ -1213,7 +1213,7 @@ fn render_voice_studio(
                 cols[0].add_sized(
                     Vec2::new(cols[0].available_width() - 8.0, 28.0),
                     egui::TextEdit::singleline(&mut ui_state.cloud_draft.turn_server)
-                        .hint_text("global.relay.metered.ca:80"),
+                        .hint_text("free.expressturn.com:3478"),
                 );
 
                 cols[1].label(RichText::new("TURN Username").size(11.5).color(TEXT_SECONDARY));
