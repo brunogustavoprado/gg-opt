@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 pub struct SpeakeUiState {
     pub selected_friend_id: Option<String>,
     pub show_voice_settings: bool,
+    pub show_friend_requests: bool,
     pub show_add_friend_modal: bool,
     pub add_friend_name: String,
     pub add_friend_tag: String,
@@ -105,6 +106,7 @@ pub fn render_speake_workspace(
                             if emerald_button(ui, "Atender Voz").clicked() {
                                 ui_state.selected_friend_id = Some(friend_id.clone());
                                 ui_state.show_voice_settings = false;
+                                ui_state.show_friend_requests = false;
                                 speake.accept_call();
                             }
                         });
@@ -115,6 +117,8 @@ pub fn render_speake_workspace(
 
             if ui_state.show_voice_settings {
                 render_voice_studio(ctx, ui, speake, &snap, ui_state);
+            } else if ui_state.show_friend_requests {
+                render_friend_requests_view(ui, speake, &snap, ui_state);
             } else {
                 render_friend_chat_view(ui, speake, &snap, ui_state);
             }
@@ -225,7 +229,7 @@ fn render_speake_sidebar(
 
             ui.add_space(10.0);
 
-            // 2. Add Friend Button
+            // 2. Add Friend Button & Friend Requests Tab Button
             if ui
                 .add_sized(
                     Vec2::new(ui.available_width(), 32.0),
@@ -244,6 +248,38 @@ fn render_speake_sidebar(
                 ui_state.add_friend_tag.clear();
                 ui_state.add_friend_error = None;
                 ui_state.show_add_friend_modal = true;
+            }
+
+            ui.add_space(6.0);
+            let incoming_cnt = snap.friend_requests.iter().filter(|r| r.incoming).count();
+            let total_req_cnt = snap.friend_requests.len();
+            let req_btn_label = if incoming_cnt == 1 {
+                "Pedidos de Amizade (1 novo)".to_string()
+            } else if incoming_cnt > 1 {
+                format!("Pedidos de Amizade ({incoming_cnt} novos)")
+            } else if total_req_cnt > 0 {
+                format!("Pedidos de Amizade ({total_req_cnt})")
+            } else {
+                "Pedidos de Amizade".to_string()
+            };
+            let req_active = ui_state.show_friend_requests && !ui_state.show_voice_settings;
+            let req_accent = if incoming_cnt > 0 {
+                STATUS_OK
+            } else {
+                ACCENT_PRIMARY
+            };
+            if dock_toggle_btn_full(
+                ui,
+                &req_btn_label,
+                req_active || incoming_cnt > 0,
+                req_accent,
+            )
+            .clicked()
+            {
+                ui_state.show_friend_requests = !ui_state.show_friend_requests;
+                if ui_state.show_friend_requests {
+                    ui_state.show_voice_settings = false;
+                }
             }
 
             ui.add_space(10.0);
@@ -365,6 +401,9 @@ fn render_speake_sidebar(
                         .clicked()
                         {
                             ui_state.show_voice_settings = !ui_state.show_voice_settings;
+                            if ui_state.show_voice_settings {
+                                ui_state.show_friend_requests = false;
+                            }
                         }
                     });
                 });
@@ -378,8 +417,9 @@ fn render_friend_row(
     ui_state: &mut SpeakeUiState,
     friend: &SpeakeFriend,
 ) {
-    let selected =
-        !ui_state.show_voice_settings && ui_state.selected_friend_id.as_deref() == Some(&friend.id);
+    let selected = !ui_state.show_voice_settings
+        && !ui_state.show_friend_requests
+        && ui_state.selected_friend_id.as_deref() == Some(&friend.id);
     let in_call_with = matches!(
         &snap.call_state,
         CallState::Active { friend_id, .. } | CallState::OutgoingRing { friend_id, .. }
@@ -465,6 +505,7 @@ fn render_friend_row(
                         if ui.add(call_btn).clicked() {
                             ui_state.selected_friend_id = Some(friend.id.clone());
                             ui_state.show_voice_settings = false;
+                            ui_state.show_friend_requests = false;
                             speake.start_call(&friend.id);
                         }
                     }
@@ -476,8 +517,197 @@ fn render_friend_row(
     if resp.interact(Sense::click()).clicked() {
         ui_state.selected_friend_id = Some(friend.id.clone());
         ui_state.show_voice_settings = false;
+        ui_state.show_friend_requests = false;
         speake.mark_read(&friend.id);
     }
+}
+
+// ============================================================================
+// Central View 0: Pedidos de Amizade (Recebidos & Enviados)
+// ============================================================================
+
+fn render_friend_requests_view(
+    ui: &mut Ui,
+    speake: &SpeakeService,
+    snap: &SpeakeSnapshot,
+    ui_state: &mut SpeakeUiState,
+) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                    RichText::new("Pedidos de Amizade")
+                        .size(18.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(
+                        "Ninguém aparece na sua lista nem pode te chamar sem você aceitar o pedido.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary_button(ui, "+ Enviar Pedido").clicked() {
+                    ui_state.add_friend_name.clear();
+                    ui_state.add_friend_tag.clear();
+                    ui_state.add_friend_error = None;
+                    ui_state.show_add_friend_modal = true;
+                }
+                if !snap.friends.is_empty() && subtle_button(ui, "Voltar ao Chat").clicked() {
+                    ui_state.show_friend_requests = false;
+                }
+            });
+        });
+    });
+
+    ui.add_space(12.0);
+
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let incoming: Vec<_> = snap
+                .friend_requests
+                .iter()
+                .filter(|r| r.incoming)
+                .collect();
+            let outgoing: Vec<_> = snap
+                .friend_requests
+                .iter()
+                .filter(|r| !r.incoming)
+                .collect();
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("PEDIDOS RECEBIDOS")
+                        .size(11.0)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                badge(
+                    ui,
+                    &incoming.len().to_string(),
+                    if incoming.is_empty() {
+                        TEXT_MUTED
+                    } else {
+                        STATUS_OK
+                    },
+                );
+            });
+            ui.add_space(6.0);
+
+            if incoming.is_empty() {
+                inset_box(ui, |ui| {
+                    ui.label(
+                        RichText::new("Nenhum pedido de amizade recebido no momento.")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
+            } else {
+                for req in incoming {
+                    card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            draw_avatar(ui, &req.name, 38.0, true, false);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(
+                                    RichText::new(&req.name)
+                                        .size(14.5)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.label(
+                                    RichText::new(&req.tag)
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if danger_button(ui, "Recusar").clicked() {
+                                    speake.decline_friend_request(&req.tag);
+                                }
+                                if emerald_button(ui, "Aceitar").clicked() {
+                                    if let Some(fid) = speake.accept_friend_request(&req.tag) {
+                                        ui_state.selected_friend_id = Some(fid);
+                                        ui_state.show_friend_requests = false;
+                                    }
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            }
+
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("PEDIDOS ENVIADOS")
+                        .size(11.0)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                badge(
+                    ui,
+                    &outgoing.len().to_string(),
+                    if outgoing.is_empty() {
+                        TEXT_MUTED
+                    } else {
+                        STATUS_WARN
+                    },
+                );
+            });
+            ui.add_space(6.0);
+
+            if outgoing.is_empty() {
+                inset_box(ui, |ui| {
+                    ui.label(
+                        RichText::new("Nenhum pedido pendente enviado.")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
+            } else {
+                for req in outgoing {
+                    card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            draw_avatar(ui, &req.name, 38.0, false, false);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&req.name)
+                                            .size(14.5)
+                                            .strong()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    badge(ui, "AGUARDANDO", STATUS_WARN);
+                                });
+                                ui.label(
+                                    RichText::new(&req.tag)
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if subtle_button(ui, "Cancelar").clicked() {
+                                    speake.decline_friend_request(&req.tag);
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            }
+        });
 }
 
 // ============================================================================
@@ -1459,13 +1689,13 @@ fn render_add_friend_modal(
                 .show(ui, |ui| {
                     ui.set_width(390.0);
                     ui.label(
-                        RichText::new("Adicionar Amigo no Speake")
+                        RichText::new("Enviar Pedido de Amizade")
                             .size(16.0)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        RichText::new("Adicione qualquer amigo online pela Tag Speake dele.")
+                        RichText::new("Envie um pedido pela Tag Speake. Ele só vira seu amigo após aceitar na aba Pedidos de Amizade.")
                             .size(11.5)
                             .color(TEXT_MUTED),
                     );
@@ -1501,11 +1731,17 @@ fn render_add_friend_modal(
 
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, "Adicionar").clicked() {
+                        if primary_button(ui, "Enviar Pedido").clicked() {
                             match speake.add_friend(&ui_state.add_friend_name, &ui_state.add_friend_tag) {
-                                Ok(new_id) => {
-                                    ui_state.selected_friend_id = Some(new_id);
-                                    ui_state.show_voice_settings = false;
+                                Ok(res) => {
+                                    if res.starts_with("req:") {
+                                        ui_state.show_friend_requests = true;
+                                        ui_state.show_voice_settings = false;
+                                    } else {
+                                        ui_state.selected_friend_id = Some(res);
+                                        ui_state.show_voice_settings = false;
+                                        ui_state.show_friend_requests = false;
+                                    }
                                     ui_state.show_add_friend_modal = false;
                                     ui_state.add_friend_error = None;
                                 }

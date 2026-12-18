@@ -229,6 +229,14 @@ pub struct ChatMessage {
     pub delivered: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendRequest {
+    pub tag: String,
+    pub name: String,
+    pub incoming: bool,
+    pub created_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpeakeFriend {
     pub id: String,
@@ -290,6 +298,8 @@ pub struct SpeakePersistState {
     pub last_msg_id: i64,
     pub last_sig_id: i64,
     pub friends: Vec<SpeakeFriend>,
+    #[serde(default)]
+    pub friend_requests: Vec<FriendRequest>,
     pub voice_cfg: VoiceConfig,
     pub cloud_cfg: CloudConfig,
 }
@@ -352,6 +362,7 @@ impl Default for SpeakePersistState {
             last_msg_id: 0,
             last_sig_id: 0,
             friends: Vec::new(),
+            friend_requests: Vec::new(),
             voice_cfg: VoiceConfig::default(),
             cloud_cfg: CloudConfig::default(),
         }
@@ -429,6 +440,7 @@ pub struct SpeakeSnapshot {
     pub turn_latency_ms: Option<u32>,
     pub turn_status: String,
     pub friends: Vec<SpeakeFriend>,
+    pub friend_requests: Vec<FriendRequest>,
     pub voice_cfg: VoiceConfig,
     pub call_state: CallState,
     pub mic_test_active: bool,
@@ -1955,6 +1967,7 @@ impl SpeakeService {
             turn_latency_ms: g.turn_latency_ms,
             turn_status: g.turn_status.clone(),
             friends: g.persist.friends.clone(),
+            friend_requests: g.persist.friend_requests.clone(),
             voice_cfg: g.persist.voice_cfg.clone(),
             call_state: g.call_state.clone(),
             mic_test_active: g.mic_test_active,
@@ -2045,34 +2058,105 @@ impl SpeakeService {
     pub fn add_friend(&self, name: &str, tag_input: &str) -> Result<String, String> {
         let (friend_name, full_tag) = parse_discord_tag(name, tag_input)?;
         let mut g = self.shared.lock().map_err(|_| "Erro interno".to_string())?;
-        if let Some(existing) = g
-            .persist
-            .friends
-            .iter()
-            .find(|f| f.tag.eq_ignore_ascii_case(&full_tag))
-        {
-            return Ok(existing.id.clone());
-        }
         if full_tag.eq_ignore_ascii_case(&g.persist.user_tag) {
             return Err("Você não pode adicionar sua própria Tag.".into());
         }
-        let id = format!(
-            "f_{}",
-            unix_ms_now().saturating_add(g.persist.friends.len() as u64 + 1)
-        );
-        g.persist.friends.push(SpeakeFriend {
-            id: id.clone(),
-            name: friend_name,
-            tag: full_tag,
-            volume_pct: 100.0,
-            messages: Vec::new(),
-            unread: 0,
-            online: false,
-            last_seen_ms: 0,
-            relay_addr: String::new(),
+        if g.persist
+            .friends
+            .iter()
+            .any(|f| f.tag.eq_ignore_ascii_case(&full_tag))
+        {
+            return Err("Este usuário já está na sua lista de amigos.".into());
+        }
+
+        let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
+        if let Some(idx) = g
+            .persist
+            .friend_requests
+            .iter()
+            .position(|r| r.incoming && r.tag.eq_ignore_ascii_case(&full_tag))
+        {
+            let req = g.persist.friend_requests.remove(idx);
+            let display = if name.trim().is_empty() {
+                req.name
+            } else {
+                friend_name
+            };
+            let fid = upsert_cloud_friend(&mut g, &req.tag, &display, "", unix_ms_now() as i64, false);
+            g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                to_tag: req.tag,
+                kind: "FRIEND_ACCEPT".into(),
+                relay_addr: my_relay,
+            });
+            g.presence_dirty = true;
+            let _ = g.persist.save();
+            return Ok(fid);
+        }
+
+        if !g
+            .persist
+            .friend_requests
+            .iter()
+            .any(|r| !r.incoming && r.tag.eq_ignore_ascii_case(&full_tag))
+        {
+            g.persist.friend_requests.push(FriendRequest {
+                tag: full_tag.clone(),
+                name: friend_name,
+                incoming: false,
+                created_ms: unix_ms_now(),
+            });
+        }
+        g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+            to_tag: full_tag.clone(),
+            kind: "FRIEND_REQ".into(),
+            relay_addr: my_relay,
         });
         let _ = g.persist.save();
-        Ok(id)
+        Ok(format!("req:{full_tag}"))
+    }
+
+    pub fn accept_friend_request(&self, tag: &str) -> Option<String> {
+        let mut g = self.shared.lock().ok()?;
+        let idx = g
+            .persist
+            .friend_requests
+            .iter()
+            .position(|r| r.tag.eq_ignore_ascii_case(tag))?;
+        let req = g.persist.friend_requests.remove(idx);
+        let fid = upsert_cloud_friend(&mut g, &req.tag, &req.name, "", unix_ms_now() as i64, false);
+        let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
+        g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+            to_tag: req.tag,
+            kind: "FRIEND_ACCEPT".into(),
+            relay_addr: my_relay,
+        });
+        g.presence_dirty = true;
+        let _ = g.persist.save();
+        Some(fid)
+    }
+
+    pub fn decline_friend_request(&self, tag: &str) {
+        if let Ok(mut g) = self.shared.lock() {
+            if let Some(idx) = g
+                .persist
+                .friend_requests
+                .iter()
+                .position(|r| r.tag.eq_ignore_ascii_case(tag))
+            {
+                let req = g.persist.friend_requests.remove(idx);
+                let kind = if req.incoming {
+                    "FRIEND_DECLINE"
+                } else {
+                    "FRIEND_CANCEL"
+                };
+                g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                    to_tag: req.tag,
+                    kind: kind.into(),
+                    relay_addr: String::new(),
+                });
+                let _ = g.persist.save();
+            }
+        }
     }
 
     pub fn remove_friend(&self, friend_id: &str) {
@@ -2323,11 +2407,6 @@ fn push_chime(queue: &mut VecDeque<PlaybackFrame>, sample_rate: u32, freq_a: f32
 // ============================================================================
 
 #[derive(Deserialize)]
-struct SupaIdRow {
-    id: i64,
-}
-
-#[derive(Deserialize)]
 struct SupaUserRow {
     tag: String,
     display_name: String,
@@ -2402,6 +2481,111 @@ fn upsert_cloud_friend(
     });
     let _ = g.persist.save();
     id
+}
+
+fn apply_friend_signal(
+    g: &mut SpeakeShared,
+    from_tag: &str,
+    from_name: &str,
+    kind: &str,
+    relay_addr: &str,
+) {
+    let display = if from_name.trim().is_empty() {
+        from_tag
+            .split_once('#')
+            .map(|(n, _)| n)
+            .unwrap_or(from_tag)
+            .to_string()
+    } else {
+        from_name.trim().to_string()
+    };
+    let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
+
+    match kind {
+        "FRIEND_REQ" => {
+            if let Some(f) = g
+                .persist
+                .friends
+                .iter_mut()
+                .find(|f| f.tag.eq_ignore_ascii_case(from_tag))
+            {
+                if !from_name.trim().is_empty() {
+                    f.name = display;
+                }
+                if !relay_addr.trim().is_empty() {
+                    f.relay_addr = relay_addr.trim().to_string();
+                }
+                f.online = true;
+                g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                    to_tag: from_tag.to_string(),
+                    kind: "FRIEND_ACCEPT".into(),
+                    relay_addr: my_relay,
+                });
+            } else if let Some(idx) = g
+                .persist
+                .friend_requests
+                .iter()
+                .position(|r| !r.incoming && r.tag.eq_ignore_ascii_case(from_tag))
+            {
+                let req = g.persist.friend_requests.remove(idx);
+                upsert_cloud_friend(
+                    g,
+                    &req.tag,
+                    &display,
+                    relay_addr,
+                    unix_ms_now() as i64,
+                    true,
+                );
+                g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                    to_tag: req.tag,
+                    kind: "FRIEND_ACCEPT".into(),
+                    relay_addr: my_relay,
+                });
+                g.presence_dirty = true;
+            } else if !g
+                .persist
+                .friend_requests
+                .iter()
+                .any(|r| r.incoming && r.tag.eq_ignore_ascii_case(from_tag))
+            {
+                g.persist.friend_requests.push(FriendRequest {
+                    tag: from_tag.to_string(),
+                    name: display,
+                    incoming: true,
+                    created_ms: unix_ms_now(),
+                });
+            }
+        }
+        "FRIEND_ACCEPT" => {
+            let mut canonical_tag = from_tag.to_string();
+            if let Some(pos) = g
+                .persist
+                .friend_requests
+                .iter()
+                .position(|r| r.tag.eq_ignore_ascii_case(from_tag))
+            {
+                canonical_tag = g.persist.friend_requests.remove(pos).tag;
+            }
+            g.persist
+                .friend_requests
+                .retain(|r| !r.tag.eq_ignore_ascii_case(from_tag));
+            upsert_cloud_friend(
+                g,
+                &canonical_tag,
+                &display,
+                relay_addr,
+                unix_ms_now() as i64,
+                true,
+            );
+            g.presence_dirty = true;
+        }
+        "FRIEND_DECLINE" | "FRIEND_CANCEL" => {
+            g.persist
+                .friend_requests
+                .retain(|r| !r.tag.eq_ignore_ascii_case(from_tag));
+        }
+        _ => {}
+    }
 }
 
 #[cfg(windows)]
@@ -2717,21 +2901,49 @@ fn run_supabase_loop(
             last_poll = Instant::now();
             let enc_tag = url_encode_component(&my_tag_lc);
 
-            // Sync signal cursor on first run so historical CALL_RING rows never ghost-trigger
+            // Sync signal cursor on first run: deliver offline friend requests while skipping stale CALL_* rows
             if !sig_cursor_synced {
-                let sync_url = format!(
-                    "{base_url}/rest/v1/speake_signals?to_tag=eq.{enc_tag}&select=id&order=id.desc&limit=1"
-                );
+                let last_sig_on_boot = shared
+                    .lock()
+                    .map(|g| g.persist.last_sig_id)
+                    .unwrap_or(0);
+                let sync_url = if last_sig_on_boot > 0 {
+                    format!(
+                        "{base_url}/rest/v1/speake_signals?to_tag=eq.{enc_tag}&id=gt.{last_sig_on_boot}&select=id,from_tag,from_name,kind,relay_addr&order=id.asc&limit=50"
+                    )
+                } else {
+                    format!(
+                        "{base_url}/rest/v1/speake_signals?to_tag=eq.{enc_tag}&select=id,from_tag,from_name,kind,relay_addr&order=id.desc&limit=30"
+                    )
+                };
                 if let Ok((200..=299, s_json)) = win_http::request("GET", &sync_url, &headers, None)
                 {
-                    if let Ok(rows) = serde_json::from_str::<Vec<SupaIdRow>>(&s_json) {
-                        if let Some(latest) = rows.first() {
+                    if let Ok(mut rows) = serde_json::from_str::<Vec<SupaSignalRow>>(&s_json) {
+                        if last_sig_on_boot == 0 {
+                            rows.reverse();
+                        }
+                        if !rows.is_empty() {
                             if let Ok(mut g) = shared.lock() {
-                                if latest.id > g.persist.last_sig_id {
-                                    g.persist.last_sig_id = latest.id;
-                                    let _ = g.persist.save();
+                                for s in rows {
+                                    if s.id > g.persist.last_sig_id {
+                                        g.persist.last_sig_id = s.id;
+                                    }
+                                    if matches!(
+                                        s.kind.as_str(),
+                                        "FRIEND_REQ" | "FRIEND_ACCEPT" | "FRIEND_DECLINE" | "FRIEND_CANCEL"
+                                    ) {
+                                        apply_friend_signal(
+                                            &mut g,
+                                            &s.from_tag,
+                                            &s.from_name,
+                                            &s.kind,
+                                            &s.relay_addr,
+                                        );
+                                    }
                                 }
+                                let _ = g.persist.save();
                             }
+                            (wake)();
                         }
                         sig_cursor_synced = true;
                     }
@@ -2743,7 +2955,7 @@ fn run_supabase_loop(
                 .map(|g| (g.persist.last_msg_id, g.persist.last_sig_id))
                 .unwrap_or((0, 0));
 
-            // Messages
+            // Messages (only from accepted friends)
             let msg_url = format!(
                 "{base_url}/rest/v1/speake_messages?to_tag=eq.{enc_tag}&id=gt.{last_msg_id}&order=id.asc&limit=50"
             );
@@ -2755,20 +2967,22 @@ fn run_supabase_loop(
                                 if m.id > g.persist.last_msg_id {
                                     g.persist.last_msg_id = m.id;
                                 }
-                                let fid = upsert_cloud_friend(
-                                    &mut g,
-                                    &m.from_tag,
-                                    &m.from_name,
-                                    "",
-                                    unix_ms_now() as i64,
-                                    true,
-                                );
-                                if let Some(f) = g.persist.friends.iter_mut().find(|f| f.id == fid)
+                                if let Some(f) = g
+                                    .persist
+                                    .friends
+                                    .iter_mut()
+                                    .find(|f| f.tag.eq_ignore_ascii_case(&m.from_tag))
                                 {
+                                    if !m.from_name.trim().is_empty() {
+                                        f.name = m.from_name.trim().to_string();
+                                    }
+                                    f.online = true;
+                                    f.last_seen_ms = unix_ms_now() as i64;
+                                    let sender_name = f.name.clone();
                                     f.messages.push(ChatMessage {
                                         id: m.id as u64,
                                         outgoing: false,
-                                        sender: f.name.clone(),
+                                        sender: sender_name,
                                         text: m.body,
                                         timestamp: current_hhmm(),
                                         delivered: true,
@@ -2800,14 +3014,39 @@ fn run_supabase_loop(
                                     if s.id > g.persist.last_sig_id {
                                         g.persist.last_sig_id = s.id;
                                     }
-                                    let fid = upsert_cloud_friend(
-                                        &mut g,
-                                        &s.from_tag,
-                                        &s.from_name,
-                                        &s.relay_addr,
-                                        unix_ms_now() as i64,
-                                        true,
-                                    );
+                                    if matches!(
+                                        s.kind.as_str(),
+                                        "FRIEND_REQ" | "FRIEND_ACCEPT" | "FRIEND_DECLINE" | "FRIEND_CANCEL"
+                                    ) {
+                                        apply_friend_signal(
+                                            &mut g,
+                                            &s.from_tag,
+                                            &s.from_name,
+                                            &s.kind,
+                                            &s.relay_addr,
+                                        );
+                                        continue;
+                                    }
+
+                                    let Some(fid) = g
+                                        .persist
+                                        .friends
+                                        .iter()
+                                        .find(|f| f.tag.eq_ignore_ascii_case(&s.from_tag))
+                                        .map(|f| f.id.clone())
+                                    else {
+                                        continue;
+                                    };
+                                    if let Some(f) = g.persist.friends.iter_mut().find(|f| f.id == fid) {
+                                        if !s.from_name.trim().is_empty() {
+                                            f.name = s.from_name.trim().to_string();
+                                        }
+                                        if !s.relay_addr.trim().is_empty() {
+                                            f.relay_addr = s.relay_addr.trim().to_string();
+                                        }
+                                        f.last_seen_ms = unix_ms_now() as i64;
+                                        f.online = true;
+                                    }
                                     match s.kind.as_str() {
                                         "CALL_RING" => {
                                             let fname = g
@@ -4007,5 +4246,87 @@ mod tests {
         let stats = dsp.process_frame(&mut speech, &cfg, 0.0, false);
         assert!(stats.gate_open, "Expected gate_open for normal speech, stats={stats:?}");
         assert!(stats.transmitting, "Expected transmitting for normal speech");
+    }
+
+    fn make_test_shared() -> SpeakeShared {
+        SpeakeShared {
+            persist: SpeakePersistState::default(),
+            supabase_connected: false,
+            supabase_latency_ms: None,
+            supabase_error: None,
+            supabase_reconnect_gen: 1,
+            presence_dirty: false,
+            turn_ready: false,
+            turn_relay_addr: Some("51.158.147.206:40000".into()),
+            turn_latency_ms: None,
+            turn_status: String::new(),
+            turn_reconnect_gen: 1,
+            turn_permission_target: None,
+            call_state: CallState::Idle,
+            mic_test_active: false,
+            meter_active: false,
+            local_mic_db: -60.0,
+            local_speaking: false,
+            remote_speaking: false,
+            remote_level_db: -60.0,
+            remote_rms: 0.0,
+            remote_last_audio: None,
+            gate_open: false,
+            noise_floor_db: -60.0,
+            packets_sent: 0,
+            packets_recv: 0,
+            next_msg_id: 1,
+            voice_seq: 1,
+            input_devices: Vec::new(),
+            output_devices: Vec::new(),
+            playback_queue: VecDeque::new(),
+            outgoing_cloud: VecDeque::new(),
+            outgoing_voice_turn: VecDeque::new(),
+        }
+    }
+
+    #[test]
+    fn friend_requests_enforce_consent_and_handle_accept_decline_mutual() {
+        let mut g = make_test_shared();
+
+        // 1. Incoming FRIEND_REQ goes to friend_requests, NOT friends
+        apply_friend_signal(&mut g, "Alice#1234", "Alice", "FRIEND_REQ", "");
+        assert!(g.persist.friends.is_empty());
+        assert_eq!(g.persist.friend_requests.len(), 1);
+        assert!(g.persist.friend_requests[0].incoming);
+        assert_eq!(g.persist.friend_requests[0].tag, "Alice#1234");
+
+        // 2. FRIEND_DECLINE removes pending request
+        apply_friend_signal(&mut g, "alice#1234", "Alice", "FRIEND_CANCEL", "");
+        assert!(g.persist.friend_requests.is_empty());
+        assert!(g.persist.friends.is_empty());
+
+        // 3. Outgoing request accepted by peer moves to friends
+        g.persist.friend_requests.push(FriendRequest {
+            tag: "Bob#5555".into(),
+            name: "Bob".into(),
+            incoming: false,
+            created_ms: 1,
+        });
+        apply_friend_signal(&mut g, "bob#5555", "Bobby", "FRIEND_ACCEPT", "51.158.147.206:55555");
+        assert!(g.persist.friend_requests.is_empty());
+        assert_eq!(g.persist.friends.len(), 1);
+        assert_eq!(g.persist.friends[0].tag, "Bob#5555");
+        assert_eq!(g.persist.friends[0].name, "Bobby");
+
+        // 4. Mutual simultaneous FRIEND_REQ auto-accepts and queues FRIEND_ACCEPT
+        g.persist.friend_requests.push(FriendRequest {
+            tag: "Carol#7777".into(),
+            name: "Carol".into(),
+            incoming: false,
+            created_ms: 2,
+        });
+        apply_friend_signal(&mut g, "carol#7777", "Carol", "FRIEND_REQ", "");
+        assert!(g.persist.friend_requests.is_empty());
+        assert_eq!(g.persist.friends.len(), 2);
+        assert!(matches!(
+            g.outgoing_cloud.pop_back(),
+            Some(OutgoingCloudAction::Signal { kind, .. }) if kind == "FRIEND_ACCEPT"
+        ));
     }
 }
