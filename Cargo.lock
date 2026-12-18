@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-app"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "eframe",
  "gg-opt-core",
@@ -1647,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-core"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "gg-opt-sysinfo",
  "gg-opt-win32",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-greengames"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "gg-opt-win32",
  "librqbit",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-shield"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1685,7 +1685,7 @@ version = "1.0.0"
 
 [[package]]
 name = "gg-opt-sysinfo"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-telemetry"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1704,7 +1704,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-tweaks"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "gg-opt-core",
  "gg-opt-sysinfo",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-ui"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-win32"
-version = "6.4.3"
+version = "6.5.0"
 dependencies = [
  "serde",
  "serde_json",
