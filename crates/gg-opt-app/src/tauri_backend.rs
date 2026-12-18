@@ -893,6 +893,38 @@ fn speake_send_chat_cmd(state: State<'_, AppState>, friend_id: String, text: Str
 }
 
 #[tauri::command]
+fn speake_send_media_cmd(
+    state: State<'_, AppState>,
+    friend_id: String,
+    kind: String,
+    mime: String,
+    data_b64: String,
+    caption: Option<String>,
+    duration_s: Option<f32>,
+) -> Result<(), String> {
+    let k = kind.trim().to_ascii_lowercase();
+    if k != "image" && k != "audio" {
+        return Err("Tipo de mídia não suportado (use 'image' ou 'audio').".to_string());
+    }
+    if data_b64.is_empty() {
+        return Err("Arquivo de mídia vazio.".to_string());
+    }
+    if data_b64.len() > 2_400_000 {
+        return Err("Mídia muito grande (limite ~1.8 MB após compressão).".to_string());
+    }
+    let payload = serde_json::json!({
+        "__gg_media": k,
+        "mime": mime.trim(),
+        "data": data_b64,
+        "caption": caption.unwrap_or_default().trim(),
+        "duration_s": duration_s.unwrap_or(0.0),
+    })
+    .to_string();
+    state.speake.send_chat(&friend_id, &payload);
+    Ok(())
+}
+
+#[tauri::command]
 fn speake_start_call_cmd(state: State<'_, AppState>, friend_id: String) {
     state.speake.start_call(&friend_id);
 }
@@ -1271,6 +1303,7 @@ pub fn run_tauri_app() -> Result<(), String> {
             speake_decline_request_cmd,
             speake_remove_friend_cmd,
             speake_send_chat_cmd,
+            speake_send_media_cmd,
             speake_start_call_cmd,
             speake_accept_call_cmd,
             speake_hangup_cmd,

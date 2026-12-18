@@ -3304,7 +3304,15 @@ fn run_supabase_loop(
                     })
                     .to_string();
                     let url = format!("{base_url}/rest/v1/speake_messages");
-                    match win_http::request("POST", &url, &headers, Some(&payload)) {
+                    let timeout_ms = if payload.len() > 4096 { 15_000 } else { 4_500 };
+                    match win_http::request_bytes(
+                        "POST",
+                        &url,
+                        &headers,
+                        Some(&payload),
+                        timeout_ms,
+                        "GG-OPT/4.5",
+                    ) {
                         Ok((code, _)) if (200..300).contains(&code) => {
                             let persist_clone = if let Ok(mut g) = shared.lock() {
                                 if let Some(f) =
@@ -3970,7 +3978,15 @@ fn run_supabase_loop(
                 "{base_url}/rest/v1/speake_messages?to_tag=eq.{enc_tag}&id=gt.{last_msg_id}&order=id.asc&limit=50"
             );
             if sig_cursor_synced && sig_poll_ok && sig_count < 30 {
-                if let Ok((200..=299, m_json)) = win_http::request("GET", &msg_url, &headers, None) {
+                if let Ok((200..=299, m_bytes)) = win_http::request_bytes(
+                    "GET",
+                    &msg_url,
+                    &headers,
+                    None,
+                    15_000,
+                    "GG-OPT/4.5",
+                ) {
+                let m_json = String::from_utf8_lossy(&m_bytes);
                 if let Ok(msgs) = serde_json::from_str::<Vec<SupaMsgRow>>(&m_json) {
                     if !msgs.is_empty() {
                         let persist_clone = if let Ok(mut g) = shared.lock() {

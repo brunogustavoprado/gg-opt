@@ -36,6 +36,7 @@
     globe: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
     send: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
     copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    image: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
   };
 
   // ---------------- Reactive Client State ----------------
@@ -63,6 +64,10 @@
     speake: null,
     speakeSubtab: "chat", // chat | requests | audio
     selectedFriendId: null,
+    speakeRec: null, // { recorder, stream, chunks, startedAt, timerId, friendId }
+    speakeAudioEl: null,
+    speakePlayingMsgId: null,
+    lastSpeakeSig: "",
     // Shield
     shield: null,
     shieldSubtab: "overview", // overview | findings | quarantine
@@ -105,6 +110,123 @@
     const parts = String(title || "GG").trim().split(/\s+/).filter(Boolean);
     return parts.slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "GG";
   };
+
+  const fmtDuration = (secs) => {
+    const s = Math.max(0, Math.round(secs || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, "0")}`;
+  };
+
+  function parseChatMedia(rawText) {
+    if (!rawText || typeof rawText !== "string") return null;
+    const trimmed = rawText.trim();
+    if (!trimmed.startsWith("{") || !trimmed.includes('"__gg_media"')) return null;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && (obj.__gg_media === "image" || obj.__gg_media === "audio") && typeof obj.data === "string") {
+        return obj;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => {
+        const res = String(r.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      r.onerror = () => reject(new Error("Falha ao ler arquivo."));
+      r.readAsDataURL(blob);
+    });
+  }
+
+  function compressImageFile(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1280;
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (w > maxDim || h > maxDim) {
+            const scale = maxDim / Math.max(w, h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx2d = canvas.getContext("2d");
+          ctx2d.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+          URL.revokeObjectURL(url);
+          const b64 = dataUrl.split(",")[1] || "";
+          resolve({ mime: "image/jpeg", dataB64: b64 });
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("Arquivo não é uma imagem válida."));
+      };
+      img.src = url;
+    });
+  }
+
+  function renderChatBubbleBody(m) {
+    const media = parseChatMedia(m.text);
+    if (!media) {
+      return `<div style="white-space:pre-wrap;word-break:break-word;">${esc(m.text)}</div>`;
+    }
+    if (media.__gg_media === "image") {
+      const mime = media.mime || "image/jpeg";
+      const src = `data:${mime};base64,${media.data}`;
+      return `
+        <div class="chat-img-wrap" data-lightbox="${esc(m.id)}">
+          <img class="chat-img" src="${src}" alt="Foto enviada no chat" />
+        </div>
+        ${media.caption ? `<div style="margin-top:6px;font-size:12px;">${esc(media.caption)}</div>` : ""}
+      `;
+    }
+    const dur = fmtDuration(media.duration_s || 0);
+    const isPlaying = state.speakePlayingMsgId === String(m.id);
+    return `
+      <div class="voice-msg-player" data-voice-wrap="${esc(m.id)}">
+        <button class="voice-play-btn" data-vplay="${esc(m.id)}" title="${isPlaying ? "Pausar áudio" : "Ouvir mensagem de voz"}">
+          ${isPlaying ? SVG.pause : SVG.play}
+        </button>
+        <div class="voice-prog-wrap">
+          <div class="voice-prog-track"><div class="voice-prog-fill" data-vfill="${esc(m.id)}"></div></div>
+          <div class="voice-meta"><span>Mensagem de Voz</span><span data-vtime="${esc(m.id)}">${dur}</span></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function stopActiveVoicePlayback() {
+    if (state.speakeAudioEl) {
+      state.speakeAudioEl.pause();
+      state.speakeAudioEl = null;
+    }
+    state.speakePlayingMsgId = null;
+  }
+
+  function cancelVoiceRecording() {
+    const rec = state.speakeRec;
+    if (!rec) return;
+    clearInterval(rec.timerId);
+    rec.cancelled = true;
+    try { if (rec.recorder.state !== "inactive") rec.recorder.stop(); } catch (_) {}
+    rec.stream.getTracks().forEach((t) => t.stop());
+    state.speakeRec = null;
+  }
 
   function toast(msg, isError = false) {
     const root = document.getElementById("toast-container");
@@ -869,17 +991,34 @@
               </div>
             </div>
             <div class="chat-messages" id="chat-box">
-              ${(activeFriend.messages || []).length === 0 ? `<div style="color:var(--text-muted);text-align:center;margin:auto;">Envie a primeira mensagem para ${esc(activeFriend.name)}.</div>` : activeFriend.messages.map((m) => `
+              ${(activeFriend.messages || []).length === 0 ? `<div style="color:var(--text-muted);text-align:center;margin:auto;">Envie texto, foto (ou Ctrl+V) ou mensagem de voz para ${esc(activeFriend.name)}.</div>` : activeFriend.messages.map((m) => `
                 <div class="chat-bubble ${m.outgoing ? "out" : ""}">
-                  <div style="font-size:10.5px;color:var(--text-muted);margin-bottom:2px;">${esc(m.sender)} · ${esc(m.timestamp)}</div>
-                  <div>${esc(m.text)}</div>
+                  <div style="font-size:10.5px;color:var(--text-muted);margin-bottom:3px;">${esc(m.sender)} · ${esc(m.timestamp)}</div>
+                  ${renderChatBubbleBody(m)}
                 </div>
               `).join("")}
             </div>
-            <div style="display:flex;gap:8px;">
-              <input id="sp-chat-input" class="input-field" placeholder="Mensagem para ${esc(activeFriend.name)}..." />
-              <button class="btn btn-primary" id="btn-sp-send">${SVG.send}<span>Enviar</span></button>
-            </div>
+            ${state.speakeRec ? `
+              <div class="rec-bar">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span class="rec-dot"></span>
+                  <strong style="font-size:12.5px;">Gravando mensagem de voz...</strong>
+                  <span id="rec-timer" style="font-family:var(--font-mono);color:var(--danger);font-weight:700;">0:00</span>
+                </div>
+                <div style="display:flex;gap:8px;">
+                  <button class="btn btn-danger" id="btn-rec-cancel">Cancelar</button>
+                  <button class="btn btn-emerald" id="btn-rec-send">${SVG.send}<span>Enviar Áudio</span></button>
+                </div>
+              </div>
+            ` : `
+              <div class="chat-composer">
+                <input id="sp-photo-file" type="file" accept="image/*" style="display:none" />
+                <button class="chat-tool-btn" id="btn-sp-photo" title="Enviar Foto (ou cole print com Ctrl+V)">${SVG.image}</button>
+                <button class="chat-tool-btn" id="btn-sp-voice-rec" title="Gravar Mensagem de Voz">${SVG.mic}</button>
+                <input id="sp-chat-input" class="input-field" placeholder="Mensagem para ${esc(activeFriend.name)}... (Ctrl+V cola fotos)" />
+                <button class="btn btn-primary" id="btn-sp-send">${SVG.send}<span>Enviar</span></button>
+              </div>
+            `}
           ` : `
             <section class="cinema-hero" style="margin:auto;max-width:660px;width:100%;">
               <div>
@@ -957,8 +1096,214 @@
     };
     const sendBtn = document.getElementById("btn-sp-send");
     if (sendBtn) sendBtn.onclick = sendChat;
+
+    const sendPhotoFile = async (file) => {
+      if (!file || !activeFriend) return;
+      try {
+        toast("Comprimindo e enviando foto...");
+        const { mime, dataB64 } = await compressImageFile(file);
+        const inp = document.getElementById("sp-chat-input");
+        const caption = inp ? inp.value.trim() : "";
+        if (inp) inp.value = "";
+        await invoke("speake_send_media_cmd", {
+          friendId: activeFriend.id,
+          kind: "image",
+          mime,
+          dataB64,
+          caption: caption || null,
+          durationS: null,
+        });
+        await refreshSpeake();
+        renderWorkspace();
+        toast("Foto enviada.");
+      } catch (err) {
+        toast(String(err), true);
+      }
+    };
+
+    const photoBtn = document.getElementById("btn-sp-photo");
+    const photoInput = document.getElementById("sp-photo-file");
+    if (photoBtn && photoInput) {
+      photoBtn.onclick = () => photoInput.click();
+      photoInput.onchange = (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (f) sendPhotoFile(f);
+      };
+    }
+
     const chatInp = document.getElementById("sp-chat-input");
-    if (chatInp) chatInp.onkeydown = (e) => { if (e.key === "Enter") sendChat(); };
+    if (chatInp) {
+      chatInp.onkeydown = (e) => { if (e.key === "Enter") sendChat(); };
+      chatInp.onpaste = (e) => {
+        const items = e.clipboardData && e.clipboardData.items;
+        if (!items) return;
+        for (const item of items) {
+          if (item.type && item.type.startsWith("image/")) {
+            e.preventDefault();
+            const f = item.getAsFile();
+            if (f) sendPhotoFile(f);
+            return;
+          }
+        }
+      };
+    }
+
+    const recStartBtn = document.getElementById("btn-sp-voice-rec");
+    if (recStartBtn && activeFriend) {
+      recStartBtn.onclick = async () => {
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error("Microfone indisponível neste ambiente.");
+          }
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+            ? "audio/webm;codecs=opus"
+            : MediaRecorder.isTypeSupported("audio/webm")
+            ? "audio/webm"
+            : "";
+          const recorder = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32000 }) : new MediaRecorder(stream);
+          const recObj = {
+            recorder,
+            stream,
+            chunks: [],
+            startedAt: Date.now(),
+            friendId: activeFriend.id,
+            mime: mime || "audio/webm",
+            cancelled: false,
+            timerId: null,
+          };
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) recObj.chunks.push(ev.data);
+          };
+          recorder.onstop = async () => {
+            stream.getTracks().forEach((t) => t.stop());
+            if (recObj.cancelled || recObj.chunks.length === 0) return;
+            try {
+              const durationS = Math.max(0.5, (Date.now() - recObj.startedAt) / 1000);
+              const blob = new Blob(recObj.chunks, { type: recObj.mime });
+              const dataB64 = await blobToBase64(blob);
+              await invoke("speake_send_media_cmd", {
+                friendId: recObj.friendId,
+                kind: "audio",
+                mime: recObj.mime,
+                dataB64,
+                caption: null,
+                durationS,
+              });
+              await refreshSpeake();
+              renderWorkspace();
+              toast("Mensagem de voz enviada.");
+            } catch (err) {
+              toast(String(err), true);
+            }
+          };
+          recorder.start(250);
+          recObj.timerId = setInterval(() => {
+            const el = document.getElementById("rec-timer");
+            if (el) el.textContent = fmtDuration((Date.now() - recObj.startedAt) / 1000);
+            if (Date.now() - recObj.startedAt >= 90_000) {
+              // Auto-stop at 90s to keep payload compact
+              clearInterval(recObj.timerId);
+              if (recorder.state !== "inactive") recorder.stop();
+              state.speakeRec = null;
+              renderWorkspace();
+            }
+          }, 250);
+          state.speakeRec = recObj;
+          renderWorkspace();
+        } catch (err) {
+          toast(`Não foi possível gravar áudio: ${err.message || err}`, true);
+        }
+      };
+    }
+
+    const recCancelBtn = document.getElementById("btn-rec-cancel");
+    if (recCancelBtn) {
+      recCancelBtn.onclick = () => {
+        cancelVoiceRecording();
+        renderWorkspace();
+      };
+    }
+    const recSendBtn = document.getElementById("btn-rec-send");
+    if (recSendBtn) {
+      recSendBtn.onclick = () => {
+        const rec = state.speakeRec;
+        if (!rec) return;
+        clearInterval(rec.timerId);
+        state.speakeRec = null;
+        if (rec.recorder.state !== "inactive") rec.recorder.stop();
+        renderWorkspace();
+      };
+    }
+
+    // Bind Lightbox for chat photos
+    if (activeFriend) {
+      const msgMap = new Map((activeFriend.messages || []).map((m) => [String(m.id), m]));
+      ws.querySelectorAll("[data-lightbox]").forEach((el) => {
+        el.onclick = () => {
+          const m = msgMap.get(el.dataset.lightbox);
+          const media = m && parseChatMedia(m.text);
+          if (!media) return;
+          const src = `data:${media.mime || "image/jpeg"};base64,${media.data}`;
+          showModal(`
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>Foto de ${esc(m.sender)} (${esc(m.timestamp)})</strong>
+              <div style="display:flex;gap:8px;">
+                <a class="btn btn-emerald" href="${src}" download="speake_${esc(m.id)}.jpg">${SVG.download}<span>Salvar</span></a>
+                <button class="btn" id="lb-close">Fechar</button>
+              </div>
+            </div>
+            <img class="lightbox-img" src="${src}" alt="" />
+          `, () => {
+            document.getElementById("lb-close").onclick = closeModal;
+          });
+        };
+      });
+
+      // Bind Voice Message Players
+      ws.querySelectorAll("[data-vplay]").forEach((btn) => {
+        btn.onclick = () => {
+          const mid = btn.dataset.vplay;
+          const m = msgMap.get(mid);
+          const media = m && parseChatMedia(m.text);
+          if (!media) return;
+
+          if (state.speakePlayingMsgId === mid && state.speakeAudioEl) {
+            stopActiveVoicePlayback();
+            btn.innerHTML = SVG.play;
+            return;
+          }
+          stopActiveVoicePlayback();
+          const audio = new Audio(`data:${media.mime || "audio/webm"};base64,${media.data}`);
+          state.speakeAudioEl = audio;
+          state.speakePlayingMsgId = mid;
+          btn.innerHTML = SVG.pause;
+
+          audio.ontimeupdate = () => {
+            const fill = ws.querySelector(`[data-vfill="${CSS.escape(mid)}"]`);
+            const tm = ws.querySelector(`[data-vtime="${CSS.escape(mid)}"]`);
+            const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (media.duration_s || 1);
+            if (fill) fill.style.width = `${Math.min(100, (audio.currentTime / dur) * 100)}%`;
+            if (tm) tm.textContent = fmtDuration(audio.currentTime);
+          };
+          audio.onended = () => {
+            state.speakePlayingMsgId = null;
+            state.speakeAudioEl = null;
+            btn.innerHTML = SVG.play;
+            const fill = ws.querySelector(`[data-vfill="${CSS.escape(mid)}"]`);
+            if (fill) fill.style.width = "0%";
+          };
+          audio.play().catch((err) => {
+            stopActiveVoicePlayback();
+            btn.innerHTML = SVG.play;
+            toast(`Erro ao reproduzir áudio: ${err.message || err}`, true);
+          });
+        };
+      });
+
+      const chatBox = document.getElementById("chat-box");
+      if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+    }
 
     const startCall = document.getElementById("btn-start-call");
     if (startCall && activeFriend) startCall.onclick = async () => { await invoke("speake_start_call_cmd", { friendId: activeFriend.id }); await refreshSpeake(); renderWorkspace(); };
@@ -1475,9 +1820,22 @@
 
     setInterval(refreshOverview, 800);
     setInterval(async () => {
-      if (state.activeTab === "speake" && !document.activeElement?.matches("input,select")) {
+      if (
+        state.activeTab === "speake" &&
+        !state.speakeRec &&
+        !state.speakeAudioEl &&
+        !document.activeElement?.matches("input,select")
+      ) {
         await refreshSpeake();
-        renderWorkspace();
+        const sig = JSON.stringify({
+          c: state.speake?.call,
+          r: (state.speake?.requests || []).length,
+          f: (state.speake?.friends || []).map((x) => [x.id, x.online, (x.messages || []).length, x.unread]),
+        });
+        if (sig !== state.lastSpeakeSig) {
+          state.lastSpeakeSig = sig;
+          renderWorkspace();
+        }
       } else if (state.activeTab === "shield" && state.shield?.scan?.running) {
         await refreshShield();
         renderWorkspace();
