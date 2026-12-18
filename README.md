@@ -1,6 +1,14 @@
-# GG-OPT — Native Windows System Optimizer
+# GG-OPT v2.0 — Native Windows System Optimizer
 
 **GG-OPT** é um aplicativo `.exe` nativo em **Rust + egui + Win32 API**, projetado para entregar responsividade e leveza estilo Linux no Windows 10/11 — sem Electron, sem WebView2 e sem bloatware.
+
+## Novidades da v2.0 (Cockpit Pro em PT-BR)
+- **Processos & Killer Ao Vivo**: Lista processos ordenados por RAM (MB) / Threads / Nome, com ações imediatas de **Matar (`TerminateProcess`)**, **Suspender/Resumir (`NtSuspendProcess`)**, **Trim Working Set**, **Prioridade**, **Afinidade por Núcleo** e **Modo Foco (Matar/Reviver `explorer.exe`)**.
+- **Limpeza Profunda (GB)**: Scanner real de 8 categorias (`%TEMP%`, `Windows\Temp`, `Prefetch`, `SoftwareDistribution`, `DeliveryOptimization`, `CrashDumps/Minidump`, `Shader Caches` NVIDIA/AMD/DX, `WER`) com cálculo de tamanho exato e limpeza segura.
+- **Gerenciadores Reais**: Desinstalador individual de Apps UWP/AppX (com proteção para Store/Winget/VCLibs), controle direto de Serviços Win32 e Quarentena estilo Autoruns (`AutorunsDisabled`) para inicialização.
+- **Overclock de Monitor + VRR + DDC/CI**: Leitura automática do EDID nativo (`W x H @ Hz`), gerador **CVT-RB2 / QFT LVT** com **Watchdog 15s**, editor de faixa **FreeSync/VRR (`0xFD`)** e sliders reais de **Brilho/Contraste DDC/CI (`dxva2.dll`)**.
+- **Tabela Interativa PCIe MSI & Interrupt Affinity**: Toggle direto de MSI Mode (`MSISupported`) + grade visual de núcleos `C0..CN` para GPU, USB xHCI, Rede e NVMe, além de **Benchmark DNS** com aplicação 1-clique.
+- **Auto-Game Boost Persistente**: Salva preferências e watchlist de jogos em `%ProgramData%\GG-OPT\config.json` e dispara limpeza de Standby RAM + Timer 0.5 ms automaticamente quando o jogo abre.
 
 ## Destaques
 - **Binário único nativo**: Compilado com `LTO=fat` e `panic=abort`, consumindo ~15–28 MB de RAM em idle.

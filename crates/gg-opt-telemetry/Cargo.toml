@@ -6,3 +6,5 @@ edition.workspace = true
 [dependencies]
 gg-opt-win32 = { path = "../gg-opt-win32" }
 windows-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1243,6 +1243,8 @@ name = "gg-opt-telemetry"
 version = "1.0.0"
 dependencies = [
  "gg-opt-win32",
+ "serde",
+ "serde_json",
  "windows-sys 0.59.0",
 ]
 
@@ -1275,6 +1277,7 @@ name = "gg-opt-win32"
 version = "1.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "windows-sys 0.59.0",
 ]

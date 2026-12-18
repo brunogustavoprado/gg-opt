@@ -1,6 +1,10 @@
+pub mod cleaner;
 pub mod commands;
+pub mod ddcci;
 pub mod display_edid;
+pub mod managers;
 pub mod memory_timer;
+pub mod pci_msi;
 pub mod process;
 pub mod registry;
 pub mod restore;

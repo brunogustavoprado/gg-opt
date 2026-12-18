@@ -1,7 +1,9 @@
+use crate::panels::risk_color;
 use crate::theme::{
     ACCENT_CYAN, BG_CARD, BG_SIDEBAR, BORDER_SUBTLE, STATUS_ADV, STATUS_EXTREME, STATUS_SAFE,
     TEXT_MUTED,
 };
+use crate::widgets::{badge, pill_toggle, score_bar};
 use egui::{Align, Color32, Layout, RichText, ScrollArea, Ui};
 use egui_plot::{Line, Plot, PlotPoints};
 use gg_opt_core::{
@@ -10,15 +12,20 @@ use gg_opt_core::{
 };
 use gg_opt_sysinfo::{detect_system_context, SystemContext};
 use gg_opt_telemetry::TelemetryService;
-use gg_opt_tweaks::m4_network::{benchmark_dns_servers, DnsBenchmarkEntry};
-use gg_opt_tweaks::m5_input_usb::{scan_pci_msi_devices, PciMsiDevice};
+use gg_opt_tweaks::m4_network::DnsBenchmarkEntry;
 use gg_opt_tweaks::{all_tweaks, tweaks_for_profile};
+use gg_opt_win32::cleaner::{CleanResult, JunkCategory};
+use gg_opt_win32::ddcci::PhysicalMonitorControl;
 use gg_opt_win32::display_edid::{
-    build_edid_override_block, calculate_cvt_rb2, calculate_qft_lvt, clear_edid_override,
-    hot_restart_gpu_driver, read_active_monitors_edid, write_edid_override, MonitorInfo,
+    clear_edid_override, hot_restart_gpu_driver, read_active_monitors_edid, MonitorInfo,
 };
+use gg_opt_win32::managers::{AppxItem, ServiceItem, StartupItem};
 use gg_opt_win32::memory_timer::{
     measure_sleep_jitter, purge_memory_list, MemoryCleanCommand, SleepBenchmarkResult,
+};
+use gg_opt_win32::pci_msi::PciDeviceMsiInfo;
+use gg_opt_win32::process::{
+    kill_explorer, launch_explorer, list_processes_detailed, DetailedProcess,
 };
 use gg_opt_win32::restore::create_restore_point;
 use std::collections::{HashMap, HashSet};
@@ -27,14 +34,33 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NavTab {
+pub enum NavTab {
     Dashboard,
-    Category(TweakCategory),
+    Processes,
+    Cleaner,
+    Managers,
+    DisplayOc,
+    PciNetwork,
+    Catalog,
     Snapshots,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RiskFilter {
+pub enum ManagerSubTab {
+    Appx,
+    Services,
+    Startup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcSortBy {
+    RamDesc,
+    ThreadsDesc,
+    NameAsc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskFilter {
     All,
     Safe,
     Advanced,
@@ -42,71 +68,100 @@ enum RiskFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OcCalcMode {
+pub enum OcCalcMode {
     CvtRb2,
     QftLvt,
 }
 
-struct PendingModal {
-    title: String,
-    is_revert: bool,
-    items: Vec<DiffItem>,
-    create_restore_point: bool,
+pub struct PendingModal {
+    pub title: String,
+    pub is_revert: bool,
+    pub items: Vec<DiffItem>,
+    pub create_restore_point: bool,
 }
 
-struct MonitorWatchdog {
-    device_params_path: String,
-    expires_at: Instant,
+pub struct MonitorWatchdog {
+    pub device_params_path: String,
+    pub expires_at: Instant,
 }
 
 pub struct GgOptApp {
-    sys: SystemContext,
-    telemetry: TelemetryService,
-    tweaks: Vec<Box<dyn Tweak>>,
-    states: HashMap<&'static str, TweakState>,
-    selected: HashSet<&'static str>,
+    pub sys: SystemContext,
+    pub telemetry: TelemetryService,
+    pub tweaks: Vec<Box<dyn Tweak>>,
+    pub states: HashMap<&'static str, TweakState>,
+    pub selected: HashSet<&'static str>,
 
-    active_tab: NavTab,
-    search_query: String,
-    risk_filter: RiskFilter,
-    expanded_id: Option<&'static str>,
+    pub active_tab: NavTab,
+    pub catalog_cat: Option<TweakCategory>,
+    pub search_query: String,
+    pub risk_filter: RiskFilter,
+    pub expanded_id: Option<&'static str>,
 
-    // Modal & background execution
-    pending_modal: Option<PendingModal>,
-    apply_rx: Option<Receiver<Vec<ApplyResult>>>,
-    applying: bool,
-    action_logs: Vec<String>,
+    pub pending_modal: Option<PendingModal>,
+    pub apply_rx: Option<Receiver<Vec<ApplyResult>>>,
+    pub applying: bool,
+    pub action_logs: Vec<String>,
 
-    // Dashboard interactive states
-    sleep_bench: Option<SleepBenchmarkResult>,
-    islc_threshold_mb: u32,
+    // Dashboard & Daemons
+    pub sleep_bench: Option<SleepBenchmarkResult>,
+    pub islc_threshold_mb: u32,
+    pub watchlist_input: String,
+    pub new_game_exe: String,
 
-    // Module 3 Monitor OC state
-    monitors: Vec<MonitorInfo>,
-    selected_monitor_idx: usize,
-    oc_width: u32,
-    oc_height: u32,
-    oc_native_hz: f64,
-    oc_target_hz: f64,
-    oc_mode: OcCalcMode,
-    oc_watchdog: Option<MonitorWatchdog>,
+    // Processes
+    pub processes: Vec<DetailedProcess>,
+    pub proc_search: String,
+    pub proc_sort: ProcSortBy,
 
-    // Module 4 DNS bench state
-    dns_results: Vec<DnsBenchmarkEntry>,
-    dns_rx: Option<Receiver<Vec<DnsBenchmarkEntry>>>,
+    // Cleaner
+    pub junk_categories: Vec<JunkCategory>,
+    pub selected_junk: HashSet<String>,
+    pub junk_scan_rx: Option<Receiver<Vec<JunkCategory>>>,
+    pub junk_clean_rx: Option<Receiver<CleanResult>>,
+    pub last_clean_result: Option<CleanResult>,
 
-    // Module 5 PCI MSI scan state
-    pci_devices: Vec<PciMsiDevice>,
+    // Managers
+    pub manager_subtab: ManagerSubTab,
+    pub manager_search: String,
+    pub appx_items: Vec<AppxItem>,
+    pub selected_appx: HashSet<String>,
+    pub appx_rx: Option<Receiver<Vec<AppxItem>>>,
+    pub service_items: Vec<ServiceItem>,
+    pub startup_items: Vec<StartupItem>,
 
-    // Module 7 Snapshots
-    snapshots: Vec<SnapshotSummary>,
+    // Display OC / VRR / DDC-CI
+    pub monitors: Vec<MonitorInfo>,
+    pub selected_monitor_idx: usize,
+    pub oc_width: u32,
+    pub oc_height: u32,
+    pub oc_native_hz: f64,
+    pub oc_target_hz: f64,
+    pub oc_mode: OcCalcMode,
+    pub vrr_min_hz: u8,
+    pub vrr_max_hz: u8,
+    pub oc_watchdog: Option<MonitorWatchdog>,
+    pub ddcci_monitors: Vec<PhysicalMonitorControl>,
+
+    // PCIe MSI & DNS
+    pub pci_devices: Vec<PciDeviceMsiInfo>,
+    pub pci_affinity_drafts: HashMap<String, u64>,
+    pub dns_results: Vec<DnsBenchmarkEntry>,
+    pub dns_rx: Option<Receiver<Vec<DnsBenchmarkEntry>>>,
+
+    // Snapshots
+    pub snapshots: Vec<SnapshotSummary>,
 }
 
 impl GgOptApp {
     pub fn new() -> Self {
         let sys = detect_system_context();
         let telemetry = TelemetryService::start();
+        let cfg = telemetry.controls.export_config();
         let tweaks = all_tweaks();
+        let monitors = read_active_monitors_edid();
+        let first_mon = monitors.first();
+
         let mut app = Self {
             sys,
             telemetry,
@@ -114,39 +169,87 @@ impl GgOptApp {
             states: HashMap::new(),
             selected: HashSet::new(),
             active_tab: NavTab::Dashboard,
+            catalog_cat: None,
             search_query: String::new(),
             risk_filter: RiskFilter::All,
             expanded_id: None,
             pending_modal: None,
             apply_rx: None,
             applying: false,
-            action_logs: vec!["GG-OPT ready. Zero changes made until you confirm.".into()],
+            action_logs: vec!["GG-OPT v2.0 pronto. Nenhuma alteração é feita sem sua confirmação.".into()],
             sleep_bench: None,
-            islc_threshold_mb: 2048,
-            monitors: read_active_monitors_edid(),
-            selected_monitor_idx: 0,
-            oc_width: 1920,
-            oc_height: 1080,
-            oc_native_hz: 144.0,
-            oc_target_hz: 165.0,
+            islc_threshold_mb: cfg.islc_threshold_mb,
+            watchlist_input: cfg.game_watchlist.join(", "),
+            new_game_exe: String::new(),
+            processes: list_processes_detailed(),
+            proc_search: String::new(),
+            proc_sort: ProcSortBy::RamDesc,
+            junk_categories: Vec::new(),
+            selected_junk: HashSet::new(),
+            junk_scan_rx: None,
+            junk_clean_rx: None,
+            last_clean_result: None,
+            manager_subtab: ManagerSubTab::Appx,
+            manager_search: String::new(),
+            appx_items: Vec::new(),
+            selected_appx: HashSet::new(),
+            appx_rx: None,
+            service_items: Vec::new(),
+            startup_items: Vec::new(),
+            oc_width: first_mon.map(|m| m.native_width).unwrap_or(1920),
+            oc_height: first_mon.map(|m| m.native_height).unwrap_or(1080),
+            oc_native_hz: first_mon.map(|m| m.native_hz).unwrap_or(144.0),
+            oc_target_hz: first_mon.map(|m| (m.native_hz + 15.0).min(540.0)).unwrap_or(165.0),
             oc_mode: OcCalcMode::CvtRb2,
+            vrr_min_hz: first_mon.and_then(|m| m.vrr_min_hz).unwrap_or(48),
+            vrr_max_hz: first_mon.and_then(|m| m.vrr_max_hz).unwrap_or(144),
+            monitors,
+            selected_monitor_idx: 0,
             oc_watchdog: None,
+            ddcci_monitors: Vec::new(),
+            pci_devices: Vec::new(),
+            pci_affinity_drafts: HashMap::new(),
             dns_results: Vec::new(),
             dns_rx: None,
-            pci_devices: Vec::new(),
             snapshots: SnapshotEngine::list_snapshots(),
         };
         app.refresh_states();
         app
     }
 
-    fn refresh_states(&mut self) {
+    pub fn sync_selected_monitor_fields(&mut self) {
+        if let Some(m) = self.monitors.get(self.selected_monitor_idx) {
+            self.oc_width = m.native_width;
+            self.oc_height = m.native_height;
+            self.oc_native_hz = m.native_hz;
+            self.oc_target_hz = (m.native_hz + 10.0).min(540.0);
+            if let Some(min) = m.vrr_min_hz {
+                self.vrr_min_hz = min;
+            }
+            if let Some(max) = m.vrr_max_hz {
+                self.vrr_max_hz = max;
+            }
+        }
+    }
+
+    pub fn refresh_states(&mut self) {
         self.states.clear();
         for t in &self.tweaks {
             let id = t.meta().id;
             let st = t.detect(&self.sys);
             self.states.insert(id, st);
         }
+    }
+
+    fn optimization_score_pct(&self) -> (u32, usize, usize) {
+        let total = self.tweaks.len().max(1);
+        let applied = self
+            .states
+            .values()
+            .filter(|s| matches!(s, TweakState::Applied))
+            .count();
+        let pct = ((applied as f32 / total as f32) * 100.0).round() as u32;
+        (pct, applied, total)
     }
 
     fn open_profile_modal(&mut self, profile: ProfileTier) {
@@ -156,7 +259,7 @@ impl GgOptApp {
             items.extend(t.plan_apply(&self.sys));
         }
         self.pending_modal = Some(PendingModal {
-            title: format!("Apply Profile: {}", profile.label()),
+            title: format!("Aplicar Perfil: {}", profile.label()),
             is_revert: false,
             items,
             create_restore_point: true,
@@ -175,19 +278,41 @@ impl GgOptApp {
             }
         }
         if items.is_empty() {
-            self.action_logs
-                .push("No tweaks selected for preview.".into());
+            self.action_logs.push("Nenhuma ferramenta selecionada.".into());
             return;
         }
         self.pending_modal = Some(PendingModal {
             title: if is_revert {
-                "Preview Revert Selected".into()
+                "Prévia: Reverter Selecionadas".into()
             } else {
-                "Preview Apply Selected".into()
+                "Prévia: Aplicar Selecionadas".into()
             },
             is_revert,
             items,
             create_restore_point: !is_revert,
+        });
+    }
+
+    fn open_single_tweak_modal(&mut self, id: &'static str, is_revert: bool) {
+        let Some(t) = self.tweaks.iter().find(|tw| tw.meta().id == id) else {
+            return;
+        };
+        let m = t.meta();
+        let items = if is_revert {
+            t.plan_revert(&self.sys)
+        } else {
+            t.plan_apply(&self.sys)
+        };
+        self.pending_modal = Some(PendingModal {
+            title: format!(
+                "{} #{:02} {}",
+                if is_revert { "Reverter" } else { "Aplicar" },
+                m.number,
+                m.name
+            ),
+            is_revert,
+            items,
+            create_restore_point: false,
         });
     }
 
@@ -196,35 +321,35 @@ impl GgOptApp {
         let (tx, rx) = mpsc::channel();
         self.apply_rx = Some(rx);
         self.action_logs
-            .push(format!("Starting: {} ({} ops)...", modal.title, modal.items.len()));
+            .push(format!("Executando: {} ({} ops)...", modal.title, modal.items.len()));
 
         std::thread::spawn(move || {
             let mut results = Vec::new();
             if modal.create_restore_point {
                 match create_restore_point(&format!("GG-OPT {}", modal.title)) {
                     Ok(()) => results.push(ApplyResult {
-                        target: "System Restore Point".into(),
+                        target: "Ponto de Restauração".into(),
                         success: true,
-                        message: "Created restore point".into(),
+                        message: "Criado com sucesso".into(),
                     }),
                     Err(e) => results.push(ApplyResult {
-                        target: "System Restore Point".into(),
+                        target: "Ponto de Restauração".into(),
                         success: false,
-                        message: format!("Skipped/failed: {e}"),
+                        message: format!("Ignorado/falhou: {e}"),
                     }),
                 }
             }
             if !modal.is_revert {
                 match SnapshotEngine::create_snapshot(&modal.title, &modal.items) {
                     Ok(m) => results.push(ApplyResult {
-                        target: "GG-OPT Snapshot".into(),
+                        target: "Snapshot GG-OPT".into(),
                         success: true,
-                        message: format!("Saved {} ({} entries)", m.id, m.entries.len()),
+                        message: format!("Salvo {} ({} entradas)", m.id, m.entries.len()),
                     }),
                     Err(e) => results.push(ApplyResult {
-                        target: "GG-OPT Snapshot".into(),
+                        target: "Snapshot GG-OPT".into(),
                         success: false,
-                        message: format!("Snapshot warning: {e}"),
+                        message: format!("Aviso snapshot: {e}"),
                     }),
                 }
             }
@@ -238,11 +363,10 @@ impl GgOptApp {
             if let Ok(results) = rx.try_recv() {
                 let ok_count = results.iter().filter(|r| r.success).count();
                 let fail_count = results.len() - ok_count;
-                self.action_logs.push(format!(
-                    "Finished batch: {ok_count} succeeded, {fail_count} failed/warnings."
-                ));
-                for r in results.into_iter().take(12) {
-                    let prefix = if r.success { "[OK]" } else { "[WARN]" };
+                self.action_logs
+                    .push(format!("Concluído: {ok_count} OK, {fail_count} avisos."));
+                for r in results.into_iter().take(8) {
+                    let prefix = if r.success { "[OK]" } else { "[AVISO]" };
                     self.action_logs
                         .push(format!("  {prefix} {}: {}", r.target, r.message));
                 }
@@ -253,15 +377,46 @@ impl GgOptApp {
             }
         }
 
+        if let Some(rx) = &self.junk_scan_rx {
+            if let Ok(cats) = rx.try_recv() {
+                self.selected_junk = cats.iter().filter(|c| c.size_bytes > 0).map(|c| c.id.clone()).collect();
+                self.junk_categories = cats;
+                self.junk_scan_rx = None;
+                self.action_logs.push("Scan de limpeza concluído.".into());
+            }
+        }
+
+        if let Some(rx) = &self.junk_clean_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.last_clean_result = Some(res);
+                self.junk_clean_rx = None;
+                self.action_logs.push(format!(
+                    "Limpeza concluída: {} liberados.",
+                    gg_opt_win32::cleaner::format_bytes(res.freed_bytes)
+                ));
+                let (tx, rx_scan) = mpsc::channel();
+                self.junk_scan_rx = Some(rx_scan);
+                std::thread::spawn(move || {
+                    let _ = tx.send(gg_opt_win32::cleaner::scan_junk_categories());
+                });
+            }
+        }
+
+        if let Some(rx) = &self.appx_rx {
+            if let Ok(items) = rx.try_recv() {
+                self.appx_items = items;
+                self.appx_rx = None;
+            }
+        }
+
         if let Some(rx) = &self.dns_rx {
             if let Ok(entries) = rx.try_recv() {
                 self.dns_results = entries;
                 self.dns_rx = None;
-                self.action_logs.push("DNS latency benchmark complete.".into());
+                self.action_logs.push("Benchmark DNS concluído.".into());
             }
         }
 
-        // 15-second Monitor OC auto-revert watchdog
         if let Some(wd) = &self.oc_watchdog {
             if Instant::now() >= wd.expires_at {
                 let path = wd.device_params_path.clone();
@@ -270,7 +425,7 @@ impl GgOptApp {
                 let _ = hot_restart_gpu_driver();
                 self.monitors = read_active_monitors_edid();
                 self.action_logs
-                    .push("Monitor OC watchdog expired (15s) — reverted EDID_OVERRIDE safely.".into());
+                    .push("Watchdog 15s expirou — EDID_OVERRIDE revertido com segurança.".into());
             }
         }
     }
@@ -281,38 +436,37 @@ impl eframe::App for GgOptApp {
         self.poll_background();
         ctx.request_repaint_after(Duration::from_millis(500));
 
-        // Top Header Bar
+        // Top Header
         egui::TopBottomPanel::top("top_bar")
-            .exact_height(46.0)
+            .exact_height(48.0)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(
                         RichText::new("GG-OPT")
-                            .size(20.0)
+                            .size(21.0)
                             .strong()
                             .color(ACCENT_CYAN),
                     );
+                    badge(ui, "v2.0 PRO", ACCENT_CYAN);
                     ui.label(
-                        RichText::new("v1.0  |  Linux-Lean Windows Optimizer")
+                        RichText::new("Otimizador Nativo Windows (Leveza Linux)")
                             .size(12.0)
                             .color(TEXT_MUTED),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let admin_badge = if self.sys.is_admin {
-                            RichText::new("ADMIN").color(STATUS_SAFE).strong()
+                        if self.sys.is_admin {
+                            badge(ui, "ADMIN ATIVO", STATUS_SAFE);
                         } else {
-                            RichText::new("READ-ONLY (NO ADMIN)").color(STATUS_ADV).strong()
-                        };
-                        ui.label(admin_badge);
-                        ui.separator();
+                            badge(ui, "SOMENTE LEITURA (SEM ADMIN)", STATUS_ADV);
+                        }
                         ui.label(
                             RichText::new(format!(
-                                "Win{} Build {} | {} GB RAM | {} | {}",
+                                "Win{} {} | {} GB RAM | {} | {}",
                                 if self.sys.is_win11 { "11" } else { "10" },
                                 self.sys.os_build,
                                 self.sys.total_ram_gb,
                                 self.sys.gpu_vendor.label(),
-                                if self.sys.is_laptop { "Laptop" } else { "Desktop" }
+                                if self.sys.is_laptop { "Notebook" } else { "Desktop" }
                             ))
                             .size(12.0)
                             .color(TEXT_MUTED),
@@ -323,56 +477,53 @@ impl eframe::App for GgOptApp {
 
         // Left Sidebar
         egui::SidePanel::left("sidebar")
-            .exact_width(220.0)
+            .exact_width(232.0)
             .show(ctx, |ui| {
                 egui::Frame::none().fill(BG_SIDEBAR).show(ui, |ui| {
-                    ui.add_space(8.0);
-                    nav_button(ui, &mut self.active_tab, NavTab::Dashboard, "Dashboard & Daemons");
+                    ui.add_space(6.0);
+                    let (score_pct, applied, total) = self.optimization_score_pct();
+                    score_bar(ui, score_pct, &format!("Score ({applied}/{total})"));
                     ui.separator();
-                    ui.label(RichText::new("7 MODULES (56 TOOLS)").size(11.0).color(TEXT_MUTED));
-                    for cat in TweakCategory::all() {
-                        let count = self
-                            .tweaks
-                            .iter()
-                            .filter(|t| t.meta().category == *cat)
-                            .count();
-                        nav_button(
-                            ui,
-                            &mut self.active_tab,
-                            NavTab::Category(*cat),
-                            &format!("{} ({count})", cat.title()),
-                        );
-                    }
-                    ui.separator();
-                    let snap_count = self.snapshots.len();
-                    nav_button(
+
+                    nav_btn(ui, &mut self.active_tab, NavTab::Dashboard, "Dashboard & Game Boost");
+                    nav_btn(ui, &mut self.active_tab, NavTab::Processes, "Processos & Killer Ao Vivo");
+                    nav_btn(ui, &mut self.active_tab, NavTab::Cleaner, "Limpeza Profunda (GB)");
+                    nav_btn(ui, &mut self.active_tab, NavTab::Managers, "AppX, Serviços & Startup");
+                    nav_btn(ui, &mut self.active_tab, NavTab::DisplayOc, "GPU, Monitor OC & DDC/CI");
+                    nav_btn(ui, &mut self.active_tab, NavTab::PciNetwork, "PCIe MSI, Afinidade & DNS");
+                    nav_btn(ui, &mut self.active_tab, NavTab::Catalog, "Catálogo 56 Ferramentas");
+                    let snap_n = self.snapshots.len();
+                    nav_btn(
                         ui,
                         &mut self.active_tab,
                         NavTab::Snapshots,
-                        &format!("Snapshots & Rollback ({snap_count})"),
+                        &format!("Snapshots & Rollback ({snap_n})"),
                     );
 
-                    ui.add_space(16.0);
+                    ui.add_space(10.0);
                     ui.separator();
-                    ui.label(RichText::new("Activity Log").size(11.0).color(TEXT_MUTED));
-                    ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                        for line in self.action_logs.iter().rev().take(15) {
+                    ui.label(RichText::new("Log de Atividade").size(11.0).color(TEXT_MUTED));
+                    ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                        for line in self.action_logs.iter().rev().take(18) {
                             ui.label(RichText::new(line).size(11.0).color(TEXT_MUTED));
                         }
                     });
                 });
             });
 
-        // Main Panel
-        egui::CentralPanel::default().show(ctx, |ui| {
-            match self.active_tab {
-                NavTab::Dashboard => self.render_dashboard(ui),
-                NavTab::Category(cat) => self.render_category(ui, cat),
-                NavTab::Snapshots => self.render_snapshots(ui),
-            }
+        // Main Workspace
+        egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
+            NavTab::Dashboard => self.render_dashboard(ui),
+            NavTab::Processes => self.render_processes_tab(ui),
+            NavTab::Cleaner => self.render_cleaner_tab(ui),
+            NavTab::Managers => self.render_managers_tab(ui),
+            NavTab::DisplayOc => self.render_display_oc_tab(ui),
+            NavTab::PciNetwork => self.render_pci_network_tab(ui),
+            NavTab::Catalog => self.render_catalog_tab(ui),
+            NavTab::Snapshots => self.render_snapshots_tab(ui),
         });
 
-        // 15s Monitor OC Watchdog Banner Modal
+        // 15s Monitor OC Watchdog Modal
         if let Some((expires_at, dev_path)) = self
             .oc_watchdog
             .as_ref()
@@ -381,24 +532,24 @@ impl eframe::App for GgOptApp {
             let secs = expires_at
                 .saturating_duration_since(Instant::now())
                 .as_secs();
-            egui::Window::new("Confirm Monitor Overclock")
+            egui::Window::new("Confirmar Overclock / VRR do Monitor")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "Keep new display timing? Auto-reverting in {secs}s..."
+                            "Manter novo timing? Revertendo automaticamente em {secs}s..."
                         ))
                         .size(16.0)
                         .color(STATUS_ADV),
                     );
                     ui.horizontal(|ui| {
-                        if ui.button("Keep Display Timing").clicked() {
+                        if ui.button("Manter Timing Atual").clicked() {
                             self.oc_watchdog = None;
-                            self.action_logs.push("Monitor OC timing confirmed.".into());
+                            self.action_logs.push("Timing do monitor confirmado.".into());
                         }
-                        if ui.button("Revert Now").clicked() {
+                        if ui.button("Reverter Agora").clicked() {
                             self.oc_watchdog = None;
                             let _ = clear_edid_override(&dev_path);
                             let _ = hot_restart_gpu_driver();
@@ -414,19 +565,19 @@ impl eframe::App for GgOptApp {
         if let Some(modal) = &mut self.pending_modal {
             egui::Window::new(&modal.title)
                 .collapsible(false)
-                .default_width(760.0)
-                .default_height(460.0)
+                .default_width(780.0)
+                .default_height(480.0)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "Dry-Run Diff Preview ({} operations). Review before applying:",
+                            "Prévia Dry-Run ({} operações). Confira antes de executar:",
                             modal.items.len()
                         ))
                         .color(TEXT_MUTED),
                     );
                     ui.separator();
-                    ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    ScrollArea::vertical().max_height(310.0).show(ui, |ui| {
                         for item in &modal.items {
                             egui::Frame::none()
                                 .fill(BG_CARD)
@@ -446,11 +597,14 @@ impl eframe::App for GgOptApp {
                     if !modal.is_revert {
                         ui.checkbox(
                             &mut modal.create_restore_point,
-                            "Create Windows System Restore Point + JSON/.reg Snapshot before applying",
+                            "Criar Ponto de Restauração do Windows + Snapshot JSON/.reg antes de aplicar",
                         );
                     }
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(!self.applying, egui::Button::new("Confirm & Execute")).clicked() {
+                        if ui
+                            .add_enabled(!self.applying, egui::Button::new("Confirmar e Executar"))
+                            .clicked()
+                        {
                             trigger_apply = Some(PendingModal {
                                 title: modal.title.clone(),
                                 is_revert: modal.is_revert,
@@ -459,7 +613,7 @@ impl eframe::App for GgOptApp {
                             });
                             close_modal = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button("Cancelar").clicked() {
                             close_modal = true;
                         }
                     });
@@ -478,32 +632,38 @@ impl GgOptApp {
     fn render_dashboard(&mut self, ui: &mut Ui) {
         let snap = self.telemetry.latest();
         ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("System Telemetry & Quick Actions");
+            ui.horizontal(|ui| {
+                ui.heading("Cockpit de Performance & Auto-Game Boost");
+                if let Some(game) = &snap.active_game {
+                    badge(ui, &format!("GAME BOOST ATIVO: {game}"), STATUS_SAFE);
+                } else {
+                    badge(ui, "Aguardando jogo", TEXT_MUTED);
+                }
+            });
             ui.label(
-                RichText::new(format!("CPU: {}", self.sys.cpu_name))
+                RichText::new(format!("Processador: {}", self.sys.cpu_name))
                     .size(12.0)
                     .color(TEXT_MUTED),
             );
-            ui.add_space(8.0);
+            ui.add_space(6.0);
 
-            // Live KPI row
             ui.columns(4, |cols| {
-                self.kpi_card(&mut cols[0], "CPU Load", &format!("{:.1}%", snap.cpu_usage_pct), ACCENT_CYAN);
+                self.kpi_card(&mut cols[0], "Uso de CPU", &format!("{:.1}%", snap.cpu_usage_pct), ACCENT_CYAN);
                 self.kpi_card(
                     &mut cols[1],
-                    "RAM Used",
-                    &format!("{:.1} / {:.1} GB ({}%)", snap.ram_used_gb, snap.ram_total_gb, snap.ram_load_pct),
+                    "RAM Usada / Livre",
+                    &format!("{:.1} / {:.1} GB ({:.1} GB livre)", snap.ram_used_gb, snap.ram_total_gb, snap.ram_avail_gb),
                     STATUS_SAFE,
                 );
                 self.kpi_card(
                     &mut cols[2],
-                    "Timer Resolution",
+                    "Resolução do Timer",
                     &format!("{:.3} ms", snap.timer_res_ms),
                     STATUS_ADV,
                 );
                 self.kpi_card(
                     &mut cols[3],
-                    "Active Processes",
+                    "Processos Ativos",
                     &format!("{}", snap.process_count),
                     Color32::WHITE,
                 );
@@ -511,18 +671,12 @@ impl GgOptApp {
 
             ui.add_space(8.0);
 
-            // Plots
             ui.columns(2, |cols| {
                 egui::Frame::none().fill(BG_CARD).inner_margin(8.0).show(&mut cols[0], |ui| {
-                    ui.label("CPU Usage History (%)");
-                    let pts: PlotPoints = snap
-                        .history_cpu
-                        .iter()
-                        .enumerate()
-                        .map(|(i, v)| [i as f64, *v])
-                        .collect();
-                    Plot::new("cpu_plot")
-                        .height(120.0)
+                    ui.label("Histórico de CPU (%)");
+                    let pts: PlotPoints = snap.history_cpu.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
+                    Plot::new("cpu_plot_v2")
+                        .height(115.0)
                         .include_y(0.0)
                         .include_y(100.0)
                         .show_axes([false, true])
@@ -532,15 +686,10 @@ impl GgOptApp {
                 });
 
                 egui::Frame::none().fill(BG_CARD).inner_margin(8.0).show(&mut cols[1], |ui| {
-                    ui.label("RAM Load History (%)");
-                    let pts: PlotPoints = snap
-                        .history_ram
-                        .iter()
-                        .enumerate()
-                        .map(|(i, v)| [i as f64, *v])
-                        .collect();
-                    Plot::new("ram_plot")
-                        .height(120.0)
+                    ui.label("Histórico de RAM (%)");
+                    let pts: PlotPoints = snap.history_ram.iter().enumerate().map(|(i, v)| [i as f64, *v]).collect();
+                    Plot::new("ram_plot_v2")
+                        .height(115.0)
                         .include_y(0.0)
                         .include_y(100.0)
                         .show_axes([false, true])
@@ -550,15 +699,14 @@ impl GgOptApp {
                 });
             });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
 
-            // 1-Click Profiles
             egui::Frame::none().fill(BG_CARD).inner_margin(10.0).show(ui, |ui| {
-                ui.label(RichText::new("1-Click Optimization Profiles (Dry-Run Preview First)").strong());
+                ui.label(RichText::new("Perfis 1-Clique (Sempre com Prévia Dry-Run + Snapshot)").strong());
                 ui.horizontal_wrapped(|ui| {
                     for p in ProfileTier::all() {
                         let count = tweaks_for_profile(*p).len();
-                        let label = format!("{} ({count} tools)", p.label());
+                        let label = format!("Perfil {} ({count} ferramentas)", p.label());
                         if ui.button(label).clicked() {
                             self.open_profile_modal(*p);
                         }
@@ -566,39 +714,46 @@ impl GgOptApp {
                 });
             });
 
-            ui.add_space(10.0);
+            ui.add_space(8.0);
 
-            // Instant Native Actions & Daemons
             ui.columns(2, |cols| {
                 egui::Frame::none().fill(BG_CARD).inner_margin(10.0).show(&mut cols[0], |ui| {
-                    ui.label(RichText::new("Instant Native Actions").strong());
+                    ui.label(RichText::new("Ações Nativas Instantâneas").strong());
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Purge Standby RAM").clicked() {
+                        if ui.button("Purgar Standby RAM").clicked() {
                             match purge_memory_list(MemoryCleanCommand::PurgeStandbyList) {
-                                Ok(()) => self.action_logs.push("Standby List purged!".into()),
-                                Err(e) => self.action_logs.push(format!("Standby purge: {e}")),
+                                Ok(()) => self.action_logs.push("Standby List purgada!".into()),
+                                Err(e) => self.action_logs.push(format!("Standby erro: {e}")),
                             }
                         }
                         if ui.button("Trim Working Sets").clicked() {
                             match purge_memory_list(MemoryCleanCommand::EmptyWorkingSets) {
-                                Ok(()) => self.action_logs.push("Working sets trimmed!".into()),
-                                Err(e) => self.action_logs.push(format!("Working set trim: {e}")),
+                                Ok(()) => self.action_logs.push("Working sets reduzidos!".into()),
+                                Err(e) => self.action_logs.push(format!("Trim erro: {e}")),
                             }
                         }
                         if ui.button("MeasureSleep Jitter").clicked() {
                             self.sleep_bench = Some(measure_sleep_jitter(25));
                         }
-                        if ui.button("Hot-Restart GPU Driver").clicked() {
+                        if ui.button("Reiniciar Driver GPU").clicked() {
                             match hot_restart_gpu_driver() {
-                                Ok(n) => self.action_logs.push(format!("Restarted {n} GPU adapter(s).")),
-                                Err(e) => self.action_logs.push(format!("GPU restart failed: {e}")),
+                                Ok(n) => self.action_logs.push(format!("Reiniciado(s) {n} adaptador(es) GPU.")),
+                                Err(e) => self.action_logs.push(format!("Erro GPU restart: {e}")),
                             }
+                        }
+                        if ui.button("Modo Foco: Matar explorer.exe").clicked() {
+                            let _ = kill_explorer();
+                            self.action_logs.push("explorer.exe encerrado (use Reviver Explorer quando sair do jogo).".into());
+                        }
+                        if ui.button("Reviver explorer.exe").clicked() {
+                            let _ = launch_explorer();
+                            self.action_logs.push("explorer.exe reiniciado.".into());
                         }
                     });
                     if let Some(b) = &self.sleep_bench {
                         ui.label(
                             RichText::new(format!(
-                                "Sleep(1) benchmark ({} samples): avg {:.3} ms | min {:.3} ms | max {:.3} ms | stdev {:.3} ms",
+                                "Sleep(1) ({} amostras): média {:.3} ms | min {:.3} ms | máx {:.3} ms | jitter {:.3} ms",
                                 b.samples, b.avg_ms, b.min_ms, b.max_ms, b.jitter_stdev_ms
                             ))
                             .size(12.0)
@@ -608,52 +763,73 @@ impl GgOptApp {
                 });
 
                 egui::Frame::none().fill(BG_CARD).inner_margin(10.0).show(&mut cols[1], |ui| {
-                    ui.label(RichText::new("Lightweight Background Daemons").strong());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Daemons Residentes & Auto-Game Boost").strong());
+                        if ui.small_button("Salvar Config").clicked() {
+                            let list: Vec<String> = self
+                                .watchlist_input
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            self.telemetry.controls.set_watchlist(list);
+                            let cfg = self.telemetry.controls.export_config();
+                            match cfg.save() {
+                                Ok(()) => self.action_logs.push("Configuração salva em ProgramData\\GG-OPT\\config.json.".into()),
+                                Err(e) => self.action_logs.push(format!("Erro ao salvar config: {e}")),
+                            }
+                        }
+                    });
 
                     let mut islc = self.telemetry.controls.islc_enabled.load(Ordering::Relaxed);
-                    if ui
-                        .checkbox(
-                            &mut islc,
-                            format!(
-                                "ISLC Auto-Purge Standby RAM (purges: {})",
-                                snap.islc_purges
-                            ),
-                        )
-                        .changed()
-                    {
-                        self.telemetry.controls.islc_enabled.store(islc, Ordering::Relaxed);
-                    }
                     ui.horizontal(|ui| {
-                        ui.label("Free RAM threshold (MB):");
-                        if ui
-                            .add(egui::Slider::new(&mut self.islc_threshold_mb, 512..=8192))
-                            .changed()
-                        {
-                            self.telemetry
-                                .controls
-                                .islc_free_threshold_mb
-                                .store(self.islc_threshold_mb, Ordering::Relaxed);
+                        if pill_toggle(ui, &mut islc).changed() {
+                            self.telemetry.controls.islc_enabled.store(islc, Ordering::Relaxed);
+                        }
+                        ui.label(format!("ISLC Auto-Purge Standby RAM (purgas: {})", snap.islc_purges));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Limite RAM livre (MB):");
+                        if ui.add(egui::Slider::new(&mut self.islc_threshold_mb, 512..=8192)).changed() {
+                            self.telemetry.controls.islc_free_threshold_mb.store(self.islc_threshold_mb, Ordering::Relaxed);
                         }
                     });
 
                     let mut pb = self.telemetry.controls.probalance_enabled.load(Ordering::Relaxed);
-                    if ui
-                        .checkbox(
-                            &mut pb,
-                            format!(
-                                "ProBalance Background Restraint (restraints: {})",
-                                snap.probalance_restraints
-                            ),
-                        )
-                        .changed()
-                    {
-                        self.telemetry.controls.probalance_enabled.store(pb, Ordering::Relaxed);
-                    }
+                    ui.horizontal(|ui| {
+                        if pill_toggle(ui, &mut pb).changed() {
+                            self.telemetry.controls.probalance_enabled.store(pb, Ordering::Relaxed);
+                        }
+                        ui.label(format!("ProBalance Anti-Travamento CPU (ações: {})", snap.probalance_restraints));
+                    });
 
                     let mut tmr = self.telemetry.controls.timer_lock_enabled.load(Ordering::Relaxed);
-                    if ui.checkbox(&mut tmr, "Lock 0.5 ms High-Precision Timer").changed() {
-                        self.telemetry.controls.timer_lock_enabled.store(tmr, Ordering::Relaxed);
-                    }
+                    ui.horizontal(|ui| {
+                        if pill_toggle(ui, &mut tmr).changed() {
+                            self.telemetry.controls.timer_lock_enabled.store(tmr, Ordering::Relaxed);
+                        }
+                        ui.label("Travar Timer 0.5 ms Manualmente");
+                    });
+
+                    let mut gb = self.telemetry.controls.game_boost_enabled.load(Ordering::Relaxed);
+                    ui.horizontal(|ui| {
+                        if pill_toggle(ui, &mut gb).changed() {
+                            self.telemetry.controls.game_boost_enabled.store(gb, Ordering::Relaxed);
+                        }
+                        ui.label(format!("Auto-Game Boost ao abrir jogo (ativados: {})", snap.game_boosts_triggered));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Adicionar .exe:");
+                        ui.text_edit_singleline(&mut self.new_game_exe);
+                        if ui.small_button("+").clicked() && !self.new_game_exe.trim().is_empty() {
+                            if !self.watchlist_input.is_empty() {
+                                self.watchlist_input.push_str(", ");
+                            }
+                            self.watchlist_input.push_str(self.new_game_exe.trim());
+                            self.new_game_exe.clear();
+                        }
+                    });
+                    ui.label(RichText::new(format!("Watchlist: {}", self.watchlist_input)).size(11.0).color(TEXT_MUTED));
                 });
             });
         });
@@ -666,124 +842,118 @@ impl GgOptApp {
             .inner_margin(10.0)
             .show(ui, |ui| {
                 ui.label(RichText::new(title).size(11.0).color(TEXT_MUTED));
-                ui.label(RichText::new(value).size(17.0).strong().color(color));
+                ui.label(RichText::new(value).size(16.0).strong().color(color));
             });
     }
 
-    fn render_category(&mut self, ui: &mut Ui, cat: TweakCategory) {
+    fn render_catalog_tab(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.heading(cat.title());
+            ui.heading("Catálogo Mestre (56 Ferramentas Nativas)");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Preview & Apply Selected").clicked() {
+                if ui.button("Prévia & Aplicar Selecionadas").clicked() {
                     self.open_selected_modal(false);
                 }
-                if ui.button("Revert Selected").clicked() {
+                if ui.button("Reverter Selecionadas").clicked() {
                     self.open_selected_modal(true);
                 }
-                if ui.button("Refresh States").clicked() {
+                if ui.button("Atualizar Status").clicked() {
                     self.refresh_states();
                 }
             });
         });
 
-        ui.horizontal(|ui| {
-            ui.label("Search:");
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(self.catalog_cat.is_none(), "Todos (56)").clicked() {
+                self.catalog_cat = None;
+            }
+            for cat in TweakCategory::all() {
+                if ui
+                    .selectable_label(self.catalog_cat == Some(*cat), cat.title())
+                    .clicked()
+                {
+                    self.catalog_cat = Some(*cat);
+                }
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Buscar:");
             ui.text_edit_singleline(&mut self.search_query);
             for (rf, lbl) in [
-                (RiskFilter::All, "All"),
-                (RiskFilter::Safe, "Safe"),
-                (RiskFilter::Advanced, "Advanced"),
-                (RiskFilter::Extreme, "Extreme"),
+                (RiskFilter::All, "Todos"),
+                (RiskFilter::Safe, "Seguro"),
+                (RiskFilter::Advanced, "Avançado"),
+                (RiskFilter::Extreme, "Extremo"),
             ] {
                 if ui.selectable_label(self.risk_filter == rf, lbl).clicked() {
                     self.risk_filter = rf;
                 }
             }
-            if ui.button("Select Visible").clicked() {
+            if ui.button("Selecionar Visíveis").clicked() {
                 for t in &self.tweaks {
                     let m = t.meta();
-                    if m.category == cat {
+                    if self.catalog_cat.is_none() || self.catalog_cat == Some(m.category) {
                         self.selected.insert(m.id);
                     }
                 }
             }
-            if ui.button("Clear Selection").clicked() {
+            if ui.button("Limpar Seleção").clicked() {
                 self.selected.clear();
             }
         });
         ui.separator();
 
-        ScrollArea::vertical().show(ui, |ui| {
-            // Interactive sub-panels for specialized modules
-            if cat == TweakCategory::GpuDisplay {
-                self.render_monitor_oc_panel(ui);
-                ui.add_space(8.0);
-            } else if cat == TweakCategory::Network {
-                self.render_dns_bench_panel(ui);
-                ui.add_space(8.0);
-            } else if cat == TweakCategory::InputUsb {
-                self.render_pci_msi_panel(ui);
-                ui.add_space(8.0);
-            }
-
-            let q = self.search_query.to_lowercase();
-            let ids_and_metas: Vec<_> = self
-                .tweaks
-                .iter()
-                .filter_map(|t| {
-                    let m = t.meta();
-                    if m.category != cat {
+        let q = self.search_query.to_lowercase();
+        let metas: Vec<_> = self
+            .tweaks
+            .iter()
+            .filter_map(|t| {
+                let m = t.meta();
+                if let Some(c) = self.catalog_cat {
+                    if m.category != c {
                         return None;
                     }
-                    let risk_ok = match self.risk_filter {
-                        RiskFilter::All => true,
-                        RiskFilter::Safe => m.risk == RiskLevel::Safe,
-                        RiskFilter::Advanced => m.risk == RiskLevel::Advanced,
-                        RiskFilter::Extreme => m.risk == RiskLevel::Extreme,
-                    };
-                    let search_ok = q.is_empty()
-                        || m.name.to_lowercase().contains(&q)
-                        || m.summary.to_lowercase().contains(&q);
-                    if risk_ok && search_ok {
-                        Some((m, t.check_hardware_guard(&self.sys)))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+                }
+                let risk_ok = match self.risk_filter {
+                    RiskFilter::All => true,
+                    RiskFilter::Safe => m.risk == RiskLevel::Safe,
+                    RiskFilter::Advanced => m.risk == RiskLevel::Advanced,
+                    RiskFilter::Extreme => m.risk == RiskLevel::Extreme,
+                };
+                let search_ok = q.is_empty()
+                    || m.name.to_lowercase().contains(&q)
+                    || m.summary.to_lowercase().contains(&q);
+                if risk_ok && search_ok {
+                    Some((m, t.check_hardware_guard(&self.sys)))
+                } else {
+                    None
+                }
+            })
+            .collect();
 
-            for (m, guard) in ids_and_metas {
-                let state = self
-                    .states
-                    .get(m.id)
-                    .cloned()
-                    .unwrap_or(TweakState::NotApplied);
+        let mut single_action: Option<(&'static str, bool)> = None;
+        ScrollArea::vertical().show(ui, |ui| {
+            for (m, guard) in metas {
+                let state = self.states.get(m.id).cloned().unwrap_or(TweakState::NotApplied);
                 let mut is_sel = self.selected.contains(m.id);
+                let impact = impact_tag(m.category);
 
                 egui::Frame::none()
                     .fill(BG_CARD)
                     .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .inner_margin(8.0)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut is_sel, "").changed() {
+                        ui.horizontal_wrapped(|ui| {
+                            if pill_toggle(ui, &mut is_sel).changed() {
                                 if is_sel {
                                     self.selected.insert(m.id);
                                 } else {
                                     self.selected.remove(m.id);
                                 }
                             }
-                            ui.label(
-                                RichText::new(format!("#{:02} {}", m.number, m.name))
-                                    .strong()
-                                    .size(14.0),
-                            );
-                            let r_col = match m.risk {
-                                RiskLevel::Safe => STATUS_SAFE,
-                                RiskLevel::Advanced => STATUS_ADV,
-                                RiskLevel::Extreme => STATUS_EXTREME,
-                            };
-                            ui.label(RichText::new(format!("[{}]", m.risk.label())).size(11.0).color(r_col));
+                            ui.label(RichText::new(format!("#{:02} {}", m.number, m.name)).strong().size(13.5));
+                            badge(ui, m.risk.label(), risk_color(m.risk));
+                            badge(ui, impact, ACCENT_CYAN);
 
                             let s_col = match state {
                                 TweakState::Applied => STATUS_SAFE,
@@ -791,11 +961,18 @@ impl GgOptApp {
                                 TweakState::NotApplied => TEXT_MUTED,
                                 TweakState::Unsupported(_) => STATUS_EXTREME,
                             };
-                            ui.label(RichText::new(format!("State: {}", state.label())).size(11.0).color(s_col));
+                            badge(ui, state.label(), s_col);
                             if m.requires_reboot {
-                                ui.label(RichText::new("[Reboot]").size(11.0).color(TEXT_MUTED));
+                                badge(ui, "REINÍCIO", TEXT_MUTED);
                             }
-                            if ui.small_button("Details").clicked() {
+
+                            if ui.small_button("Aplicar").clicked() {
+                                single_action = Some((m.id, false));
+                            }
+                            if ui.small_button("Reverter").clicked() {
+                                single_action = Some((m.id, true));
+                            }
+                            if ui.small_button("Detalhes").clicked() {
                                 self.expanded_id = if self.expanded_id == Some(m.id) {
                                     None
                                 } else {
@@ -806,11 +983,11 @@ impl GgOptApp {
 
                         ui.label(RichText::new(m.summary).size(12.0).color(TEXT_MUTED));
                         if let Some(g) = guard {
-                            ui.label(RichText::new(format!("Hardware Guard: {g}")).size(12.0).color(STATUS_ADV));
+                            ui.label(RichText::new(format!("Guarda de Hardware: {g}")).size(12.0).color(STATUS_ADV));
                         }
                         if self.expanded_id == Some(m.id) {
                             if let Some(w) = m.warning {
-                                ui.label(RichText::new(format!("Warning: {w}")).size(12.0).color(STATUS_EXTREME));
+                                ui.label(RichText::new(format!("Aviso: {w}")).size(12.0).color(STATUS_EXTREME));
                             }
                             if let Some(tw) = self.tweaks.iter().find(|t| t.meta().id == m.id) {
                                 for d in tw.plan_apply(&self.sys) {
@@ -825,188 +1002,25 @@ impl GgOptApp {
                     });
             }
         });
-    }
-
-    fn render_monitor_oc_panel(&mut self, ui: &mut Ui) {
-        egui::Frame::none()
-            .fill(BG_CARD)
-            .stroke(egui::Stroke::new(1.0_f32, ACCENT_CYAN))
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Interactive Monitor Overclock & QFT Calculator (CRU-Lite Engine)").strong().color(ACCENT_CYAN));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Monitor:");
-                    if self.monitors.is_empty() {
-                        ui.label(RichText::new("No active EDID detected in HKLM\\...\\DISPLAY").color(TEXT_MUTED));
-                    } else {
-                        let cur = &self.monitors[self.selected_monitor_idx.min(self.monitors.len() - 1)];
-                        egui::ComboBox::from_id_salt("mon_combo")
-                            .selected_text(format!("{} ({})", cur.monitor_id, if cur.has_override { "OC Active" } else { "Stock" }))
-                            .show_ui(ui, |ui| {
-                                for (idx, m) in self.monitors.iter().enumerate() {
-                                    ui.selectable_value(&mut self.selected_monitor_idx, idx, format!("{} ({})", m.monitor_id, m.instance_id));
-                                }
-                            });
-                    }
-                    ui.selectable_value(&mut self.oc_mode, OcCalcMode::CvtRb2, "CVT-RB2 (Overclock)");
-                    ui.selectable_value(&mut self.oc_mode, OcCalcMode::QftLvt, "QFT (Large Vertical Total)");
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("W:");
-                    ui.add(egui::DragValue::new(&mut self.oc_width).range(640..=7680));
-                    ui.label("H:");
-                    ui.add(egui::DragValue::new(&mut self.oc_height).range(480..=4320));
-                    if self.oc_mode == OcCalcMode::QftLvt {
-                        ui.label("Native Max Hz:");
-                        ui.add(egui::DragValue::new(&mut self.oc_native_hz).range(60.0..=540.0));
-                    }
-                    ui.label("Target Hz:");
-                    ui.add(egui::DragValue::new(&mut self.oc_target_hz).range(24.0..=540.0));
-                });
-
-                let timing = match self.oc_mode {
-                    OcCalcMode::CvtRb2 => calculate_cvt_rb2(self.oc_width, self.oc_height, self.oc_target_hz),
-                    OcCalcMode::QftLvt => calculate_qft_lvt(self.oc_width, self.oc_height, self.oc_native_hz, self.oc_target_hz),
-                };
-                ui.label(
-                    RichText::new(format!(
-                        "Calculated Timing: {}x{} @ {:.2} Hz | Pixel Clock: {:.3} MHz | HTotal: {} | VTotal: {} (VBlank: {})",
-                        timing.width, timing.height, timing.refresh_hz, timing.pixel_clock_mhz, timing.h_total, timing.v_total, timing.v_blank
-                    ))
-                    .size(12.0)
-                    .color(STATUS_SAFE),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("Apply EDID Override (15s Safe Watchdog)").clicked() {
-                        if let Some(mon) = self.monitors.get(self.selected_monitor_idx) {
-                            match build_edid_override_block(&mon.base_edid, &timing)
-                                .and_then(|blk| write_edid_override(&mon.reg_device_params_path, &blk))
-                            {
-                                Ok(()) => {
-                                    let _ = hot_restart_gpu_driver();
-                                    self.oc_watchdog = Some(MonitorWatchdog {
-                                        device_params_path: mon.reg_device_params_path.clone(),
-                                        expires_at: Instant::now() + Duration::from_secs(15),
-                                    });
-                                    self.monitors = read_active_monitors_edid();
-                                }
-                                Err(e) => self.action_logs.push(format!("EDID Override failed: {e}")),
-                            }
-                        }
-                    }
-                    if ui.button("Clear EDID Override & Restart GPU").clicked() {
-                        if let Some(mon) = self.monitors.get(self.selected_monitor_idx) {
-                            let _ = clear_edid_override(&mon.reg_device_params_path);
-                            let _ = hot_restart_gpu_driver();
-                            self.monitors = read_active_monitors_edid();
-                            self.action_logs.push("Cleared EDID_OVERRIDE.".into());
-                        }
-                    }
-                });
-            });
-    }
-
-    fn render_dns_bench_panel(&mut self, ui: &mut Ui) {
-        egui::Frame::none()
-            .fill(BG_CARD)
-            .stroke(egui::Stroke::new(1.0_f32, ACCENT_CYAN))
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Interactive DNS Latency Benchmarker").strong().color(ACCENT_CYAN));
-                    let running = self.dns_rx.is_some();
-                    if ui.add_enabled(!running, egui::Button::new("Run DNS Benchmark")).clicked() {
-                        let (tx, rx) = mpsc::channel();
-                        self.dns_rx = Some(rx);
-                        std::thread::spawn(move || {
-                            let _ = tx.send(benchmark_dns_servers());
-                        });
-                    }
-                });
-                for d in &self.dns_results {
-                    let lat = match (d.avg_ms, d.jitter_ms) {
-                        (Some(a), Some(j)) => format!("{a:.1} ms avg (±{j:.1} ms)"),
-                        _ => "Timeout".into(),
-                    };
-                    ui.label(format!("  {} ({}) -> {}", d.provider, d.ip, lat));
-                }
-            });
-    }
-
-    fn render_pci_msi_panel(&mut self, ui: &mut Ui) {
-        egui::Frame::none()
-            .fill(BG_CARD)
-            .stroke(egui::Stroke::new(1.0_f32, ACCENT_CYAN))
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("PCIe MSI Mode Device Auditor").strong().color(ACCENT_CYAN));
-                    if ui.button("Scan PCIe Devices").clicked() {
-                        self.pci_devices = scan_pci_msi_devices();
-                    }
-                });
-                for dev in self.pci_devices.iter().take(12) {
-                    let msi_str = match dev.msi_supported {
-                        Some(true) => "MSI Enabled",
-                        Some(false) => "Legacy IRQ (Disabled)",
-                        None => "Unconfigured",
-                    };
-                    ui.label(RichText::new(format!("  {} -> {}", dev.description, msi_str)).size(12.0));
-                }
-            });
-    }
-
-    fn render_snapshots(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Snapshots & 1-Click Rollback");
-            if ui.button("Refresh").clicked() {
-                self.snapshots = SnapshotEngine::list_snapshots();
-            }
-        });
-        ui.label(
-            RichText::new(format!(
-                "Snapshot store: {} (includes standalone emergency_rollback.reg for Safe Mode/WinRE)",
-                SnapshotEngine::snapshots_root().display()
-            ))
-            .size(12.0)
-            .color(TEXT_MUTED),
-        );
-        ui.separator();
-        ScrollArea::vertical().show(ui, |ui| {
-            if self.snapshots.is_empty() {
-                ui.label(RichText::new("No snapshots created yet.").color(TEXT_MUTED));
-            }
-            let snaps = self.snapshots.clone();
-            for s in snaps {
-                egui::Frame::none()
-                    .fill(BG_CARD)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(10.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&s.name).strong());
-                            ui.label(RichText::new(format!("({} entries)", s.entry_count)).color(TEXT_MUTED));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("1-Click Rollback").clicked() {
-                                    let res = SnapshotEngine::rollback_snapshot(&s.dir);
-                                    let ok = res.iter().filter(|r| r.success).count();
-                                    self.action_logs.push(format!(
-                                        "Rolled back snapshot {}: {ok}/{} restored.",
-                                        s.id,
-                                        res.len()
-                                    ));
-                                    self.refresh_states();
-                                }
-                            });
-                        });
-                        ui.label(RichText::new(format!("ID: {} | Path: {}", s.id, s.dir.display())).size(11.0).color(TEXT_MUTED));
-                    });
-            }
-        });
+        if let Some((id, rev)) = single_action {
+            self.open_single_tweak_modal(id, rev);
+        }
     }
 }
 
-fn nav_button(ui: &mut Ui, active_tab: &mut NavTab, tab: NavTab, label: &str) {
+fn impact_tag(cat: TweakCategory) -> &'static str {
+    match cat {
+        TweakCategory::DebloatAi => "+RAM / PRIVACIDADE",
+        TweakCategory::KernelRam => "+RAM / -LATÊNCIA",
+        TweakCategory::GpuDisplay => "+FPS / DISPLAY",
+        TweakCategory::Network => "-PING / REDE",
+        TweakCategory::InputUsb => "-INPUT LAG",
+        TweakCategory::StorageBoot => "+DISCO / BOOT",
+        TweakCategory::SystemSafety => "SISTEMA / GUARD",
+    }
+}
+
+fn nav_btn(ui: &mut Ui, active_tab: &mut NavTab, tab: NavTab, label: &str) {
     let active = *active_tab == tab;
     let text = if active {
         RichText::new(label).strong().color(ACCENT_CYAN)

@@ -10,6 +10,11 @@ pub struct MonitorInfo {
     pub has_edid: bool,
     pub has_override: bool,
     pub base_edid: Vec<u8>,
+    pub native_width: u32,
+    pub native_height: u32,
+    pub native_hz: f64,
+    pub vrr_min_hz: Option<u8>,
+    pub vrr_max_hz: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -158,6 +163,86 @@ pub fn build_edid_override_block(base_edid: &[u8], timing: &CvtTiming) -> Result
     Ok(block)
 }
 
+/// Parses DTD0 (bytes 54..72) for native resolution/refresh (falling back to 1920x1080 @ 60.0 Hz
+/// if invalid or zero) and scans the 4 descriptor slots (54..126 step 18) for a 0xFD Display Range
+/// Limits descriptor to extract VRR min/max vertical refresh rates.
+pub fn parse_edid_native_and_vrr(edid: &[u8]) -> (u32, u32, f64, Option<u8>, Option<u8>) {
+    if edid.len() < 128 {
+        return (1920, 1080, 60.0, None, None);
+    }
+
+    let dtd = &edid[54..72];
+    let pclk_10khz = u16::from_le_bytes([dtd[0], dtd[1]]) as u64;
+    let h_active = (dtd[2] as u32) | (((dtd[4] as u32 >> 4) & 0x0F) << 8);
+    let h_blank = (dtd[3] as u32) | ((dtd[4] as u32 & 0x0F) << 8);
+    let v_active = (dtd[5] as u32) | (((dtd[7] as u32 >> 4) & 0x0F) << 8);
+    let v_blank = (dtd[6] as u32) | ((dtd[7] as u32 & 0x0F) << 8);
+    let h_total = h_active + h_blank;
+    let v_total = v_active + v_blank;
+
+    let (native_width, native_height, native_hz) =
+        if pclk_10khz > 0 && h_active > 0 && v_active > 0 && h_total > 0 && v_total > 0 {
+            let hz = (pclk_10khz as f64 * 10_000.0) / (h_total as f64 * v_total as f64);
+            if hz.is_finite() && hz > 0.0 {
+                (h_active, v_active, (hz * 100.0).round() / 100.0)
+            } else {
+                (1920, 1080, 60.0)
+            }
+        } else {
+            (1920, 1080, 60.0)
+        };
+
+    let mut vrr_min_hz = None;
+    let mut vrr_max_hz = None;
+    for slot in (54..126).step_by(18) {
+        let desc = &edid[slot..slot + 18];
+        if desc[0..4] == [0x00, 0x00, 0x00, 0xFD] {
+            vrr_min_hz = Some(desc[5]);
+            vrr_max_hz = Some(desc[6]);
+            break;
+        }
+    }
+
+    (native_width, native_height, native_hz, vrr_min_hz, vrr_max_hz)
+}
+
+/// Patches the VRR vertical frequency range (min/max Hz) inside the 0xFD Display Range Limits
+/// descriptor of a 128-byte base EDID block and recomputes the EDID checksum.
+pub fn patch_edid_vrr_range(base_edid: &[u8], min_hz: u8, max_hz: u8) -> Result<[u8; 128]> {
+    if base_edid.len() < 128 {
+        return Err(Win32Error::InvalidInput(
+            "Base EDID must be at least 128 bytes".into(),
+        ));
+    }
+    if min_hz >= max_hz {
+        return Err(Win32Error::InvalidInput(
+            "min_hz must be less than max_hz".into(),
+        ));
+    }
+
+    let mut block = [0u8; 128];
+    block.copy_from_slice(&base_edid[..128]);
+
+    let mut patched = false;
+    for slot in [54usize, 72, 90, 108] {
+        if block[slot..slot + 4] == [0x00, 0x00, 0x00, 0xFD] {
+            block[slot + 5] = min_hz;
+            block[slot + 6] = max_hz;
+            patched = true;
+            break;
+        }
+    }
+
+    if !patched {
+        return Err(Win32Error::InvalidInput(
+            "Monitor EDID has no 0xFD Display Range Limits descriptor".into(),
+        ));
+    }
+
+    fix_edid_checksum(&mut block);
+    Ok(block)
+}
+
 pub fn read_active_monitors_edid() -> Vec<MonitorInfo> {
     let mut monitors = Vec::new();
     let base = r"SYSTEM\CurrentControlSet\Enum\DISPLAY";
@@ -175,7 +260,15 @@ pub fn read_active_monitors_edid() -> Vec<MonitorInfo> {
                 registry::read_value(RegHive::Hklm, &dev_params, "EDID")
             {
                 let ovr_path = format!(r"{dev_params}\EDID_OVERRIDE");
-                let has_override = registry::key_exists(RegHive::Hklm, &ovr_path);
+                let override_edid = match registry::read_value(RegHive::Hklm, &ovr_path, "0") {
+                    Ok(Some(RegValue::Binary(bytes))) if bytes.len() >= 128 => Some(bytes),
+                    _ => None,
+                };
+                let has_override =
+                    override_edid.is_some() || registry::key_exists(RegHive::Hklm, &ovr_path);
+                let active_edid = override_edid.as_deref().unwrap_or(&edid);
+                let (native_width, native_height, native_hz, vrr_min_hz, vrr_max_hz) =
+                    parse_edid_native_and_vrr(active_edid);
                 monitors.push(MonitorInfo {
                     monitor_id: mon_id.clone(),
                     instance_id: inst_id,
@@ -183,6 +276,11 @@ pub fn read_active_monitors_edid() -> Vec<MonitorInfo> {
                     has_edid: !edid.is_empty(),
                     has_override,
                     base_edid: edid,
+                    native_width,
+                    native_height,
+                    native_hz,
+                    vrr_min_hz,
+                    vrr_max_hz,
                 });
             }
         }
@@ -299,5 +397,60 @@ mod tests {
         base[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
         let ovr = build_edid_override_block(&base, &timing).expect("valid override block");
         assert!(verify_edid_checksum(&ovr));
+    }
+
+    #[test]
+    fn parse_edid_native_and_vrr_extracts_dtd0_and_range_limits() {
+        let timing = calculate_cvt_rb2(2560, 1440, 144.0);
+        let mut base = [0u8; 128];
+        base[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+        // Add 0xFD Display Range Limits descriptor in slot 2 (offset 90)
+        base[90..94].copy_from_slice(&[0x00, 0x00, 0x00, 0xFD]);
+        base[90 + 5] = 48;
+        base[90 + 6] = 144;
+
+        let edid = build_edid_override_block(&base, &timing).expect("valid edid");
+        let (w, h, hz, vrr_min, vrr_max) = parse_edid_native_and_vrr(&edid);
+        assert_eq!(w, 2560);
+        assert_eq!(h, 1440);
+        assert!((hz - 144.0).abs() < 0.2, "unexpected hz: {hz}");
+        assert_eq!(vrr_min, Some(48));
+        assert_eq!(vrr_max, Some(144));
+
+        // Empty/short/zeroed EDID falls back to 1920x1080 @ 60.0 Hz
+        assert_eq!(
+            parse_edid_native_and_vrr(&[]),
+            (1920, 1080, 60.0, None, None)
+        );
+        assert_eq!(
+            parse_edid_native_and_vrr(&[0u8; 128]),
+            (1920, 1080, 60.0, None, None)
+        );
+    }
+
+    #[test]
+    fn patch_edid_vrr_range_updates_bounds_and_validates_inputs() {
+        let mut base = [0u8; 128];
+        base[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+
+        // No 0xFD descriptor -> error
+        assert!(patch_edid_vrr_range(&base, 40, 165).is_err());
+
+        // Add 0xFD descriptor in slot 1 (offset 72)
+        base[72..76].copy_from_slice(&[0x00, 0x00, 0x00, 0xFD]);
+        base[72 + 5] = 48;
+        base[72 + 6] = 144;
+
+        // Invalid range min >= max -> error
+        assert!(patch_edid_vrr_range(&base, 144, 144).is_err());
+        assert!(patch_edid_vrr_range(&base, 160, 144).is_err());
+        // Short buffer -> error
+        assert!(patch_edid_vrr_range(&base[..64], 40, 165).is_err());
+
+        let patched = patch_edid_vrr_range(&base, 36, 165).expect("valid patch");
+        assert!(verify_edid_checksum(&patched));
+        let (_, _, _, vrr_min, vrr_max) = parse_edid_native_and_vrr(&patched);
+        assert_eq!(vrr_min, Some(36));
+        assert_eq!(vrr_max, Some(165));
     }
 }
