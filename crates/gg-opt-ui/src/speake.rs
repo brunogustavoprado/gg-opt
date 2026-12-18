@@ -12,8 +12,8 @@ use egui::{
     ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 use gg_opt_win32::speake::{
-    CallState, NoiseSuppressionLevel, PttKey, SpeakeFriend, SpeakeService, SpeakeSnapshot,
-    VoiceInputMode, VoiceQuality,
+    CallState, CloudConfig, NoiseSuppressionLevel, PttKey, SpeakeFriend, SpeakeService,
+    SpeakeSnapshot, VoiceInputMode, VoiceQuality, SUPABASE_SCHEMA_SQL,
 };
 use std::time::{Duration, Instant};
 
@@ -23,15 +23,15 @@ pub struct SpeakeUiState {
     pub show_voice_settings: bool,
     pub show_add_friend_modal: bool,
     pub add_friend_name: String,
-    pub add_friend_addr: String,
+    pub add_friend_tag: String,
     pub add_friend_error: Option<String>,
     pub chat_draft: String,
     pub display_name_draft: String,
     pub display_name_initialized: bool,
-    pub server_addr_draft: String,
-    pub server_addr_initialized: bool,
+    pub cloud_draft: CloudConfig,
+    pub cloud_draft_initialized: bool,
     pub copied_feedback_until: Option<Instant>,
-    pub copied_label: &'static str,
+    pub sql_copied_until: Option<Instant>,
 }
 
 pub fn render_speake_workspace(
@@ -44,9 +44,9 @@ pub fn render_speake_workspace(
         ui_state.display_name_draft = snap.display_name.clone();
         ui_state.display_name_initialized = true;
     }
-    if !ui_state.server_addr_initialized {
-        ui_state.server_addr_draft = snap.server_addr.clone();
-        ui_state.server_addr_initialized = true;
+    if !ui_state.cloud_draft_initialized {
+        ui_state.cloud_draft = snap.cloud_cfg.clone();
+        ui_state.cloud_draft_initialized = true;
     }
 
     // Auto-select incoming caller or first friend if selection became invalid
@@ -59,11 +59,7 @@ pub fn render_speake_workspace(
     }
 
     if let Some(ref sel_id) = ui_state.selected_friend_id {
-        if snap
-            .friends
-            .iter()
-            .any(|f| &f.id == sel_id && f.unread > 0)
-        {
+        if snap.friends.iter().any(|f| &f.id == sel_id && f.unread > 0) {
             speake.mark_read(sel_id);
         }
     }
@@ -77,11 +73,12 @@ pub fn render_speake_workspace(
                 .inner_margin(Margin::symmetric(20.0, 16.0)),
         )
         .show(ctx, |ui| {
-            // Top Incoming Call Banner (visible across both Chat and Voice Studio)
+            // Top Incoming Call Banner
             if let CallState::IncomingRing {
                 friend_id,
                 friend_name,
-                addr,
+                from_tag,
+                ..
             } = &snap.call_state
             {
                 card_accent(ui, STATUS_OK, |ui| {
@@ -96,7 +93,7 @@ pub fn render_speake_workspace(
                                     .color(TEXT_PRIMARY),
                             );
                             ui.label(
-                                RichText::new(format!("Chamada P2P direta · {addr}"))
+                                RichText::new(format!("Chamada Online via Nuvem · {from_tag}"))
                                     .size(11.5)
                                     .color(TEXT_MUTED),
                             );
@@ -117,7 +114,7 @@ pub fn render_speake_workspace(
             }
 
             if ui_state.show_voice_settings {
-                render_voice_studio(ui, speake, &snap, ui_state);
+                render_voice_studio(ctx, ui, speake, &snap, ui_state);
             } else {
                 render_friend_chat_view(ui, speake, &snap, ui_state);
             }
@@ -129,7 +126,7 @@ pub fn render_speake_workspace(
 }
 
 // ============================================================================
-// Left Sidebar (Identity, Friends List & Bottom Voice Control Dock)
+// Left Sidebar (Discord Identity, Friends List & Bottom Voice Control Dock)
 // ============================================================================
 
 fn render_speake_sidebar(
@@ -147,7 +144,7 @@ fn render_speake_sidebar(
                 .inner_margin(Margin::symmetric(12.0, 12.0)),
         )
         .show(ctx, |ui| {
-            // 1. User Identity & Shareable P2P Address
+            // 1. User Discord Identity & Cloud Status Card
             egui::Frame::none()
                 .fill(BG_SURFACE)
                 .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
@@ -159,14 +156,14 @@ fn render_speake_sidebar(
                         draw_avatar(
                             ui,
                             &snap.display_name,
-                            34.0,
-                            true,
+                            36.0,
+                            snap.supabase_connected,
                             snap.local_speaking && !snap.voice_cfg.muted,
                         );
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             let te = egui::TextEdit::singleline(&mut ui_state.display_name_draft)
-                                .desired_width(174.0)
+                                .desired_width(172.0)
                                 .font(FontId::proportional(13.5))
                                 .text_color(TEXT_PRIMARY)
                                 .frame(false);
@@ -176,85 +173,44 @@ fn render_speake_sidebar(
                             {
                                 speake.set_display_name(&ui_state.display_name_draft);
                             }
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&snap.user_tag)
-                                        .size(11.0)
-                                        .strong()
-                                        .color(ACCENT_PRIMARY),
-                                );
-                                let (nat_lbl, nat_col) = if in_call {
-                                    ("EM CALL", STATUS_OK)
-                                } else if snap.server_online {
-                                    ("RELAY OK", ACCENT_PRIMARY)
-                                } else if snap.public_address.is_some() {
-                                    ("STUN OK", STATUS_OK)
-                                } else {
-                                    ("LAN", TEXT_MUTED)
-                                };
-                                badge(ui, nat_lbl, nat_col);
-                            });
+
+                            let (status_lbl, status_col) = if in_call {
+                                ("EM CALL".to_string(), STATUS_OK)
+                            } else if snap.supabase_connected {
+                                let ping = snap
+                                    .supabase_latency_ms
+                                    .map(|m| format!("ONLINE · {m}ms"))
+                                    .unwrap_or_else(|| "ONLINE · SUPABASE".into());
+                                (ping, STATUS_OK)
+                            } else {
+                                ("CONFIGURAR NUVEM".to_string(), STATUS_WARN)
+                            };
+                            badge(ui, &status_lbl, status_col);
                         });
                     });
 
                     ui.add_space(8.0);
-                    inset_box(ui, |ui| {
-                        let shown_addr = snap
-                            .public_address
-                            .as_deref()
-                            .unwrap_or(&snap.local_address);
-                        ui.label(
-                            RichText::new(shown_addr)
-                                .size(10.5)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                        );
-                        ui.add_space(4.0);
-                        let copied_active = ui_state
-                            .copied_feedback_until
-                            .map(|t| t > Instant::now())
-                            .unwrap_or(false);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let tag_lbl = if copied_active && ui_state.copied_label == "tag" {
-                                "Tag Copiada!"
-                            } else {
-                                "Copiar Tag"
-                            };
-                            if dock_toggle_btn(
-                                ui,
-                                tag_lbl,
-                                copied_active && ui_state.copied_label == "tag",
-                                STATUS_OK,
-                            )
-                            .clicked()
-                            {
-                                ctx.copy_text(snap.user_tag.clone());
-                                ui_state.copied_label = "tag";
-                                ui_state.copied_feedback_until =
-                                    Some(Instant::now() + Duration::from_secs(2));
-                            }
-
-                            let inv_lbl = if copied_active && ui_state.copied_label == "invite" {
-                                "Convite Copiado!"
-                            } else {
-                                "Copiar Convite P2P"
-                            };
-                            if dock_toggle_btn(
-                                ui,
-                                inv_lbl,
-                                copied_active && ui_state.copied_label == "invite",
-                                ACCENT_PRIMARY,
-                            )
-                            .clicked()
-                            {
-                                ctx.copy_text(snap.invite_code.clone());
-                                ui_state.copied_label = "invite";
-                                ui_state.copied_feedback_until =
-                                    Some(Instant::now() + Duration::from_secs(2));
-                            }
-                        });
-                    });
+                    let copied_active = ui_state
+                        .copied_feedback_until
+                        .map(|t| t > Instant::now())
+                        .unwrap_or(false);
+                    let copy_txt = if copied_active {
+                        format!("Tag Copiada: {}", snap.user_tag)
+                    } else {
+                        format!("Copiar Tag ({})", snap.user_tag)
+                    };
+                    if dock_toggle_btn_full(
+                        ui,
+                        &copy_txt,
+                        copied_active,
+                        if copied_active { STATUS_OK } else { ACCENT_PRIMARY },
+                    )
+                    .clicked()
+                    {
+                        ctx.copy_text(snap.user_tag.clone());
+                        ui_state.copied_feedback_until =
+                            Some(Instant::now() + Duration::from_secs(2));
+                    }
                 });
 
             ui.add_space(10.0);
@@ -275,7 +231,7 @@ fn render_speake_sidebar(
                 .clicked()
             {
                 ui_state.add_friend_name.clear();
-                ui_state.add_friend_addr.clear();
+                ui_state.add_friend_tag.clear();
                 ui_state.add_friend_error = None;
                 ui_state.show_add_friend_modal = true;
             }
@@ -309,7 +265,7 @@ fn render_speake_sidebar(
                     if snap.friends.is_empty() {
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new("Nenhum amigo adicionado.\nClique acima e cole o IP:Porta.")
+                            RichText::new("Nenhum amigo ainda.\nAdicione pela Tag Nome#1234.")
                                 .size(11.5)
                                 .color(TEXT_MUTED),
                         );
@@ -332,7 +288,7 @@ fn render_speake_sidebar(
                     let status_txt = if snap.voice_cfg.muted {
                         ("Microfone Mutado", STATUS_DANGER)
                     } else if matches!(snap.call_state, CallState::Active { .. }) {
-                        ("Em Chamada", STATUS_OK)
+                        ("Em Chamada Online", STATUS_OK)
                     } else if snap.mic_test_active {
                         ("Testando Mic", STATUS_WARN)
                     } else {
@@ -450,29 +406,20 @@ fn render_friend_row(
                             .color(TEXT_PRIMARY),
                     );
                     let sub = if in_call_with {
-                        "Em chamada".to_string()
+                        "Em chamada"
                     } else if friend.online {
-                        let mode = if friend.via_relay { "Relay" } else { "P2P" };
-                        if let Some(ms) = friend.ping_ms {
-                            format!("{mode} · {ms} ms")
-                        } else {
-                            format!("{mode} · Online")
-                        }
-                    } else if let Some(ref tag) = friend.tag {
-                        tag.clone()
+                        "Online"
                     } else {
-                        friend.address.clone()
+                        "Offline"
                     };
                     ui.label(
-                        RichText::new(sub).size(10.5).color(if in_call_with {
-                            STATUS_OK
-                        } else if friend.online && friend.via_relay {
-                            ACCENT_PRIMARY
-                        } else if friend.online {
-                            STATUS_OK
-                        } else {
-                            TEXT_MUTED
-                        }),
+                        RichText::new(format!("{sub} · {}", friend.tag))
+                            .size(10.0)
+                            .color(if in_call_with || friend.online {
+                                STATUS_OK
+                            } else {
+                                TEXT_MUTED
+                            }),
                     );
                 });
 
@@ -524,7 +471,7 @@ fn render_friend_row(
 }
 
 // ============================================================================
-// Central View 1: Friend Chat & Active Voice Call Stage
+// Central View 1: Friend Chat & Active Cloud Voice Call Stage
 // ============================================================================
 
 fn render_friend_chat_view(
@@ -539,15 +486,14 @@ fn render_friend_chat_view(
         .and_then(|id| snap.friends.iter().find(|f| f.id == id));
 
     let Some(friend) = selected_friend else {
-        // Sleek empty-state welcome screen
         ui.vertical_centered(|ui| {
-            ui.add_space(56.0);
+            ui.add_space(48.0);
             card(ui, |ui| {
-                ui.set_max_width(520.0);
+                ui.set_max_width(540.0);
                 ui.vertical_centered(|ui| {
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Speake — Voz & Chat Direto P2P")
+                        RichText::new("Speake — Chat & Voz 100% Online")
                             .size(21.0)
                             .strong()
                             .color(TEXT_PRIMARY),
@@ -555,37 +501,42 @@ fn render_friend_chat_view(
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Converse por mensagem e voz em baixa latência direto com seus amigos, sem servidor intermediário e com supressão de ruído em tempo real.",
+                            "Converse e fale com seus amigos igual no Discord — sem abrir porta, sem IP público e sem P2P, usando Supabase + Relay WebRTC TURN com supressão de ruído DSP.",
                         )
                         .size(12.5)
                         .color(TEXT_SECONDARY),
                     );
-                    ui.add_space(16.0);
+                    ui.add_space(14.0);
                     inset_box(ui, |ui| {
                         ui.horizontal(|ui| {
+                            ui.label(RichText::new("Sua Tag Discord:").size(12.0).color(TEXT_MUTED));
                             ui.label(
-                                RichText::new("Seu endereço Speake:")
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.label(
-                                RichText::new(&snap.local_address)
-                                    .size(13.0)
+                                RichText::new(&snap.user_tag)
+                                    .size(13.5)
                                     .strong()
                                     .monospace()
                                     .color(STATUS_OK),
                             );
+                            if snap.supabase_connected {
+                                badge(ui, "NUVEM ONLINE", STATUS_OK);
+                            } else {
+                                badge(ui, "AGUARDANDO CONFIG. SUPABASE", STATUS_WARN);
+                            }
                         });
                     });
+                    if let Some(ref err) = snap.supabase_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).size(11.0).color(STATUS_DANGER));
+                    }
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         if primary_button(ui, "+ Adicionar Amigo").clicked() {
                             ui_state.add_friend_name.clear();
-                            ui_state.add_friend_addr.clear();
+                            ui_state.add_friend_tag.clear();
                             ui_state.add_friend_error = None;
                             ui_state.show_add_friend_modal = true;
                         }
-                        if subtle_button(ui, "Configurar Microfone & Supressão").clicked() {
+                        if subtle_button(ui, "Configurar Voz & Nuvem (Supabase / TURN)").clicked() {
                             ui_state.show_voice_settings = true;
                         }
                     });
@@ -611,28 +562,13 @@ fn render_friend_chat_view(
                             .color(TEXT_PRIMARY),
                     );
                     if friend.online {
-                        let mode = if friend.via_relay { "Relay" } else { "P2P" };
-                        let col = if friend.via_relay {
-                            ACCENT_PRIMARY
-                        } else {
-                            STATUS_OK
-                        };
-                        let txt = friend
-                            .ping_ms
-                            .map(|ms| format!("{mode} · {ms} ms"))
-                            .unwrap_or_else(|| mode.to_string());
-                        badge(ui, &txt, col);
+                        badge(ui, "ONLINE", STATUS_OK);
                     } else {
-                        badge(ui, "AGUARDANDO CONEXÃO", TEXT_MUTED);
+                        badge(ui, "OFFLINE", TEXT_MUTED);
                     }
                 });
-                let sub_addr = match (&friend.tag, friend.address.is_empty()) {
-                    (Some(tag), false) => format!("{tag} · {}", friend.address),
-                    (Some(tag), true) => tag.clone(),
-                    (None, _) => friend.address.clone(),
-                };
                 ui.label(
-                    RichText::new(sub_addr)
+                    RichText::new(&friend.tag)
                         .size(11.0)
                         .monospace()
                         .color(TEXT_MUTED),
@@ -792,15 +728,10 @@ fn render_active_call_stage(
                         }
                         _ => {}
                     }
-                    let ping_txt = peer
-                        .ping_ms
-                        .map(|m| format!("{m} ms"))
-                        .unwrap_or_else(|| "P2P".into());
                     ui.label(
                         RichText::new(format!(
-                            "{} ADPCM · {} · Supressão {} · ↑{} ↓{}",
+                            "Nuvem WebRTC TURN · {} kHz ADPCM · Supressão {} · ↑{} ↓{}",
                             snap.voice_cfg.quality.sample_rate() / 1000,
-                            ping_txt,
                             snap.voice_cfg.noise_suppression.label(),
                             snap.packets_sent,
                             snap.packets_recv
@@ -809,6 +740,15 @@ fn render_active_call_stage(
                         .color(TEXT_MUTED),
                     );
                 });
+
+                if !snap.turn_ready {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Aviso: configure o servidor WebRTC TURN em Config. de Voz para transmitir áudio na nuvem.")
+                            .size(11.0)
+                            .color(STATUS_WARN),
+                    );
+                }
 
                 ui.add_space(8.0);
 
@@ -924,10 +864,11 @@ fn render_chat_bubble(ui: &mut Ui, msg: &gg_opt_win32::speake::ChatMessage) {
 }
 
 // ============================================================================
-// Central View 2: Full Voice Studio Configuration Panel
+// Central View 2: Full Voice Studio & 100% Online Cloud Config
 // ============================================================================
 
 fn render_voice_studio(
+    ctx: &egui::Context,
     ui: &mut Ui,
     speake: &SpeakeService,
     snap: &SpeakeSnapshot,
@@ -936,13 +877,13 @@ fn render_voice_studio(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(
-                RichText::new("Configurações de Voz & Áudio")
+                RichText::new("Configurações de Voz & Nuvem")
                     .size(20.0)
                     .strong()
                     .color(TEXT_PRIMARY),
             );
             ui.label(
-                RichText::new("Estúdio completo com supressão de ruído adaptativa, filtro passa-altas, AGC e teste ao vivo.")
+                RichText::new("Estúdio de voz com supressão adaptativa + Conexão 100% Online (Supabase + WebRTC TURN).")
                     .size(12.0)
                     .color(TEXT_MUTED),
             );
@@ -1153,7 +1094,7 @@ fn render_voice_studio(
 
         ui.add_space(10.0);
 
-        // Card 3: Voice DSP Studio (Noise Suppression, HPF, AEC, AGC, Compressor)
+        // Card 3: Voice DSP Studio
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
@@ -1221,15 +1162,108 @@ fn render_voice_studio(
 
         ui.add_space(10.0);
 
-        // Card 4: Audio Quality, STUN NAT Discovery & Signaling/Relay Server
+        // Card 4: Conexão 100% Online (Supabase + WebRTC TURN) & Audio Quality
         card(ui, |ui| {
-            ui.label(
-                RichText::new("Qualidade, NAT (STUN) & Servidor Speake")
-                    .size(14.5)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Conexão 100% Online (Supabase + WebRTC TURN)")
+                        .size(14.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if snap.turn_ready {
+                        badge(ui, "TURN RELAY ATIVO", STATUS_OK);
+                    } else {
+                        badge(ui, "AGUARDANDO TURN", STATUS_WARN);
+                    }
+                    if snap.supabase_connected {
+                        let ping = snap
+                            .supabase_latency_ms
+                            .map(|m| format!("SUPABASE · {m} ms"))
+                            .unwrap_or_else(|| "SUPABASE CONECTADO".into());
+                        badge(ui, &ping, STATUS_OK);
+                    } else {
+                        badge(ui, "SUPABASE OFF", TEXT_MUTED);
+                    }
+                });
+            });
+
+            if let Some(ref err) = snap.supabase_error {
+                ui.add_space(4.0);
+                ui.label(RichText::new(err).size(11.0).color(STATUS_DANGER));
+            }
+
             ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                cols[0].label(RichText::new("Supabase Project URL").size(11.5).color(TEXT_SECONDARY));
+                cols[0].add_sized(
+                    Vec2::new(cols[0].available_width() - 8.0, 28.0),
+                    egui::TextEdit::singleline(&mut ui_state.cloud_draft.supabase_url)
+                        .hint_text("https://seuprojeto.supabase.co"),
+                );
+
+                cols[1].label(RichText::new("Supabase Anon Key").size(11.5).color(TEXT_SECONDARY));
+                cols[1].add_sized(
+                    Vec2::new(cols[1].available_width() - 8.0, 28.0),
+                    egui::TextEdit::singleline(&mut ui_state.cloud_draft.supabase_anon_key)
+                        .password(true)
+                        .hint_text("eyJhbGciOi..."),
+                );
+            });
+
+            ui.add_space(8.0);
+            ui.columns(3, |cols| {
+                cols[0].label(RichText::new("TURN Server (host:porta)").size(11.5).color(TEXT_SECONDARY));
+                cols[0].add_sized(
+                    Vec2::new(cols[0].available_width() - 8.0, 28.0),
+                    egui::TextEdit::singleline(&mut ui_state.cloud_draft.turn_server)
+                        .hint_text("global.relay.metered.ca:80"),
+                );
+
+                cols[1].label(RichText::new("TURN Username").size(11.5).color(TEXT_SECONDARY));
+                cols[1].add_sized(
+                    Vec2::new(cols[1].available_width() - 8.0, 28.0),
+                    egui::TextEdit::singleline(&mut ui_state.cloud_draft.turn_username)
+                        .hint_text("usuario_turn"),
+                );
+
+                cols[2].label(RichText::new("TURN Credential").size(11.5).color(TEXT_SECONDARY));
+                cols[2].add_sized(
+                    Vec2::new(cols[2].available_width() - 8.0, 28.0),
+                    egui::TextEdit::singleline(&mut ui_state.cloud_draft.turn_credential)
+                        .password(true)
+                        .hint_text("senha_turn"),
+                );
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Salvar & Conectar").clicked() {
+                    speake.update_cloud_cfg(ui_state.cloud_draft.clone());
+                }
+                let sql_copied = ui_state
+                    .sql_copied_until
+                    .map(|t| t > Instant::now())
+                    .unwrap_or(false);
+                let sql_lbl = if sql_copied {
+                    "SQL Copiado!"
+                } else {
+                    "Copiar SQL do Supabase"
+                };
+                if subtle_button(ui, sql_lbl).clicked() {
+                    ctx.copy_text(SUPABASE_SCHEMA_SQL.to_string());
+                    ui_state.sql_copied_until = Some(Instant::now() + Duration::from_secs(2));
+                }
+                ui.label(
+                    RichText::new(&snap.turn_status)
+                        .size(11.0)
+                        .monospace()
+                        .color(TEXT_MUTED),
+                );
+            });
+
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Taxa de Amostragem:").size(12.0).color(TEXT_SECONDARY));
                 let q_opts: Vec<(VoiceQuality, &str)> =
@@ -1253,69 +1287,6 @@ fn render_voice_studio(
                 ui.label(RichText::new("Sons de Chamada").size(12.0).color(TEXT_SECONDARY));
                 if pill_toggle(ui, &mut cfg.call_sounds).changed() {
                     changed = true;
-                }
-            });
-
-            ui.add_space(10.0);
-            inset_box(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Descoberta Automática de NAT (STUN RFC 5389)")
-                                .size(12.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        let pub_txt = snap
-                            .public_address
-                            .as_deref()
-                            .unwrap_or("IP público ainda não detectado");
-                        ui.label(
-                            RichText::new(format!("{} · {pub_txt}", snap.stun_status))
-                                .size(11.0)
-                                .monospace()
-                                .color(if snap.public_address.is_some() {
-                                    STATUS_OK
-                                } else {
-                                    TEXT_MUTED
-                                }),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if subtle_button(ui, "Testar NAT (STUN)").clicked() {
-                            speake.refresh_stun();
-                        }
-                    });
-                });
-            });
-
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Servidor Speake (Sinalização & Relay):")
-                        .size(12.0)
-                        .color(TEXT_SECONDARY),
-                );
-                if snap.server_online {
-                    let ping = snap
-                        .server_ping_ms
-                        .map(|m| format!("Conectado · {m} ms"))
-                        .unwrap_or_else(|| "Conectado".into());
-                    badge(ui, &ping, STATUS_OK);
-                } else {
-                    badge(ui, "Opcional · Modo P2P Direto", TEXT_MUTED);
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let srv_w = (ui.available_width() - 134.0).max(180.0);
-                ui.add_sized(
-                    Vec2::new(srv_w, 30.0),
-                    egui::TextEdit::singleline(&mut ui_state.server_addr_draft)
-                        .hint_text("Ex: speake.seudominio.com:47891 (opcional)"),
-                );
-                if primary_button(ui, "Salvar Servidor").clicked() {
-                    speake.set_server_addr(&ui_state.server_addr_draft);
                 }
             });
         });
@@ -1377,14 +1348,12 @@ fn draw_live_vu_meter(
             p.rect_filled(fill_rect, Rounding::same(3.5), bar_col);
         }
 
-        // Noise floor tick
         let nf_x = rect.left() + 2.0 + ((noise_floor_db + 60.0) / 60.0).clamp(0.0, 1.0) * (rect.width() - 4.0);
         p.line_segment(
             [Pos2::new(nf_x, rect.top() + 3.0), Pos2::new(nf_x, rect.bottom() - 3.0)],
             Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(174, 181, 194, 150)),
         );
 
-        // White VAD gate threshold marker
         let gate_x = rect.left() + 2.0 + ((gate_db + 60.0) / 60.0).clamp(0.0, 1.0) * (rect.width() - 4.0);
         p.line_segment(
             [Pos2::new(gate_x, rect.top()), Pos2::new(gate_x, rect.bottom())],
@@ -1419,7 +1388,7 @@ fn dsp_toggle_row(ui: &mut Ui, title: &str, desc: &str, on: &mut bool) -> bool {
 }
 
 // ============================================================================
-// Add Friend Modal
+// Add Friend Modal (100% Online Tag Input)
 // ============================================================================
 
 fn render_add_friend_modal(
@@ -1446,26 +1415,26 @@ fn render_add_friend_modal(
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        RichText::new("Cole a Tag (Nome#1234), Código de Convite (speake://...) ou IP:Porta direto.")
+                        RichText::new("Adicione qualquer amigo online pela Tag do Discord dele.")
                             .size(11.5)
                             .color(TEXT_MUTED),
                     );
                     ui.add_space(12.0);
 
                     ui.label(
-                        RichText::new("Tag, Convite Speake ou IP:Porta")
+                        RichText::new("Tag do Amigo")
                             .size(11.5)
                             .color(TEXT_SECONDARY),
                     );
                     ui.add_sized(
                         Vec2::new(ui.available_width(), 30.0),
-                        egui::TextEdit::singleline(&mut ui_state.add_friend_addr)
-                            .hint_text("Ex: Gabriel#7392 ou speake://... ou 192.168.1.50:47890"),
+                        egui::TextEdit::singleline(&mut ui_state.add_friend_tag)
+                            .hint_text("Ex: Gabriel#7392"),
                     );
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new("Apelido (opcional para Tag/Convite)")
+                        RichText::new("Apelido (opcional)")
                             .size(11.5)
                             .color(TEXT_SECONDARY),
                     );
@@ -1483,7 +1452,7 @@ fn render_add_friend_modal(
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_button(ui, "Adicionar").clicked() {
-                            match speake.add_friend(&ui_state.add_friend_name, &ui_state.add_friend_addr) {
+                            match speake.add_friend(&ui_state.add_friend_name, &ui_state.add_friend_tag) {
                                 Ok(new_id) => {
                                     ui_state.selected_friend_id = Some(new_id);
                                     ui_state.show_voice_settings = false;
@@ -1569,6 +1538,28 @@ fn dock_toggle_btn(ui: &mut Ui, label: &str, active: bool, accent: Color32) -> e
     let stroke = if active { accent } else { BORDER_HAIRLINE };
     let txt_col = if active { accent } else { TEXT_SECONDARY };
     ui.add(
+        egui::Button::new(RichText::new(label).size(10.5).strong().color(txt_col))
+            .fill(fill)
+            .stroke(Stroke::new(1.0_f32, stroke))
+            .rounding(Rounding::same(6.0)),
+    )
+}
+
+fn dock_toggle_btn_full(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    accent: Color32,
+) -> egui::Response {
+    let fill = if active {
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36)
+    } else {
+        BG_INSET
+    };
+    let stroke = if active { accent } else { BORDER_HAIRLINE };
+    let txt_col = if active { accent } else { TEXT_SECONDARY };
+    ui.add_sized(
+        Vec2::new(ui.available_width(), 24.0),
         egui::Button::new(RichText::new(label).size(10.5).strong().color(txt_col))
             .fill(fill)
             .stroke(Stroke::new(1.0_f32, stroke))

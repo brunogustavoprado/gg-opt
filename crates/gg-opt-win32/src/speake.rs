@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub const SUPABASE_SCHEMA_SQL: &str = include_str!("../../../supabase_speake_schema.sql");
+
 // ============================================================================
-// Core Data Models & Persistence
+// Core Data Models & Persistence (100% Cloud: Supabase + TURN Relay)
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +163,26 @@ impl Default for VoiceConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CloudConfig {
+    pub supabase_url: String,
+    pub supabase_anon_key: String,
+    pub turn_server: String,
+    pub turn_username: String,
+    pub turn_credential: String,
+}
+
+impl CloudConfig {
+    pub fn is_supabase_configured(&self) -> bool {
+        !self.supabase_url.trim().is_empty() && !self.supabase_anon_key.trim().is_empty()
+    }
+
+    pub fn is_turn_configured(&self) -> bool {
+        !self.turn_server.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioDeviceInfo {
     pub id: u32,
@@ -182,9 +204,7 @@ pub struct SpeakeFriend {
     pub id: String,
     pub name: String,
     #[serde(default)]
-    pub address: String,
-    #[serde(default)]
-    pub tag: Option<String>,
+    pub tag: String,
     #[serde(default = "default_friend_vol")]
     pub volume_pct: f32,
     #[serde(default)]
@@ -194,11 +214,9 @@ pub struct SpeakeFriend {
     #[serde(skip)]
     pub online: bool,
     #[serde(skip)]
-    pub via_relay: bool,
+    pub last_seen_ms: i64,
     #[serde(skip)]
-    pub ping_ms: Option<u32>,
-    #[serde(skip)]
-    pub last_seen: Option<Instant>,
+    pub relay_addr: String,
 }
 
 fn default_friend_vol() -> f32 {
@@ -214,12 +232,14 @@ pub enum CallState {
     IncomingRing {
         friend_id: String,
         friend_name: String,
-        addr: String,
+        from_tag: String,
+        relay_addr: String,
     },
     Active {
         friend_id: String,
         friend_name: String,
-        addr: String,
+        peer_tag: String,
+        peer_relay_addr: String,
         started_at: Instant,
     },
 }
@@ -235,10 +255,11 @@ impl Default for CallState {
 pub struct SpeakePersistState {
     pub display_name: String,
     pub user_tag: String,
-    pub listen_port: u16,
-    pub server_addr: String,
+    pub last_msg_id: i64,
+    pub last_sig_id: i64,
     pub friends: Vec<SpeakeFriend>,
     pub voice_cfg: VoiceConfig,
+    pub cloud_cfg: CloudConfig,
 }
 
 fn generate_discriminator(seed_name: &str) -> u16 {
@@ -280,10 +301,11 @@ impl Default for SpeakePersistState {
         Self {
             display_name: user,
             user_tag,
-            listen_port: 47890,
-            server_addr: String::new(),
+            last_msg_id: 0,
+            last_sig_id: 0,
             friends: Vec::new(),
             voice_cfg: VoiceConfig::default(),
+            cloud_cfg: CloudConfig::default(),
         }
     }
 }
@@ -304,8 +326,9 @@ impl SpeakePersistState {
         };
         if st.user_tag.trim().is_empty() || !st.user_tag.contains('#') {
             st.user_tag = make_user_tag(&st.display_name, "");
-            let _ = st.save();
         }
+        // Remove legacy friends without a valid Discord-style #Tag
+        st.friends.retain(|f| f.tag.contains('#'));
         st
     }
 
@@ -324,14 +347,13 @@ impl SpeakePersistState {
 pub struct SpeakeSnapshot {
     pub display_name: String,
     pub user_tag: String,
-    pub local_address: String,
-    pub public_address: Option<String>,
-    pub invite_code: String,
-    pub bound_port: u16,
-    pub server_addr: String,
-    pub server_online: bool,
-    pub server_ping_ms: Option<u32>,
-    pub stun_status: String,
+    pub cloud_cfg: CloudConfig,
+    pub supabase_connected: bool,
+    pub supabase_latency_ms: Option<u32>,
+    pub supabase_error: Option<String>,
+    pub turn_ready: bool,
+    pub turn_relay_addr: Option<String>,
+    pub turn_status: String,
     pub friends: Vec<SpeakeFriend>,
     pub voice_cfg: VoiceConfig,
     pub call_state: CallState,
@@ -349,7 +371,7 @@ pub struct SpeakeSnapshot {
 }
 
 // ============================================================================
-// Pure-Rust IMA-ADPCM Codec (4:1 Compression, Loss-Resilient Per-Packet Block)
+// Pure-Rust IMA-ADPCM Codec (4:1 Compression)
 // ============================================================================
 
 const IMA_INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
@@ -538,7 +560,6 @@ impl VoiceDspProcessor {
         let mut work: Vec<f32> = Vec::with_capacity(samples.len());
         let mut sum_sq = 0.0_f64;
 
-        // 1. High-Pass Filter (~100 Hz) + Input Gain
         const HP_ALPHA: f32 = 0.965;
         for &s in samples.iter() {
             let x = (s as f32 / 32768.0) * in_gain;
@@ -556,7 +577,6 @@ impl VoiceDspProcessor {
 
         let pre_rms = ((sum_sq / work.len() as f64).sqrt() as f32).max(1e-5);
 
-        // 2. Adaptive Stationary Noise Floor Estimator
         let stationary_hum = pre_rms < 0.04 && (pre_rms - self.prev_rms).abs() <= pre_rms * 0.18;
         self.prev_rms = pre_rms;
         if pre_rms < self.noise_floor_rms {
@@ -568,15 +588,14 @@ impl VoiceDspProcessor {
         }
         self.noise_floor_rms = self.noise_floor_rms.clamp(0.0005, 0.25);
 
-        // 3. Adaptive Noise Suppressor (smooth SNR expander envelope)
         let target_ns_gain = match cfg.noise_suppression {
             NoiseSuppressionLevel::Off => 1.0,
             lvl => {
                 let (min_gain, knee_snr) = match lvl {
                     NoiseSuppressionLevel::Off => (1.0, 1.0),
-                    NoiseSuppressionLevel::Low => (0.25, 1.7),    // -12 dB
-                    NoiseSuppressionLevel::Medium => (0.08, 2.2), // -22 dB
-                    NoiseSuppressionLevel::High => (0.016, 2.8),  // -36 dB
+                    NoiseSuppressionLevel::Low => (0.25, 1.7),
+                    NoiseSuppressionLevel::Medium => (0.08, 2.2),
+                    NoiseSuppressionLevel::High => (0.016, 2.8),
                 };
                 let snr = pre_rms / self.noise_floor_rms.max(1e-5);
                 if snr <= 1.1 {
@@ -590,14 +609,9 @@ impl VoiceDspProcessor {
                 }
             }
         };
-        let coeff = if target_ns_gain > self.ns_gain {
-            0.45 // fast open for voice onset
-        } else {
-            0.14 // smooth release to avoid choppy tails
-        };
+        let coeff = if target_ns_gain > self.ns_gain { 0.45 } else { 0.14 };
         self.ns_gain = self.ns_gain * (1.0 - coeff) + target_ns_gain * coeff;
 
-        // 4. Echo Ducking (AEC) when remote party is speaking strongly
         let aec_gain = if cfg.echo_cancellation && remote_rms > 0.02 {
             (1.0 - (remote_rms - 0.02) * 3.0).clamp(0.125, 1.0)
         } else {
@@ -608,10 +622,9 @@ impl VoiceDspProcessor {
         let level_db = rms_to_db(post_ns_rms);
         let noise_floor_db = rms_to_db(self.noise_floor_rms);
 
-        // 5. VAD Noise Gate & Push-to-Talk logic (20ms frames)
         let vad_open = level_db >= cfg.vad_threshold_db;
         if vad_open {
-            self.gate_hold_frames = 11; // ~220ms hold
+            self.gate_hold_frames = 11;
         } else if self.gate_hold_frames > 0 {
             self.gate_hold_frames -= 1;
         }
@@ -630,7 +643,6 @@ impl VoiceDspProcessor {
                 VoiceInputMode::PushToTalk => ptt_pressed || self.ptt_hold_frames > 0,
             };
 
-        // 6. Auto Gain Control (AGC) when voice gate is open
         if cfg.auto_gain_control && gate_open && post_ns_rms > 0.005 {
             let desired = (0.14 / post_ns_rms).clamp(0.5, 2.5);
             self.agc_gain = self.agc_gain * 0.96 + desired * 0.04;
@@ -640,7 +652,6 @@ impl VoiceDspProcessor {
 
         let total_gain = self.ns_gain * aec_gain * self.agc_gain;
 
-        // 7. Apply combined gain + Soft-Knee Compressor/Limiter (or zero when muted/gated)
         if want_tx {
             for (dst, &s) in samples.iter_mut().zip(work.iter()) {
                 let mut v = s * total_gain;
@@ -677,109 +688,333 @@ pub fn rms_to_db(rms: f32) -> f32 {
 }
 
 // ============================================================================
-// Binary UDP P2P Protocol ("GGSP" + version 1 + type byte)
+// Pure-Rust MD5, SHA-1 & HMAC-SHA1 (for RFC 5766 TURN Authentication)
 // ============================================================================
 
-const PROTO_MAGIC: &[u8; 4] = b"GGSP";
-const PROTO_VERSION: u8 = 1;
+pub fn md5_digest(input: &[u8]) -> [u8; 16] {
+    #[rustfmt::skip]
+    const S: [u32; 64] = [
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5, 9,14,20,5, 9,14,20,5, 9,14,20,5, 9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21,
+    ];
+    #[rustfmt::skip]
+    const K: [u32; 64] = [
+        0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+        0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+        0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+        0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+        0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+        0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+        0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+        0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391,
+    ];
+    let mut msg = input.to_vec();
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_le_bytes());
+
+    let (mut a0, mut b0, mut c0, mut d0) = (0x6745_2301u32, 0xefcd_ab89u32, 0x98ba_dcfeu32, 0x1032_5476u32);
+    for chunk in msg.chunks_exact(64) {
+        let mut m = [0u32; 16];
+        for (i, b) in chunk.chunks_exact(4).enumerate() {
+            m[i] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let tmp = d;
+            d = c;
+            c = b;
+            let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
+            b = b.wrapping_add(sum.rotate_left(S[i]));
+            a = tmp;
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&a0.to_le_bytes());
+    out[4..8].copy_from_slice(&b0.to_le_bytes());
+    out[8..12].copy_from_slice(&c0.to_le_bytes());
+    out[12..16].copy_from_slice(&d0.to_le_bytes());
+    out
+}
+
+pub fn sha1_digest(input: &[u8]) -> [u8; 20] {
+    let mut msg = input.to_vec();
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut h = [
+        0x6745_2301u32,
+        0xEFCD_AB89u32,
+        0x98BA_DCFEu32,
+        0x1032_5476u32,
+        0xC3D2_E1F0u32,
+    ];
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for (i, b) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDCu32),
+                _ => (b ^ c ^ d, 0xCA62_C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, val) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&val.to_be_bytes());
+    }
+    out
+}
+
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let kh = sha1_digest(key);
+        k_block[..20].copy_from_slice(&kh);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = Vec::with_capacity(64 + data.len());
+    let mut opad = Vec::with_capacity(64 + 20);
+    for &b in &k_block {
+        ipad.push(b ^ 0x36);
+        opad.push(b ^ 0x5c);
+    }
+    ipad.extend_from_slice(data);
+    let inner = sha1_digest(&ipad);
+    opad.extend_from_slice(&inner);
+    sha1_digest(&opad)
+}
+
+// ============================================================================
+// Pure-Rust RFC 5766 TURN Client + Voice Payload Framing
+// ============================================================================
+
+const TURN_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
+const TURN_ALLOCATE_REQ: u16 = 0x0003;
+const TURN_REFRESH_REQ: u16 = 0x0004;
+const TURN_CREATE_PERM_REQ: u16 = 0x0008;
+const TURN_SEND_IND: u16 = 0x0016;
+const TURN_DATA_IND: u16 = 0x0017;
+const TURN_ALLOCATE_RESP: u16 = 0x0103;
+const TURN_ALLOCATE_ERR: u16 = 0x0113;
+
+const ATTR_USERNAME: u16 = 0x0006;
+const ATTR_MESSAGE_INTEGRITY: u16 = 0x0008;
+const ATTR_LIFETIME: u16 = 0x000D;
+const ATTR_XOR_PEER_ADDR: u16 = 0x0012;
+const ATTR_DATA: u16 = 0x0013;
+const ATTR_REALM: u16 = 0x0014;
+const ATTR_NONCE: u16 = 0x0015;
+const ATTR_XOR_RELAYED_ADDR: u16 = 0x0016;
+const ATTR_REQUESTED_TRANSPORT: u16 = 0x0019;
+
+fn push_stun_attr(buf: &mut Vec<u8>, attr_type: u16, val: &[u8]) {
+    buf.extend_from_slice(&attr_type.to_be_bytes());
+    buf.extend_from_slice(&(val.len() as u16).to_be_bytes());
+    buf.extend_from_slice(val);
+    let pad = (4 - (val.len() % 4)) % 4;
+    buf.extend(std::iter::repeat_n(0u8, pad));
+}
+
+fn encode_xor_ipv4(sa: SocketAddr) -> Option<[u8; 8]> {
+    let SocketAddr::V4(v4) = sa else {
+        return None;
+    };
+    let oct = v4.ip().octets();
+    let xport = v4.port() ^ 0x2112;
+    let xp = xport.to_be_bytes();
+    Some([
+        0x00,
+        0x01,
+        xp[0],
+        xp[1],
+        oct[0] ^ TURN_COOKIE[0],
+        oct[1] ^ TURN_COOKIE[1],
+        oct[2] ^ TURN_COOKIE[2],
+        oct[3] ^ TURN_COOKIE[3],
+    ])
+}
+
+fn decode_xor_ipv4(val: &[u8]) -> Option<SocketAddr> {
+    if val.len() < 8 || val[1] != 0x01 {
+        return None;
+    }
+    let port = u16::from_be_bytes([val[2], val[3]]) ^ 0x2112;
+    let ip = Ipv4Addr::new(
+        val[4] ^ TURN_COOKIE[0],
+        val[5] ^ TURN_COOKIE[1],
+        val[6] ^ TURN_COOKIE[2],
+        val[7] ^ TURN_COOKIE[3],
+    );
+    Some(SocketAddr::from((ip, port)))
+}
+
+fn finish_turn_message(buf: &mut Vec<u8>, auth_key: Option<&[u8; 16]>) {
+    if let Some(key) = auth_key {
+        let len_with_mi = (buf.len() - 20 + 24) as u16;
+        buf[2..4].copy_from_slice(&len_with_mi.to_be_bytes());
+        let hmac = hmac_sha1(key, buf);
+        push_stun_attr(buf, ATTR_MESSAGE_INTEGRITY, &hmac);
+    } else {
+        let len = (buf.len() - 20) as u16;
+        buf[2..4].copy_from_slice(&len.to_be_bytes());
+    }
+}
+
+pub fn build_turn_allocate_request(
+    tx_id: [u8; 12],
+    creds: Option<(&str, &str, &str, &str)>,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(160);
+    buf.extend_from_slice(&TURN_ALLOCATE_REQ.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    buf.extend_from_slice(&TURN_COOKIE);
+    buf.extend_from_slice(&tx_id);
+    push_stun_attr(&mut buf, ATTR_REQUESTED_TRANSPORT, &[17, 0, 0, 0]);
+    if let Some((user, pass, realm, nonce)) = creds {
+        push_stun_attr(&mut buf, ATTR_USERNAME, user.as_bytes());
+        push_stun_attr(&mut buf, ATTR_REALM, realm.as_bytes());
+        push_stun_attr(&mut buf, ATTR_NONCE, nonce.as_bytes());
+        let key = md5_digest(format!("{user}:{realm}:{pass}").as_bytes());
+        finish_turn_message(&mut buf, Some(&key));
+    } else {
+        finish_turn_message(&mut buf, None);
+    }
+    buf
+}
+
+pub fn build_turn_refresh_request(
+    tx_id: [u8; 12],
+    user: &str,
+    pass: &str,
+    realm: &str,
+    nonce: &str,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(160);
+    buf.extend_from_slice(&TURN_REFRESH_REQ.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    buf.extend_from_slice(&TURN_COOKIE);
+    buf.extend_from_slice(&tx_id);
+    push_stun_attr(&mut buf, ATTR_LIFETIME, &600u32.to_be_bytes());
+    push_stun_attr(&mut buf, ATTR_USERNAME, user.as_bytes());
+    push_stun_attr(&mut buf, ATTR_REALM, realm.as_bytes());
+    push_stun_attr(&mut buf, ATTR_NONCE, nonce.as_bytes());
+    let key = md5_digest(format!("{user}:{realm}:{pass}").as_bytes());
+    finish_turn_message(&mut buf, Some(&key));
+    buf
+}
+
+pub fn build_turn_create_permission(
+    tx_id: [u8; 12],
+    peer: SocketAddr,
+    user: &str,
+    pass: &str,
+    realm: &str,
+    nonce: &str,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(160);
+    buf.extend_from_slice(&TURN_CREATE_PERM_REQ.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    buf.extend_from_slice(&TURN_COOKIE);
+    buf.extend_from_slice(&tx_id);
+    if let Some(xor_peer) = encode_xor_ipv4(peer) {
+        push_stun_attr(&mut buf, ATTR_XOR_PEER_ADDR, &xor_peer);
+    }
+    push_stun_attr(&mut buf, ATTR_USERNAME, user.as_bytes());
+    push_stun_attr(&mut buf, ATTR_REALM, realm.as_bytes());
+    push_stun_attr(&mut buf, ATTR_NONCE, nonce.as_bytes());
+    let key = md5_digest(format!("{user}:{realm}:{pass}").as_bytes());
+    finish_turn_message(&mut buf, Some(&key));
+    buf
+}
+
+pub fn build_turn_send_indication(tx_id: [u8; 12], peer: SocketAddr, data: &[u8]) -> Option<Vec<u8>> {
+    let xor_peer = encode_xor_ipv4(peer)?;
+    let mut buf = Vec::with_capacity(48 + data.len());
+    buf.extend_from_slice(&TURN_SEND_IND.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    buf.extend_from_slice(&TURN_COOKIE);
+    buf.extend_from_slice(&tx_id);
+    push_stun_attr(&mut buf, ATTR_XOR_PEER_ADDR, &xor_peer);
+    push_stun_attr(&mut buf, ATTR_DATA, data);
+    finish_turn_message(&mut buf, None);
+    Some(buf)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SpeakePacket {
-    Ping {
-        ts_ms: u64,
-        name: String,
+pub enum TurnMessage {
+    AllocateOk {
+        relayed_addr: SocketAddr,
     },
-    Pong {
-        ts_ms: u64,
-        name: String,
+    AuthChallenge {
+        realm: String,
+        nonce: String,
     },
-    Chat {
-        msg_id: u64,
-        name: String,
-        text: String,
+    DataIndication {
+        peer_addr: SocketAddr,
+        data: Vec<u8>,
     },
-    ChatAck {
-        msg_id: u64,
-    },
-    CallRing {
-        name: String,
-    },
-    CallAccept {
-        name: String,
-    },
-    CallHangup,
-    VoiceFrame {
-        seq: u32,
-        sample_rate_khz: u8,
-        sample_count: u16,
-        adpcm: Vec<u8>,
-    },
-    ServerRegister {
-        tag: String,
-        name: String,
-        lan_addr: String,
-        ts_ms: u64,
-    },
-    ServerRegisterAck {
-        public_addr: String,
-        ts_ms: u64,
-    },
-    ServerResolve {
-        requester_tag: String,
-        target_tag: String,
-    },
-    ServerPeerInfo {
-        target_tag: String,
-        name: String,
-        public_addr: String,
-        lan_addr: String,
-    },
-    ServerPunchNotify {
-        from_tag: String,
-        from_name: String,
-        public_addr: String,
-        lan_addr: String,
-    },
-    ServerRelaySend {
-        from_tag: String,
-        target_tag: String,
-        payload: Vec<u8>,
-    },
-    ServerRelayRecv {
-        from_tag: String,
-        payload: Vec<u8>,
-    },
+    Other,
 }
 
-// ============================================================================
-// Pure-Rust RFC 5389 STUN Client (NAT Public IP:Port Discovery)
-// ============================================================================
-
-pub fn build_stun_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
-    let mut req = [0u8; 20];
-    req[0] = 0x00;
-    req[1] = 0x01; // Binding Request
-    req[2] = 0x00;
-    req[3] = 0x00; // Length = 0
-    req[4] = 0x21;
-    req[5] = 0x12;
-    req[6] = 0xA4;
-    req[7] = 0x42; // RFC 5389 Magic Cookie
-    req[8..20].copy_from_slice(&tx_id);
-    req
-}
-
-pub fn parse_stun_binding_response(buf: &[u8]) -> Option<SocketAddr> {
-    if buf.len() < 20 || buf[0] != 0x01 || buf[1] != 0x01 {
+pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
+    if buf.len() < 20 || buf[4..8] != TURN_COOKIE {
         return None;
     }
-    if buf[4..8] != [0x21, 0x12, 0xA4, 0x42] {
-        return None;
-    }
+    let msg_type = u16::from_be_bytes([buf[0], buf[1]]);
     let msg_len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
     let end = (20 + msg_len).min(buf.len());
     let mut pos = 20usize;
-    let mut fallback_mapped: Option<SocketAddr> = None;
+
+    let mut relayed: Option<SocketAddr> = None;
+    let mut peer_addr: Option<SocketAddr> = None;
+    let mut data_payload: Option<Vec<u8>> = None;
+    let mut realm: Option<String> = None;
+    let mut nonce: Option<String> = None;
 
     while pos + 4 <= end {
         let attr_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
@@ -789,394 +1024,331 @@ pub fn parse_stun_binding_response(buf: &[u8]) -> Option<SocketAddr> {
             break;
         }
         let val = &buf[pos..pos + attr_len];
-        if attr_type == 0x0020 && val.len() >= 8 && val[1] == 0x01 {
-            let port = u16::from_be_bytes([val[2], val[3]]) ^ 0x2112;
-            let ip = Ipv4Addr::new(
-                val[4] ^ 0x21,
-                val[5] ^ 0x12,
-                val[6] ^ 0xA4,
-                val[7] ^ 0x42,
-            );
-            return Some(SocketAddr::from((ip, port)));
-        } else if attr_type == 0x0001 && val.len() >= 8 && val[1] == 0x01 {
-            let port = u16::from_be_bytes([val[2], val[3]]);
-            let ip = Ipv4Addr::new(val[4], val[5], val[6], val[7]);
-            fallback_mapped = Some(SocketAddr::from((ip, port)));
+        match attr_type {
+            ATTR_XOR_RELAYED_ADDR => relayed = decode_xor_ipv4(val),
+            ATTR_XOR_PEER_ADDR => peer_addr = decode_xor_ipv4(val),
+            ATTR_DATA => data_payload = Some(val.to_vec()),
+            ATTR_REALM => realm = Some(String::from_utf8_lossy(val).into_owned()),
+            ATTR_NONCE => nonce = Some(String::from_utf8_lossy(val).into_owned()),
+            _ => {}
         }
-        let padded = (attr_len + 3) & !3;
-        pos += padded;
+        pos += (attr_len + 3) & !3;
     }
-    fallback_mapped
+
+    match msg_type {
+        TURN_ALLOCATE_RESP => relayed.map(|r| TurnMessage::AllocateOk { relayed_addr: r }),
+        TURN_ALLOCATE_ERR => match (realm, nonce) {
+            (Some(r), Some(n)) => Some(TurnMessage::AuthChallenge { realm: r, nonce: n }),
+            _ => Some(TurnMessage::Other),
+        },
+        TURN_DATA_IND => match (peer_addr, data_payload) {
+            (Some(p), Some(d)) => Some(TurnMessage::DataIndication { peer_addr: p, data: d }),
+            _ => Some(TurnMessage::Other),
+        },
+        _ => Some(TurnMessage::Other),
+    }
 }
 
-pub fn parse_friend_input(name_hint: &str, raw_input: &str) -> Result<(String, Option<String>, String), String> {
-    let input = raw_input.trim();
-    if input.is_empty() {
-        return Err("Informe o @Tag (ex: Gabriel#7392), Código de Convite ou IP:Porta.".into());
-    }
+// ============================================================================
+// Binary Voice Frame Payload ("GGVF" + seq + sample_rate_khz + sample_count + ADPCM)
+// ============================================================================
 
-    if let Some(rest) = input.strip_prefix("speake://") {
-        let (tag_part, addr_part) = rest
-            .split_once('@')
-            .ok_or_else(|| "Convite inválido. Esperado: speake://Nome#1234@IP:Porta".to_string())?;
-        let tag_clean = tag_part.trim();
-        let addr_norm = if addr_part.trim().contains(':') {
-            addr_part.trim().to_string()
-        } else {
-            format!("{}:47890", addr_part.trim())
-        };
-        let sa: SocketAddr = addr_norm
-            .parse()
-            .map_err(|_| "IP:Porta inválido no código de convite.".to_string())?;
-        let derived_name = tag_clean
-            .split_once('#')
-            .map(|(n, _)| n.trim())
-            .unwrap_or(tag_clean);
-        let final_name = if name_hint.trim().is_empty() {
-            derived_name.to_string()
-        } else {
-            name_hint.trim().to_string()
-        };
-        if final_name.is_empty() {
-            return Err("Nome inválido no convite.".into());
-        }
-        let tag_opt = if tag_clean.contains('#') {
-            Some(tag_clean.to_string())
-        } else {
-            None
-        };
-        return Ok((final_name, tag_opt, sa.to_string()));
-    }
+const VOICE_MAGIC: &[u8; 4] = b"GGVF";
 
-    if input.contains('#') && !input.contains(':') {
-        let (base, disc) = input
-            .split_once('#')
-            .ok_or_else(|| "Tag inválida. Use Nome#1234".to_string())?;
-        if base.trim().is_empty() || disc.trim().is_empty() {
-            return Err("Tag inválida. Use Nome#1234".to_string());
-        }
-        let tag_clean = format!("{}#{}", base.trim(), disc.trim());
-        let final_name = if name_hint.trim().is_empty() {
-            base.trim().to_string()
-        } else {
-            name_hint.trim().to_string()
-        };
-        return Ok((final_name, Some(tag_clean), String::new()));
-    }
-
-    let final_name = name_hint.trim();
-    if final_name.is_empty() {
-        return Err("Informe o apelido do amigo (ou use Nome#1234 / speake://...).".into());
-    }
-    let normalized_addr = if input.contains(':') {
-        input.to_string()
-    } else {
-        format!("{input}:47890")
-    };
-    let parsed: SocketAddr = normalized_addr
-        .parse()
-        .map_err(|_| "Endereço inválido. Use Nome#1234, speake://... ou IP:Porta.".to_string())?;
-    Ok((final_name.to_string(), None, parsed.to_string()))
-}
-
-fn push_len_str(out: &mut Vec<u8>, s: &str, max_bytes: usize) {
-    let bytes = s.as_bytes();
-    let mut end = bytes.len().min(max_bytes);
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    let slice = &bytes[..end];
-    out.extend_from_slice(&(slice.len() as u16).to_le_bytes());
-    out.extend_from_slice(slice);
-}
-
-fn read_len_str(buf: &[u8], pos: &mut usize) -> Option<String> {
-    if *pos + 2 > buf.len() {
-        return None;
-    }
-    let len = u16::from_le_bytes([buf[*pos], buf[*pos + 1]]) as usize;
-    *pos += 2;
-    if *pos + len > buf.len() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&buf[*pos..*pos + len]).into_owned();
-    *pos += len;
-    Some(s)
-}
-
-pub fn encode_packet(pkt: &SpeakePacket) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
-    out.extend_from_slice(PROTO_MAGIC);
-    out.push(PROTO_VERSION);
-    match pkt {
-        SpeakePacket::Ping { ts_ms, name } => {
-            out.push(0x01);
-            out.extend_from_slice(&ts_ms.to_le_bytes());
-            push_len_str(&mut out, name, 64);
-        }
-        SpeakePacket::Pong { ts_ms, name } => {
-            out.push(0x02);
-            out.extend_from_slice(&ts_ms.to_le_bytes());
-            push_len_str(&mut out, name, 64);
-        }
-        SpeakePacket::Chat { msg_id, name, text } => {
-            out.push(0x03);
-            out.extend_from_slice(&msg_id.to_le_bytes());
-            push_len_str(&mut out, name, 64);
-            push_len_str(&mut out, text, 1024);
-        }
-        SpeakePacket::ChatAck { msg_id } => {
-            out.push(0x04);
-            out.extend_from_slice(&msg_id.to_le_bytes());
-        }
-        SpeakePacket::CallRing { name } => {
-            out.push(0x05);
-            push_len_str(&mut out, name, 64);
-        }
-        SpeakePacket::CallAccept { name } => {
-            out.push(0x06);
-            push_len_str(&mut out, name, 64);
-        }
-        SpeakePacket::CallHangup => {
-            out.push(0x07);
-        }
-        SpeakePacket::VoiceFrame {
-            seq,
-            sample_rate_khz,
-            sample_count,
-            adpcm,
-        } => {
-            out.push(0x08);
-            out.extend_from_slice(&seq.to_le_bytes());
-            out.push(*sample_rate_khz);
-            out.extend_from_slice(&sample_count.to_le_bytes());
-            out.extend_from_slice(adpcm);
-        }
-        SpeakePacket::ServerRegister {
-            tag,
-            name,
-            lan_addr,
-            ts_ms,
-        } => {
-            out.push(0x10);
-            push_len_str(&mut out, tag, 64);
-            push_len_str(&mut out, name, 64);
-            push_len_str(&mut out, lan_addr, 64);
-            out.extend_from_slice(&ts_ms.to_le_bytes());
-        }
-        SpeakePacket::ServerRegisterAck { public_addr, ts_ms } => {
-            out.push(0x11);
-            push_len_str(&mut out, public_addr, 64);
-            out.extend_from_slice(&ts_ms.to_le_bytes());
-        }
-        SpeakePacket::ServerResolve {
-            requester_tag,
-            target_tag,
-        } => {
-            out.push(0x12);
-            push_len_str(&mut out, requester_tag, 64);
-            push_len_str(&mut out, target_tag, 64);
-        }
-        SpeakePacket::ServerPeerInfo {
-            target_tag,
-            name,
-            public_addr,
-            lan_addr,
-        } => {
-            out.push(0x13);
-            push_len_str(&mut out, target_tag, 64);
-            push_len_str(&mut out, name, 64);
-            push_len_str(&mut out, public_addr, 64);
-            push_len_str(&mut out, lan_addr, 64);
-        }
-        SpeakePacket::ServerPunchNotify {
-            from_tag,
-            from_name,
-            public_addr,
-            lan_addr,
-        } => {
-            out.push(0x14);
-            push_len_str(&mut out, from_tag, 64);
-            push_len_str(&mut out, from_name, 64);
-            push_len_str(&mut out, public_addr, 64);
-            push_len_str(&mut out, lan_addr, 64);
-        }
-        SpeakePacket::ServerRelaySend {
-            from_tag,
-            target_tag,
-            payload,
-        } => {
-            out.push(0x15);
-            push_len_str(&mut out, from_tag, 64);
-            push_len_str(&mut out, target_tag, 64);
-            out.extend_from_slice(&(payload.len().min(2048) as u16).to_le_bytes());
-            out.extend_from_slice(&payload[..payload.len().min(2048)]);
-        }
-        SpeakePacket::ServerRelayRecv { from_tag, payload } => {
-            out.push(0x16);
-            push_len_str(&mut out, from_tag, 64);
-            out.extend_from_slice(&(payload.len().min(2048) as u16).to_le_bytes());
-            out.extend_from_slice(&payload[..payload.len().min(2048)]);
-        }
-    }
+pub fn encode_voice_payload(seq: u32, sample_rate_khz: u8, sample_count: u16, adpcm: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(11 + adpcm.len());
+    out.extend_from_slice(VOICE_MAGIC);
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.push(sample_rate_khz);
+    out.extend_from_slice(&sample_count.to_le_bytes());
+    out.extend_from_slice(adpcm);
     out
 }
 
-pub fn decode_packet(buf: &[u8]) -> Option<SpeakePacket> {
-    if buf.len() < 6 || &buf[0..4] != PROTO_MAGIC || buf[4] != PROTO_VERSION {
+pub fn decode_voice_payload(buf: &[u8]) -> Option<(u32, u8, u16, &[u8])> {
+    if buf.len() < 11 || &buf[0..4] != VOICE_MAGIC {
         return None;
     }
-    let kind = buf[5];
-    let mut pos = 6usize;
-    match kind {
-        0x01 => {
-            if pos + 8 > buf.len() {
-                return None;
-            }
-            let ts_ms = u64::from_le_bytes(buf[pos..pos + 8].try_into().ok()?);
-            pos += 8;
-            let name = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::Ping { ts_ms, name })
-        }
-        0x02 => {
-            if pos + 8 > buf.len() {
-                return None;
-            }
-            let ts_ms = u64::from_le_bytes(buf[pos..pos + 8].try_into().ok()?);
-            pos += 8;
-            let name = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::Pong { ts_ms, name })
-        }
-        0x03 => {
-            if pos + 8 > buf.len() {
-                return None;
-            }
-            let msg_id = u64::from_le_bytes(buf[pos..pos + 8].try_into().ok()?);
-            pos += 8;
-            let name = read_len_str(buf, &mut pos)?;
-            let text = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::Chat { msg_id, name, text })
-        }
-        0x04 => {
-            if pos + 8 > buf.len() {
-                return None;
-            }
-            let msg_id = u64::from_le_bytes(buf[pos..pos + 8].try_into().ok()?);
-            Some(SpeakePacket::ChatAck { msg_id })
-        }
-        0x05 => {
-            let name = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::CallRing { name })
-        }
-        0x06 => {
-            let name = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::CallAccept { name })
-        }
-        0x07 => Some(SpeakePacket::CallHangup),
-        0x08 => {
-            if pos + 7 > buf.len() {
-                return None;
-            }
-            let seq = u32::from_le_bytes(buf[pos..pos + 4].try_into().ok()?);
-            let sample_rate_khz = buf[pos + 4];
-            let sample_count = u16::from_le_bytes([buf[pos + 5], buf[pos + 6]]);
-            pos += 7;
-            Some(SpeakePacket::VoiceFrame {
-                seq,
-                sample_rate_khz,
-                sample_count,
-                adpcm: buf[pos..].to_vec(),
-            })
-        }
-        0x10 => {
-            let tag = read_len_str(buf, &mut pos)?;
-            let name = read_len_str(buf, &mut pos)?;
-            let lan_addr = read_len_str(buf, &mut pos)?;
-            if pos + 8 > buf.len() {
-                return None;
-            }
-            let ts_ms = u64::from_le_bytes(buf[pos..pos + 8].try_into().ok()?);
-            Some(SpeakePacket::ServerRegister {
-                tag,
-                name,
-                lan_addr,
-                ts_ms,
-            })
-        }
-        0x11 => {
-            let public_addr = read_len_str(buf, &mut pos)?;
-            if pos + 8 > buf.len() {
-                return None;
-            }
-            let ts_ms = u64::from_le_bytes(buf[pos..pos + 8].try_into().ok()?);
-            Some(SpeakePacket::ServerRegisterAck { public_addr, ts_ms })
-        }
-        0x12 => {
-            let requester_tag = read_len_str(buf, &mut pos)?;
-            let target_tag = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::ServerResolve {
-                requester_tag,
-                target_tag,
-            })
-        }
-        0x13 => {
-            let target_tag = read_len_str(buf, &mut pos)?;
-            let name = read_len_str(buf, &mut pos)?;
-            let public_addr = read_len_str(buf, &mut pos)?;
-            let lan_addr = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::ServerPeerInfo {
-                target_tag,
-                name,
-                public_addr,
-                lan_addr,
-            })
-        }
-        0x14 => {
-            let from_tag = read_len_str(buf, &mut pos)?;
-            let from_name = read_len_str(buf, &mut pos)?;
-            let public_addr = read_len_str(buf, &mut pos)?;
-            let lan_addr = read_len_str(buf, &mut pos)?;
-            Some(SpeakePacket::ServerPunchNotify {
-                from_tag,
-                from_name,
-                public_addr,
-                lan_addr,
-            })
-        }
-        0x15 => {
-            let from_tag = read_len_str(buf, &mut pos)?;
-            let target_tag = read_len_str(buf, &mut pos)?;
-            if pos + 2 > buf.len() {
-                return None;
-            }
-            let plen = u16::from_le_bytes([buf[pos], buf[pos + 1]]) as usize;
-            pos += 2;
-            if pos + plen > buf.len() {
-                return None;
-            }
-            Some(SpeakePacket::ServerRelaySend {
-                from_tag,
-                target_tag,
-                payload: buf[pos..pos + plen].to_vec(),
-            })
-        }
-        0x16 => {
-            let from_tag = read_len_str(buf, &mut pos)?;
-            if pos + 2 > buf.len() {
-                return None;
-            }
-            let plen = u16::from_le_bytes([buf[pos], buf[pos + 1]]) as usize;
-            pos += 2;
-            if pos + plen > buf.len() {
-                return None;
-            }
-            Some(SpeakePacket::ServerRelayRecv {
-                from_tag,
-                payload: buf[pos..pos + plen].to_vec(),
-            })
-        }
-        _ => None,
+    let seq = u32::from_le_bytes(buf[4..8].try_into().ok()?);
+    let sample_rate_khz = buf[8];
+    let sample_count = u16::from_le_bytes([buf[9], buf[10]]);
+    Some((seq, sample_rate_khz, sample_count, &buf[11..]))
+}
+
+pub fn parse_discord_tag(name_hint: &str, raw_input: &str) -> Result<(String, String), String> {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return Err("Informe a Tag do amigo (ex: Gabriel#7392).".into());
     }
+    if trimmed.contains(':') || trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return Err("No modo 100% Online não use IP:Porta. Informe apenas a Tag (ex: Gabriel#7392).".into());
+    }
+    let Some((base, disc)) = trimmed.split_once('#') else {
+        return Err("Informe a Tag completa com # e 4 dígitos (ex: Gabriel#7392).".into());
+    };
+    let b = base.trim();
+    let d = disc.trim();
+    if b.is_empty() || d.is_empty() {
+        return Err("Tag inválida. Use o formato Nome#1234.".into());
+    }
+    let full_tag = format!("{b}#{d}");
+    let display = if name_hint.trim().is_empty() {
+        b.to_string()
+    } else {
+        name_hint.trim().to_string()
+    };
+    Ok((display, full_tag))
+}
+
+// ============================================================================
+// Native Win32 winhttp.dll HTTPS Client for Supabase REST API
+// ============================================================================
+
+#[cfg(windows)]
+mod win_http {
+    use crate::to_wide_null;
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    type WinHttpOpenFn =
+        unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> *mut c_void;
+    type WinHttpConnectFn =
+        unsafe extern "system" fn(*mut c_void, *const u16, u16, u32) -> *mut c_void;
+    type WinHttpOpenRequestFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const *const u16,
+        u32,
+    ) -> *mut c_void;
+    type WinHttpSetTimeoutsFn =
+        unsafe extern "system" fn(*mut c_void, i32, i32, i32, i32) -> i32;
+    type WinHttpSendRequestFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const u16,
+        u32,
+        *const c_void,
+        u32,
+        u32,
+        usize,
+    ) -> i32;
+    type WinHttpReceiveResponseFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
+    type WinHttpQueryHeadersFn = unsafe extern "system" fn(
+        *mut c_void,
+        u32,
+        *const u16,
+        *mut c_void,
+        *mut u32,
+        *mut u32,
+    ) -> i32;
+    type WinHttpQueryDataAvailableFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+    type WinHttpReadDataFn =
+        unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut u32) -> i32;
+    type WinHttpCloseHandleFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+    #[derive(Copy, Clone)]
+    struct Api {
+        open: WinHttpOpenFn,
+        connect: WinHttpConnectFn,
+        open_req: WinHttpOpenRequestFn,
+        set_timeouts: WinHttpSetTimeoutsFn,
+        send_req: WinHttpSendRequestFn,
+        recv_resp: WinHttpReceiveResponseFn,
+        query_hdrs: WinHttpQueryHeadersFn,
+        query_avail: WinHttpQueryDataAvailableFn,
+        read_data: WinHttpReadDataFn,
+        close: WinHttpCloseHandleFn,
+    }
+
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+
+    fn get_api() -> Option<&'static Api> {
+        API.get_or_init(|| unsafe {
+            let dll = to_wide_null("winhttp.dll");
+            let h = LoadLibraryW(dll.as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            macro_rules! load {
+                ($n:literal) => {
+                    std::mem::transmute_copy(&GetProcAddress(h, $n.as_ptr())?)
+                };
+            }
+            Some(Api {
+                open: load!(b"WinHttpOpen\0"),
+                connect: load!(b"WinHttpConnect\0"),
+                open_req: load!(b"WinHttpOpenRequest\0"),
+                set_timeouts: load!(b"WinHttpSetTimeouts\0"),
+                send_req: load!(b"WinHttpSendRequest\0"),
+                recv_resp: load!(b"WinHttpReceiveResponse\0"),
+                query_hdrs: load!(b"WinHttpQueryHeaders\0"),
+                query_avail: load!(b"WinHttpQueryDataAvailable\0"),
+                read_data: load!(b"WinHttpReadData\0"),
+                close: load!(b"WinHttpCloseHandle\0"),
+            })
+        })
+        .as_ref()
+    }
+
+    fn parse_url(full_url: &str) -> Result<(bool, String, u16, String), String> {
+        let trimmed = full_url.trim();
+        let (secure, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+            (true, r)
+        } else if let Some(r) = trimmed.strip_prefix("http://") {
+            (false, r)
+        } else {
+            (true, trimmed)
+        };
+        let (host_port, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, "/"),
+        };
+        let (host, port) = match host_port.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(if secure { 443 } else { 80 })),
+            None => (host_port.to_string(), if secure { 443 } else { 80 }),
+        };
+        if host.is_empty() {
+            return Err("URL do Supabase inválida".into());
+        }
+        Ok((secure, host, port, path.to_string()))
+    }
+
+    pub fn request(
+        method: &str,
+        full_url: &str,
+        extra_headers: &str,
+        body: Option<&str>,
+    ) -> Result<(u16, String), String> {
+        let api = get_api().ok_or_else(|| "winhttp.dll indisponível".to_string())?;
+        let (secure, host, port, path) = parse_url(full_url)?;
+
+        const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+        const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+        const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+        const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+
+        unsafe {
+            let ua = to_wide_null("GG-OPT-Speake/1.0");
+            let session = (api.open)(
+                ua.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+            if session.is_null() {
+                return Err("Falha ao abrir sessão WinHTTP".into());
+            }
+            let _ = (api.set_timeouts)(session, 3000, 3500, 3500, 4500);
+
+            let host_w = to_wide_null(&host);
+            let conn = (api.connect)(session, host_w.as_ptr(), port, 0);
+            if conn.is_null() {
+                (api.close)(session);
+                return Err("Falha ao conectar no host Supabase".into());
+            }
+
+            let meth_w = to_wide_null(method);
+            let path_w = to_wide_null(&path);
+            let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+            let req = (api.open_req)(
+                conn,
+                meth_w.as_ptr(),
+                path_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                flags,
+            );
+            if req.is_null() {
+                (api.close)(conn);
+                (api.close)(session);
+                return Err("Falha ao criar requisição WinHTTP".into());
+            }
+
+            let hdrs_w = to_wide_null(extra_headers);
+            let body_bytes = body.map(|b| b.as_bytes()).unwrap_or(&[]);
+            let ok_send = (api.send_req)(
+                req,
+                hdrs_w.as_ptr(),
+                u32::MAX,
+                if body_bytes.is_empty() {
+                    std::ptr::null()
+                } else {
+                    body_bytes.as_ptr() as *const c_void
+                },
+                body_bytes.len() as u32,
+                body_bytes.len() as u32,
+                0,
+            );
+            if ok_send == 0 || (api.recv_resp)(req, std::ptr::null_mut()) == 0 {
+                (api.close)(req);
+                (api.close)(conn);
+                (api.close)(session);
+                return Err("Erro de rede ao comunicar com Supabase".into());
+            }
+
+            let mut status_code: u32 = 0;
+            let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+            let _ = (api.query_hdrs)(
+                req,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut status_code as *mut u32 as *mut c_void,
+                &mut status_len,
+                std::ptr::null_mut(),
+            );
+
+            let mut resp_bytes = Vec::new();
+            loop {
+                let mut avail: u32 = 0;
+                if (api.query_avail)(req, &mut avail) == 0 || avail == 0 {
+                    break;
+                }
+                let mut chunk = vec![0u8; avail as usize];
+                let mut read: u32 = 0;
+                if (api.read_data)(
+                    req,
+                    chunk.as_mut_ptr() as *mut c_void,
+                    avail,
+                    &mut read,
+                ) == 0
+                    || read == 0
+                {
+                    break;
+                }
+                resp_bytes.extend_from_slice(&chunk[..read as usize]);
+            }
+
+            (api.close)(req);
+            (api.close)(conn);
+            (api.close)(session);
+            Ok((
+                status_code as u16,
+                String::from_utf8_lossy(&resp_bytes).into_owned(),
+            ))
+        }
+    }
+}
+
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push('%');
+                out.push(char::from_digit((b >> 4) as u32, 16).unwrap_or('0').to_ascii_uppercase());
+                out.push(char::from_digit((b & 0x0F) as u32, 16).unwrap_or('0').to_ascii_uppercase());
+            }
+        }
+    }
+    out
 }
 
 // ============================================================================
@@ -1454,20 +1626,8 @@ fn unix_ms_now() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn detect_lan_ip() -> String {
-    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
-        return "127.0.0.1".into();
-    };
-    if sock.connect("8.8.8.8:80").is_ok() {
-        if let Ok(addr) = sock.local_addr() {
-            return addr.ip().to_string();
-        }
-    }
-    "127.0.0.1".into()
-}
-
 // ============================================================================
-// Runtime Service State & Worker Threads
+// Runtime Service State & Cloud Worker Threads (Supabase + TURN)
 // ============================================================================
 
 struct PlaybackFrame {
@@ -1476,18 +1636,31 @@ struct PlaybackFrame {
     chime: bool,
 }
 
+enum OutgoingCloudAction {
+    Chat {
+        local_friend_id: String,
+        local_msg_id: u64,
+        to_tag: String,
+        body: String,
+    },
+    Signal {
+        to_tag: String,
+        kind: String,
+        relay_addr: String,
+    },
+}
+
 struct SpeakeShared {
     persist: SpeakePersistState,
-    bound_port: u16,
-    local_ip: String,
-    public_address: Option<String>,
-    stun_status: String,
-    stun_refresh_requested: bool,
-    stun_endpoints: Vec<SocketAddr>,
-    server_resolved_addr: Option<SocketAddr>,
-    server_online: bool,
-    server_ping_ms: Option<u32>,
-    server_last_ack: Option<Instant>,
+    supabase_connected: bool,
+    supabase_latency_ms: Option<u32>,
+    supabase_error: Option<String>,
+    supabase_reconnect_gen: u64,
+    turn_ready: bool,
+    turn_relay_addr: Option<String>,
+    turn_status: String,
+    turn_reconnect_gen: u64,
+    turn_permission_target: Option<SocketAddr>,
     call_state: CallState,
     mic_test_active: bool,
     meter_active: bool,
@@ -1506,80 +1679,13 @@ struct SpeakeShared {
     input_devices: Vec<AudioDeviceInfo>,
     output_devices: Vec<AudioDeviceInfo>,
     playback_queue: VecDeque<PlaybackFrame>,
-    outgoing_udp: VecDeque<(SocketAddr, Vec<u8>)>,
+    outgoing_cloud: VecDeque<OutgoingCloudAction>,
+    outgoing_voice_turn: VecDeque<Vec<u8>>,
 }
 
 pub struct SpeakeService {
     shared: Arc<Mutex<SpeakeShared>>,
     stop_flag: Arc<AtomicBool>,
-}
-
-fn spawn_dns_resolver(shared: Arc<Mutex<SpeakeShared>>, server_addr: String, resolve_stun: bool) {
-    std::thread::spawn(move || {
-        let mut stun_ips = Vec::new();
-        if resolve_stun {
-            for host in ["stun.l.google.com:19302", "stun.cloudflare.com:3478"] {
-                if let Ok(mut iter) = host.to_socket_addrs() {
-                    if let Some(sa) = iter.find(|a| a.is_ipv4()) {
-                        stun_ips.push(sa);
-                    }
-                }
-            }
-        }
-        let srv_sa = if server_addr.trim().is_empty() {
-            None
-        } else {
-            let norm = if server_addr.trim().contains(':') {
-                server_addr.trim().to_string()
-            } else {
-                format!("{}:47891", server_addr.trim())
-            };
-            norm.to_socket_addrs()
-                .ok()
-                .and_then(|mut it| it.find(|a| a.is_ipv4()))
-        };
-        if let Ok(mut g) = shared.lock() {
-            if resolve_stun && !stun_ips.is_empty() {
-                g.stun_endpoints = stun_ips;
-                g.stun_refresh_requested = true;
-            }
-            g.server_resolved_addr = srv_sa;
-            g.server_online = false;
-            g.server_ping_ms = None;
-            g.server_last_ack = None;
-        }
-    });
-}
-
-fn send_to_friend_inner(g: &mut SpeakeShared, friend_id: &str, pkt: &SpeakePacket) {
-    let Some(friend) = g.persist.friends.iter().find(|f| f.id == friend_id) else {
-        return;
-    };
-    let direct_sa = friend.address.parse::<SocketAddr>().ok();
-    let use_relay = friend.via_relay || direct_sa.is_none();
-
-    if !use_relay {
-        if let Some(sa) = direct_sa {
-            g.outgoing_udp.push_back((sa, encode_packet(pkt)));
-            return;
-        }
-    }
-
-    if let (Some(target_tag), Some(srv_sa)) = (&friend.tag, g.server_resolved_addr) {
-        if g.server_online {
-            let relay_pkt = SpeakePacket::ServerRelaySend {
-                from_tag: g.persist.user_tag.clone(),
-                target_tag: target_tag.clone(),
-                payload: encode_packet(pkt),
-            };
-            g.outgoing_udp.push_back((srv_sa, encode_packet(&relay_pkt)));
-            return;
-        }
-    }
-
-    if let Some(sa) = direct_sa {
-        g.outgoing_udp.push_back((sa, encode_packet(pkt)));
-    }
 }
 
 impl SpeakeService {
@@ -1588,41 +1694,28 @@ impl SpeakeService {
         for f in &mut persist.friends {
             f.unread = 0;
             f.online = false;
-            f.via_relay = false;
-            f.ping_ms = None;
-            f.last_seen = None;
+            f.last_seen_ms = 0;
+            f.relay_addr.clear();
         }
         let (input_devices, output_devices) = enumerate_audio_devices();
-        let local_ip = detect_lan_ip();
-        let server_addr_init = persist.server_addr.clone();
-
-        // Try binding requested port (default 47890), fallback to OS ephemeral port
-        let requested_port = persist.listen_port;
-        let sock = UdpSocket::bind(("0.0.0.0", requested_port))
-            .or_else(|_| UdpSocket::bind("0.0.0.0:0"))
-            .ok();
-        let bound_port = sock
-            .as_ref()
-            .and_then(|s| s.local_addr().ok())
-            .map(|a| a.port())
-            .unwrap_or(requested_port);
-        if let Some(ref s) = sock {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(20)));
-        }
-
         let next_msg_id = unix_ms_now().max(1);
+        let turn_status = if persist.cloud_cfg.is_turn_configured() {
+            "Conectando ao Relay TURN...".into()
+        } else {
+            "TURN não configurado".into()
+        };
+
         let shared = Arc::new(Mutex::new(SpeakeShared {
             persist,
-            bound_port,
-            local_ip,
-            public_address: None,
-            stun_status: "Consultando STUN...".into(),
-            stun_refresh_requested: true,
-            stun_endpoints: Vec::new(),
-            server_resolved_addr: None,
-            server_online: false,
-            server_ping_ms: None,
-            server_last_ack: None,
+            supabase_connected: false,
+            supabase_latency_ms: None,
+            supabase_error: None,
+            supabase_reconnect_gen: 1,
+            turn_ready: false,
+            turn_relay_addr: None,
+            turn_status,
+            turn_reconnect_gen: 1,
+            turn_permission_target: None,
             call_state: CallState::Idle,
             mic_test_active: false,
             meter_active: false,
@@ -1641,20 +1734,26 @@ impl SpeakeService {
             input_devices,
             output_devices,
             playback_queue: VecDeque::with_capacity(32),
-            outgoing_udp: VecDeque::with_capacity(64),
+            outgoing_cloud: VecDeque::with_capacity(64),
+            outgoing_voice_turn: VecDeque::with_capacity(64),
         }));
-
-        spawn_dns_resolver(Arc::clone(&shared), server_addr_init, true);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let wake_arc: Arc<dyn Fn() + Send + Sync> = Arc::from(wake);
 
-        if let Some(udp_sock) = sock {
-            let st_net = Arc::clone(&shared);
-            let stop_net = Arc::clone(&stop_flag);
-            let wake_net = Arc::clone(&wake_arc);
-            std::thread::spawn(move || run_network_loop(udp_sock, st_net, stop_net, wake_net));
+        #[cfg(windows)]
+        {
+            let st_supa = Arc::clone(&shared);
+            let stop_supa = Arc::clone(&stop_flag);
+            let wake_supa = Arc::clone(&wake_arc);
+            std::thread::spawn(move || run_supabase_loop(st_supa, stop_supa, wake_supa));
         }
+        #[cfg(not(windows))]
+        let _ = &wake_arc;
+
+        let st_turn = Arc::clone(&shared);
+        let stop_turn = Arc::clone(&stop_flag);
+        std::thread::spawn(move || run_turn_voice_loop(st_turn, stop_turn));
 
         #[cfg(windows)]
         {
@@ -1676,23 +1775,16 @@ impl SpeakeService {
             .remote_last_audio
             .map(|t| t.elapsed() <= Duration::from_millis(260))
             .unwrap_or(false);
-        let local_address = format!("{}:{}", g.local_ip, g.bound_port);
-        let best_addr = g
-            .public_address
-            .as_deref()
-            .unwrap_or(&local_address);
-        let invite_code = format!("speake://{}@{best_addr}", g.persist.user_tag);
         SpeakeSnapshot {
             display_name: g.persist.display_name.clone(),
             user_tag: g.persist.user_tag.clone(),
-            local_address,
-            public_address: g.public_address.clone(),
-            invite_code,
-            bound_port: g.bound_port,
-            server_addr: g.persist.server_addr.clone(),
-            server_online: g.server_online,
-            server_ping_ms: g.server_ping_ms,
-            stun_status: g.stun_status.clone(),
+            cloud_cfg: g.persist.cloud_cfg.clone(),
+            supabase_connected: g.supabase_connected,
+            supabase_latency_ms: g.supabase_latency_ms,
+            supabase_error: g.supabase_error.clone(),
+            turn_ready: g.turn_ready,
+            turn_relay_addr: g.turn_relay_addr.clone(),
+            turn_status: g.turn_status.clone(),
             friends: g.persist.friends.clone(),
             voice_cfg: g.persist.voice_cfg.clone(),
             call_state: g.call_state.clone(),
@@ -1724,24 +1816,31 @@ impl SpeakeService {
         }
     }
 
-    pub fn refresh_stun(&self) {
+    pub fn update_cloud_cfg(&self, cfg: CloudConfig) {
         if let Ok(mut g) = self.shared.lock() {
-            g.stun_status = "Consultando STUN...".into();
-            g.stun_refresh_requested = true;
-        }
-        spawn_dns_resolver(Arc::clone(&self.shared), String::new(), true);
-    }
-
-    pub fn set_server_addr(&self, addr: &str) {
-        let trimmed = addr.trim().to_string();
-        if let Ok(mut g) = self.shared.lock() {
-            g.persist.server_addr = trimmed.clone();
-            g.server_online = false;
-            g.server_ping_ms = None;
-            g.server_last_ack = None;
+            g.persist.cloud_cfg = cfg;
+            g.supabase_connected = false;
+            g.supabase_latency_ms = None;
+            g.supabase_error = None;
+            g.supabase_reconnect_gen = g.supabase_reconnect_gen.wrapping_add(1);
+            g.turn_ready = false;
+            g.turn_relay_addr = None;
+            g.turn_reconnect_gen = g.turn_reconnect_gen.wrapping_add(1);
+            g.turn_status = if g.persist.cloud_cfg.is_turn_configured() {
+                "Conectando ao Relay TURN...".into()
+            } else {
+                "TURN não configurado".into()
+            };
             let _ = g.persist.save();
         }
-        spawn_dns_resolver(Arc::clone(&self.shared), trimmed, false);
+    }
+
+    pub fn reconnect_cloud(&self) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.supabase_reconnect_gen = g.supabase_reconnect_gen.wrapping_add(1);
+            g.turn_reconnect_gen = g.turn_reconnect_gen.wrapping_add(1);
+            g.supabase_error = None;
+        }
     }
 
     pub fn set_display_name(&self, name: &str) {
@@ -1772,57 +1871,68 @@ impl SpeakeService {
         }
     }
 
-    pub fn add_friend(&self, name: &str, input: &str) -> Result<String, String> {
-        let (friend_name, tag_opt, parsed_addr) = parse_friend_input(name, input)?;
-
+    pub fn add_friend(&self, name: &str, tag_input: &str) -> Result<String, String> {
+        let (friend_name, full_tag) = parse_discord_tag(name, tag_input)?;
         let mut g = self.shared.lock().map_err(|_| "Erro interno".to_string())?;
+        if let Some(existing) = g
+            .persist
+            .friends
+            .iter()
+            .find(|f| f.tag.eq_ignore_ascii_case(&full_tag))
+        {
+            return Ok(existing.id.clone());
+        }
+        if full_tag.eq_ignore_ascii_case(&g.persist.user_tag) {
+            return Err("Você não pode adicionar sua própria Tag.".into());
+        }
         let id = format!(
             "f_{}",
             unix_ms_now().saturating_add(g.persist.friends.len() as u64 + 1)
         );
-        let friend = SpeakeFriend {
+        g.persist.friends.push(SpeakeFriend {
             id: id.clone(),
             name: friend_name,
-            address: parsed_addr.clone(),
-            tag: tag_opt.clone(),
+            tag: full_tag,
             volume_pct: 100.0,
             messages: Vec::new(),
             unread: 0,
             online: false,
-            via_relay: parsed_addr.is_empty() && tag_opt.is_some(),
-            ping_ms: None,
-            last_seen: None,
-        };
-        if let Ok(sa) = parsed_addr.parse::<SocketAddr>() {
-            let ping_pkt = encode_packet(&SpeakePacket::Ping {
-                ts_ms: unix_ms_now(),
-                name: g.persist.display_name.clone(),
-            });
-            g.outgoing_udp.push_back((sa, ping_pkt));
-        }
-        if let (Some(target_tag), Some(srv_sa)) = (&tag_opt, g.server_resolved_addr) {
-            let resolve_pkt = encode_packet(&SpeakePacket::ServerResolve {
-                requester_tag: g.persist.user_tag.clone(),
-                target_tag: target_tag.clone(),
-            });
-            g.outgoing_udp.push_back((srv_sa, resolve_pkt));
-        }
-        g.persist.friends.push(friend);
+            last_seen_ms: 0,
+            relay_addr: String::new(),
+        });
         let _ = g.persist.save();
         Ok(id)
     }
 
     pub fn remove_friend(&self, friend_id: &str) {
         if let Ok(mut g) = self.shared.lock() {
-            let in_call = matches!(
-                &g.call_state,
-                CallState::Active { friend_id: fid, .. }
-                    | CallState::IncomingRing { friend_id: fid, .. }
-                    | CallState::OutgoingRing { friend_id: fid } if fid == friend_id
-            );
-            if in_call {
-                send_to_friend_inner(&mut g, friend_id, &SpeakePacket::CallHangup);
+            let hangup_tag = match &g.call_state {
+                CallState::Active {
+                    friend_id: fid,
+                    peer_tag,
+                    ..
+                } if fid == friend_id => Some(peer_tag.clone()),
+                CallState::IncomingRing {
+                    friend_id: fid,
+                    from_tag,
+                    ..
+                } if fid == friend_id => Some(from_tag.clone()),
+                CallState::OutgoingRing { friend_id: fid } if fid == friend_id => g
+                    .persist
+                    .friends
+                    .iter()
+                    .find(|f| f.id == friend_id)
+                    .map(|f| f.tag.clone()),
+                _ => None,
+            };
+            if let Some(to_tag) = hangup_tag {
+                g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                    to_tag,
+                    kind: "CALL_HANGUP".into(),
+                    relay_addr: String::new(),
+                });
                 g.call_state = CallState::Idle;
+                g.turn_permission_target = None;
             }
             g.persist.friends.retain(|f| f.id != friend_id);
             let _ = g.persist.save();
@@ -1855,11 +1965,13 @@ impl SpeakeService {
             let my_name = g.persist.display_name.clone();
             g.next_msg_id = g.next_msg_id.wrapping_add(1);
             let msg_id = g.next_msg_id;
+            let mut to_tag = String::new();
             if let Some(f) = g.persist.friends.iter_mut().find(|f| f.id == friend_id) {
+                to_tag = f.tag.clone();
                 f.messages.push(ChatMessage {
                     id: msg_id,
                     outgoing: true,
-                    sender: my_name.clone(),
+                    sender: my_name,
                     text: trimmed.to_string(),
                     timestamp: current_hhmm(),
                     delivered: false,
@@ -1869,15 +1981,14 @@ impl SpeakeService {
                     f.messages.drain(0..drop_n);
                 }
             }
-            send_to_friend_inner(
-                &mut g,
-                friend_id,
-                &SpeakePacket::Chat {
-                    msg_id,
-                    name: my_name,
-                    text: trimmed.to_string(),
-                },
-            );
+            if !to_tag.is_empty() {
+                g.outgoing_cloud.push_back(OutgoingCloudAction::Chat {
+                    local_friend_id: friend_id.to_string(),
+                    local_msg_id: msg_id,
+                    to_tag,
+                    body: trimmed.to_string(),
+                });
+            }
             let _ = g.persist.save();
         }
     }
@@ -1887,16 +1998,18 @@ impl SpeakeService {
             let Some(friend) = g.persist.friends.iter().find(|f| f.id == friend_id).cloned() else {
                 return;
             };
-            if friend.address.parse::<SocketAddr>().is_err()
-                && !(friend.tag.is_some() && g.server_online)
-            {
+            if !g.supabase_connected {
                 return;
             }
-            let my_name = g.persist.display_name.clone();
+            let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
             g.call_state = CallState::OutgoingRing {
-                friend_id: friend.id.clone(),
+                friend_id: friend.id,
             };
-            send_to_friend_inner(&mut g, &friend.id, &SpeakePacket::CallRing { name: my_name });
+            g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                to_tag: friend.tag,
+                kind: "CALL_RING".into(),
+                relay_addr: my_relay,
+            });
         }
     }
 
@@ -1905,15 +2018,29 @@ impl SpeakeService {
             if let CallState::IncomingRing {
                 friend_id,
                 friend_name,
-                addr,
+                from_tag,
+                relay_addr,
             } = g.call_state.clone()
             {
-                let my_name = g.persist.display_name.clone();
-                send_to_friend_inner(
-                    &mut g,
-                    &friend_id,
-                    &SpeakePacket::CallAccept { name: my_name },
-                );
+                let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
+                let peer_relay = if !relay_addr.is_empty() {
+                    relay_addr
+                } else {
+                    g.persist
+                        .friends
+                        .iter()
+                        .find(|f| f.id == friend_id)
+                        .map(|f| f.relay_addr.clone())
+                        .unwrap_or_default()
+                };
+                g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                    to_tag: from_tag.clone(),
+                    kind: "CALL_ACCEPT".into(),
+                    relay_addr: my_relay,
+                });
+                if let Ok(sa) = peer_relay.parse::<SocketAddr>() {
+                    g.turn_permission_target = Some(sa);
+                }
                 g.playback_queue.clear();
                 if g.persist.voice_cfg.call_sounds {
                     let sr = g.persist.voice_cfg.quality.sample_rate();
@@ -1922,7 +2049,8 @@ impl SpeakeService {
                 g.call_state = CallState::Active {
                     friend_id,
                     friend_name,
-                    addr,
+                    peer_tag: from_tag,
+                    peer_relay_addr: peer_relay,
                     started_at: Instant::now(),
                 };
             }
@@ -1931,20 +2059,30 @@ impl SpeakeService {
 
     pub fn hangup_call(&self) {
         if let Ok(mut g) = self.shared.lock() {
-            let target_fid = match &g.call_state {
-                CallState::OutgoingRing { friend_id }
-                | CallState::IncomingRing { friend_id, .. }
-                | CallState::Active { friend_id, .. } => Some(friend_id.clone()),
+            let target_tag = match &g.call_state {
+                CallState::OutgoingRing { friend_id } => g
+                    .persist
+                    .friends
+                    .iter()
+                    .find(|f| &f.id == friend_id)
+                    .map(|f| f.tag.clone()),
+                CallState::IncomingRing { from_tag, .. } => Some(from_tag.clone()),
+                CallState::Active { peer_tag, .. } => Some(peer_tag.clone()),
                 CallState::Idle => None,
             };
-            if let Some(fid) = target_fid {
-                send_to_friend_inner(&mut g, &fid, &SpeakePacket::CallHangup);
+            if let Some(to_tag) = target_tag {
+                g.outgoing_cloud.push_back(OutgoingCloudAction::Signal {
+                    to_tag,
+                    kind: "CALL_HANGUP".into(),
+                    relay_addr: String::new(),
+                });
             }
             if g.persist.voice_cfg.call_sounds && matches!(g.call_state, CallState::Active { .. }) {
                 let sr = g.persist.voice_cfg.quality.sample_rate();
                 push_chime(&mut g.playback_queue, sr, 440.0, 329.63);
             }
             g.call_state = CallState::Idle;
+            g.turn_permission_target = None;
             g.remote_speaking = false;
             g.remote_level_db = -60.0;
         }
@@ -1959,15 +2097,14 @@ impl Drop for SpeakeService {
 }
 
 fn push_chime(queue: &mut VecDeque<PlaybackFrame>, sample_rate: u32, freq_a: f32, freq_b: f32) {
-    let n = (sample_rate / 12) as usize; // ~83ms per tone
-    for (idx, freq) in [freq_a, freq_b].iter().enumerate() {
+    let n = (sample_rate / 12) as usize;
+    for freq in [freq_a, freq_b] {
         let mut samples = Vec::with_capacity(n);
         for i in 0..n {
             let env = ((i as f32 / n as f32) * std::f32::consts::PI).sin();
-            let phase = 2.0 * std::f32::consts::PI * *freq * (i as f32 / sample_rate as f32);
+            let phase = 2.0 * std::f32::consts::PI * freq * (i as f32 / sample_rate as f32);
             samples.push((phase.sin() * env * 3600.0) as i16);
         }
-        let _ = idx;
         queue.push_back(PlaybackFrame {
             sample_rate,
             samples,
@@ -1977,38 +2114,59 @@ fn push_chime(queue: &mut VecDeque<PlaybackFrame>, sample_rate: u32, freq_a: f32
 }
 
 // ============================================================================
-// UDP P2P Networking Loop
+// Supabase REST Sync Loop (Presence, Friends, Persistent Chat, Call Signaling)
 // ============================================================================
 
-fn upsert_incoming_friend(
+#[derive(Deserialize)]
+struct SupaUserRow {
+    tag: String,
+    display_name: String,
+    #[serde(default)]
+    relay_addr: String,
+    last_seen_ms: i64,
+}
+
+#[derive(Deserialize)]
+struct SupaMsgRow {
+    id: i64,
+    from_tag: String,
+    from_name: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+struct SupaSignalRow {
+    id: i64,
+    from_tag: String,
+    from_name: String,
+    kind: String,
+    #[serde(default)]
+    relay_addr: String,
+}
+
+fn upsert_cloud_friend(
     g: &mut SpeakeShared,
-    src_addr: &str,
-    peer_name: &str,
-    via_relay_tag: Option<&str>,
-    ping_ms: Option<u32>,
+    tag: &str,
+    name: &str,
+    relay_addr: &str,
+    last_seen_ms: i64,
+    online: bool,
 ) -> String {
-    if let Some(tag) = via_relay_tag {
-        if let Some(f) = g
-            .persist
-            .friends
-            .iter_mut()
-            .find(|f| f.tag.as_deref().map(|t| t.eq_ignore_ascii_case(tag)).unwrap_or(false))
-        {
-            f.online = true;
-            f.via_relay = true;
-            f.last_seen = Some(Instant::now());
-            if ping_ms.is_some() {
-                f.ping_ms = ping_ms;
-            }
-            return f.id.clone();
+    if let Some(f) = g
+        .persist
+        .friends
+        .iter_mut()
+        .find(|f| f.tag.eq_ignore_ascii_case(tag))
+    {
+        if !name.trim().is_empty() {
+            f.name = name.trim().to_string();
         }
-    }
-    if let Some(f) = g.persist.friends.iter_mut().find(|f| !f.address.is_empty() && f.address == src_addr) {
-        f.online = true;
-        f.via_relay = false;
-        f.last_seen = Some(Instant::now());
-        if ping_ms.is_some() {
-            f.ping_ms = ping_ms;
+        if !relay_addr.trim().is_empty() {
+            f.relay_addr = relay_addr.trim().to_string();
+        }
+        f.last_seen_ms = last_seen_ms;
+        if online {
+            f.online = true;
         }
         return f.id.clone();
     }
@@ -2016,482 +2174,604 @@ fn upsert_incoming_friend(
         "f_{}",
         unix_ms_now().saturating_add(g.persist.friends.len() as u64 + 1)
     );
-    let display = if peer_name.trim().is_empty() {
-        via_relay_tag.unwrap_or(src_addr).to_string()
-    } else {
-        peer_name.trim().to_string()
-    };
-    let addr_val = if via_relay_tag.is_some() {
-        String::new()
-    } else {
-        src_addr.to_string()
-    };
+    let fallback_name = tag.split_once('#').map(|(n, _)| n).unwrap_or(tag);
     g.persist.friends.push(SpeakeFriend {
         id: id.clone(),
-        name: display,
-        address: addr_val,
-        tag: via_relay_tag.map(|s| s.to_string()),
+        name: if name.trim().is_empty() {
+            fallback_name.to_string()
+        } else {
+            name.trim().to_string()
+        },
+        tag: tag.to_string(),
         volume_pct: 100.0,
         messages: Vec::new(),
         unread: 0,
-        online: true,
-        via_relay: via_relay_tag.is_some(),
-        ping_ms,
-        last_seen: Some(Instant::now()),
+        online,
+        last_seen_ms,
+        relay_addr: relay_addr.to_string(),
     });
     let _ = g.persist.save();
     id
 }
 
-fn pick_best_peer_addr(my_public: Option<&str>, peer_public: &str, peer_lan: &str) -> String {
-    let same_nat_ip = my_public
-        .and_then(|mp| mp.split_once(':').map(|(ip, _)| ip))
-        .zip(peer_public.split_once(':').map(|(ip, _)| ip))
-        .map(|(a, b)| a == b)
-        .unwrap_or(false);
-    if same_nat_ip && !peer_lan.trim().is_empty() {
-        peer_lan.to_string()
-    } else if !peer_public.trim().is_empty() {
-        peer_public.to_string()
-    } else {
-        peer_lan.to_string()
-    }
-}
-
-fn handle_peer_packet(
-    g: &mut SpeakeShared,
-    src: SocketAddr,
-    pkt: SpeakePacket,
-    via_relay_tag: Option<&str>,
-    should_wake: &mut bool,
-) {
-    let src_str = src.to_string();
-    match pkt {
-        SpeakePacket::Ping { ts_ms, name } => {
-            let fid = upsert_incoming_friend(g, &src_str, &name, via_relay_tag, None);
-            let pong = SpeakePacket::Pong {
-                ts_ms,
-                name: g.persist.display_name.clone(),
-            };
-            send_to_friend_inner(g, &fid, &pong);
-        }
-        SpeakePacket::Pong { ts_ms, name } => {
-            let rtt = unix_ms_now().saturating_sub(ts_ms).min(9999) as u32;
-            upsert_incoming_friend(g, &src_str, &name, via_relay_tag, Some(rtt));
-        }
-        SpeakePacket::Chat { msg_id, name, text } => {
-            let fid = upsert_incoming_friend(g, &src_str, &name, via_relay_tag, None);
-            if let Some(f) = g.persist.friends.iter_mut().find(|f| f.id == fid) {
-                let duplicate = f
-                    .messages
-                    .iter()
-                    .rev()
-                    .take(12)
-                    .any(|m| !m.outgoing && m.id == msg_id && m.text == text);
-                if !duplicate {
-                    f.messages.push(ChatMessage {
-                        id: msg_id,
-                        outgoing: false,
-                        sender: f.name.clone(),
-                        text,
-                        timestamp: current_hhmm(),
-                        delivered: true,
-                    });
-                    if f.messages.len() > 250 {
-                        let drop_n = f.messages.len() - 250;
-                        f.messages.drain(0..drop_n);
-                    }
-                    f.unread = f.unread.saturating_add(1);
-                }
-            }
-            let _ = g.persist.save();
-            send_to_friend_inner(g, &fid, &SpeakePacket::ChatAck { msg_id });
-            *should_wake = true;
-        }
-        SpeakePacket::ChatAck { msg_id } => {
-            let matched = if let Some(tag) = via_relay_tag {
-                g.persist
-                    .friends
-                    .iter_mut()
-                    .find(|f| f.tag.as_deref().map(|t| t.eq_ignore_ascii_case(tag)).unwrap_or(false))
-            } else {
-                g.persist.friends.iter_mut().find(|f| f.address == src_str)
-            };
-            if let Some(f) = matched {
-                for m in f.messages.iter_mut().rev().take(16) {
-                    if m.outgoing && m.id == msg_id {
-                        m.delivered = true;
-                        break;
-                    }
-                }
-                let _ = g.persist.save();
-            }
-            *should_wake = true;
-        }
-        SpeakePacket::CallRing { name } => {
-            let fid = upsert_incoming_friend(g, &src_str, &name, via_relay_tag, None);
-            let (fname, faddr) = g
-                .persist
-                .friends
-                .iter()
-                .find(|f| f.id == fid)
-                .map(|f| (f.name.clone(), f.address.clone()))
-                .unwrap_or((name, src_str));
-            if matches!(g.call_state, CallState::Idle) {
-                g.call_state = CallState::IncomingRing {
-                    friend_id: fid,
-                    friend_name: fname,
-                    addr: if faddr.is_empty() {
-                        via_relay_tag.unwrap_or_default().to_string()
-                    } else {
-                        faddr
-                    },
-                };
-                *should_wake = true;
-            }
-        }
-        SpeakePacket::CallAccept { name } => {
-            let fid = upsert_incoming_friend(g, &src_str, &name, via_relay_tag, None);
-            let peer_addr = g
-                .persist
-                .friends
-                .iter()
-                .find(|f| f.id == fid)
-                .map(|f| f.address.clone())
-                .unwrap_or_default();
-            if let CallState::OutgoingRing { friend_id } = &g.call_state {
-                if *friend_id == fid {
-                    g.playback_queue.clear();
-                    if g.persist.voice_cfg.call_sounds {
-                        let sr = g.persist.voice_cfg.quality.sample_rate();
-                        push_chime(&mut g.playback_queue, sr, 523.25, 659.25);
-                    }
-                    g.call_state = CallState::Active {
-                        friend_id: fid,
-                        friend_name: name,
-                        addr: if peer_addr.is_empty() { src_str } else { peer_addr },
-                        started_at: Instant::now(),
-                    };
-                    *should_wake = true;
-                }
-            }
-        }
-        SpeakePacket::CallHangup => {
-            let matching = match &g.call_state {
-                CallState::Active { friend_id, .. }
-                | CallState::IncomingRing { friend_id, .. }
-                | CallState::OutgoingRing { friend_id } => g.persist.friends.iter().any(|f| {
-                    &f.id == friend_id
-                        && (via_relay_tag
-                            .map(|t| f.tag.as_deref().map(|ft| ft.eq_ignore_ascii_case(t)).unwrap_or(false))
-                            .unwrap_or_else(|| f.address == src_str))
-                }),
-                CallState::Idle => false,
-            };
-            if matching {
-                g.call_state = CallState::Idle;
-                g.remote_speaking = false;
-                g.remote_level_db = -60.0;
-                *should_wake = true;
-            }
-        }
-        SpeakePacket::VoiceFrame {
-            seq: _,
-            sample_rate_khz,
-            sample_count,
-            adpcm,
-        } => {
-            if let CallState::Active { friend_id, .. } = &g.call_state {
-                let valid_sender = g.persist.friends.iter().any(|f| {
-                    &f.id == friend_id
-                        && (via_relay_tag
-                            .map(|t| f.tag.as_deref().map(|ft| ft.eq_ignore_ascii_case(t)).unwrap_or(false))
-                            .unwrap_or_else(|| f.address == src_str))
-                });
-                if valid_sender && g.playback_queue.len() < 48 {
-                    let sr = (sample_rate_khz as u32 * 1000).clamp(8_000, 48_000);
-                    let samples = decode_adpcm(&adpcm, sample_count as usize);
-                    if !samples.is_empty() {
-                        g.playback_queue.push_back(PlaybackFrame {
-                            sample_rate: sr,
-                            samples,
-                            chime: false,
-                        });
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn run_network_loop(
-    sock: UdpSocket,
+#[cfg(windows)]
+fn run_supabase_loop(
     shared: Arc<Mutex<SpeakeShared>>,
     stop_flag: Arc<AtomicBool>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let mut recv_buf = [0u8; 4096];
-    let mut last_ping_sweep = Instant::now() - Duration::from_secs(5);
-    let mut last_stun_sweep = Instant::now() - Duration::from_secs(30);
-    let mut last_srv_reg = Instant::now() - Duration::from_secs(10);
+    let mut last_presence = Instant::now() - Duration::from_secs(10);
+    let mut last_poll = Instant::now() - Duration::from_secs(5);
+    let mut prev_gen = 0u64;
 
     while !stop_flag.load(Ordering::Relaxed) {
-        // 0. STUN NAT discovery (every 25s or when requested)
-        let need_stun = shared
-            .lock()
-            .ok()
-            .map(|g| {
-                !g.stun_endpoints.is_empty()
-                    && (g.stun_refresh_requested || last_stun_sweep.elapsed() >= Duration::from_secs(25))
-            })
-            .unwrap_or(false);
-        if need_stun {
-            last_stun_sweep = Instant::now();
-            let endpoints = if let Ok(mut g) = shared.lock() {
-                g.stun_refresh_requested = false;
-                g.stun_endpoints.clone()
-            } else {
-                Vec::new()
+        let (cfg, my_tag, my_name, my_relay, cur_gen) = if let Ok(g) = shared.lock() {
+            (
+                g.persist.cloud_cfg.clone(),
+                g.persist.user_tag.clone(),
+                g.persist.display_name.clone(),
+                g.turn_relay_addr.clone().unwrap_or_default(),
+                g.supabase_reconnect_gen,
+            )
+        } else {
+            break;
+        };
+
+        if cur_gen != prev_gen {
+            prev_gen = cur_gen;
+            last_presence = Instant::now() - Duration::from_secs(10);
+            last_poll = Instant::now() - Duration::from_secs(5);
+        }
+
+        if !cfg.is_supabase_configured() {
+            if let Ok(mut g) = shared.lock() {
+                g.supabase_connected = false;
+                g.supabase_latency_ms = None;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+
+        let base_url = cfg.supabase_url.trim().trim_end_matches('/');
+        let key = cfg.supabase_anon_key.trim();
+        let headers = format!(
+            "apikey: {key}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\n"
+        );
+        let upsert_headers = format!(
+            "{headers}Prefer: resolution=merge-duplicates,return=minimal\r\n"
+        );
+
+        // 1. Drain outgoing chat messages and call signals immediately
+        loop {
+            let next_act = shared
+                .lock()
+                .ok()
+                .and_then(|mut g| g.outgoing_cloud.pop_front());
+            let Some(act) = next_act else {
+                break;
             };
-            let ts = unix_ms_now().to_le_bytes();
-            let mut tx = [0u8; 12];
-            tx[0..8].copy_from_slice(&ts);
-            tx[8..12].copy_from_slice(b"GGSP");
-            let req = build_stun_binding_request(tx);
-            for sa in endpoints {
-                let _ = sock.send_to(&req, sa);
+            match act {
+                OutgoingCloudAction::Chat {
+                    local_friend_id,
+                    local_msg_id,
+                    to_tag,
+                    body,
+                } => {
+                    let payload = serde_json::json!({
+                        "from_tag": my_tag,
+                        "from_name": my_name,
+                        "to_tag": to_tag,
+                        "body": body,
+                    })
+                    .to_string();
+                    let url = format!("{base_url}/rest/v1/speake_messages");
+                    if let Ok((code, _)) = win_http::request("POST", &url, &headers, Some(&payload))
+                    {
+                        if (200..300).contains(&code) {
+                            if let Ok(mut g) = shared.lock() {
+                                if let Some(f) =
+                                    g.persist.friends.iter_mut().find(|f| f.id == local_friend_id)
+                                {
+                                    for m in f.messages.iter_mut().rev().take(16) {
+                                        if m.outgoing && m.id == local_msg_id {
+                                            m.delivered = true;
+                                            break;
+                                        }
+                                    }
+                                    let _ = g.persist.save();
+                                }
+                            }
+                            (wake)();
+                        }
+                    }
+                }
+                OutgoingCloudAction::Signal {
+                    to_tag,
+                    kind,
+                    relay_addr,
+                } => {
+                    let payload = serde_json::json!({
+                        "from_tag": my_tag,
+                        "from_name": my_name,
+                        "to_tag": to_tag,
+                        "kind": kind,
+                        "relay_addr": relay_addr,
+                    })
+                    .to_string();
+                    let url = format!("{base_url}/rest/v1/speake_signals");
+                    let _ = win_http::request("POST", &url, &headers, Some(&payload));
+                }
             }
         }
 
-        // 0b. Signaling / Relay Server registration (every 4s when configured)
-        if last_srv_reg.elapsed() >= Duration::from_secs(4) {
-            last_srv_reg = Instant::now();
-            let reg_info = if let Ok(mut g) = shared.lock() {
-                if let Some(la) = g.server_last_ack {
-                    if la.elapsed() > Duration::from_secs(12) {
-                        g.server_online = false;
-                        g.server_ping_ms = None;
+        // 2. Presence heartbeat & friends lookup (every 5s)
+        if last_presence.elapsed() >= Duration::from_secs(5) {
+            last_presence = Instant::now();
+            let t0 = Instant::now();
+            let now_ms = unix_ms_now() as i64;
+            let user_body = serde_json::json!({
+                "tag": my_tag,
+                "display_name": my_name,
+                "relay_addr": my_relay,
+                "last_seen_ms": now_ms,
+            })
+            .to_string();
+            let upsert_url = format!("{base_url}/rest/v1/speake_users?on_conflict=tag");
+            match win_http::request("POST", &upsert_url, &upsert_headers, Some(&user_body)) {
+                Ok((code, _body)) if (200..300).contains(&code) => {
+                    let rtt = t0.elapsed().as_millis().min(9999) as u32;
+                    let friend_tags: Vec<String> = shared
+                        .lock()
+                        .map(|g| g.persist.friends.iter().map(|f| f.tag.clone()).collect())
+                        .unwrap_or_default();
+
+                    if !friend_tags.is_empty() {
+                        let in_list: Vec<String> = friend_tags
+                            .iter()
+                            .map(|t| url_encode_component(&format!("\"{t}\"")))
+                            .collect();
+                        let query_url = format!(
+                            "{base_url}/rest/v1/speake_users?tag=in.({})&select=tag,display_name,relay_addr,last_seen_ms",
+                            in_list.join(",")
+                        );
+                        if let Ok((200..=299, json_str)) =
+                            win_http::request("GET", &query_url, &headers, None)
+                        {
+                            if let Ok(rows) = serde_json::from_str::<Vec<SupaUserRow>>(&json_str) {
+                                let now_chk = unix_ms_now() as i64;
+                                if let Ok(mut g) = shared.lock() {
+                                    for f in &mut g.persist.friends {
+                                        if let Some(row) = rows
+                                            .iter()
+                                            .find(|r| r.tag.eq_ignore_ascii_case(&f.tag))
+                                        {
+                                            f.name = row.display_name.clone();
+                                            f.relay_addr = row.relay_addr.clone();
+                                            f.last_seen_ms = row.last_seen_ms;
+                                            f.online =
+                                                now_chk.saturating_sub(row.last_seen_ms) <= 22_000;
+                                        } else {
+                                            f.online = false;
+                                        }
+                                    }
+                                    // Keep active call peer relay up to date
+                                    if let CallState::Active {
+                                        peer_tag,
+                                        peer_relay_addr,
+                                        ..
+                                    } = &mut g.call_state
+                                    {
+                                        if let Some(row) = rows
+                                            .iter()
+                                            .find(|r| r.tag.eq_ignore_ascii_case(peer_tag))
+                                        {
+                                            if !row.relay_addr.is_empty()
+                                                && *peer_relay_addr != row.relay_addr
+                                            {
+                                                *peer_relay_addr = row.relay_addr.clone();
+                                                if let Ok(sa) = row.relay_addr.parse::<SocketAddr>() {
+                                                    g.turn_permission_target = Some(sa);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let Ok(mut g) = shared.lock() {
+                        g.supabase_connected = true;
+                        g.supabase_latency_ms = Some(rtt);
+                        g.supabase_error = None;
+                    }
+                    (wake)();
+                }
+                Ok((code, body)) => {
+                    if let Ok(mut g) = shared.lock() {
+                        g.supabase_connected = false;
+                        g.supabase_error = Some(format!(
+                            "HTTP {code}: {}",
+                            body.chars().take(120).collect::<String>()
+                        ));
                     }
                 }
-                g.server_resolved_addr.map(|srv_sa| {
-                    let pkt = encode_packet(&SpeakePacket::ServerRegister {
-                        tag: g.persist.user_tag.clone(),
-                        name: g.persist.display_name.clone(),
-                        lan_addr: format!("{}:{}", g.local_ip, g.bound_port),
-                        ts_ms: unix_ms_now(),
-                    });
-                    (srv_sa, pkt)
-                })
+                Err(e) => {
+                    if let Ok(mut g) = shared.lock() {
+                        g.supabase_connected = false;
+                        g.supabase_error = Some(e);
+                    }
+                }
+            }
+        }
+
+        // 3. Poll incoming messages & call signals (every 1.2s)
+        if last_poll.elapsed() >= Duration::from_millis(1200) {
+            last_poll = Instant::now();
+            let (last_msg_id, last_sig_id) = shared
+                .lock()
+                .map(|g| (g.persist.last_msg_id, g.persist.last_sig_id))
+                .unwrap_or((0, 0));
+            let enc_tag = url_encode_component(&my_tag);
+
+            // Messages
+            let msg_url = format!(
+                "{base_url}/rest/v1/speake_messages?to_tag=eq.{enc_tag}&id=gt.{last_msg_id}&order=id.asc&limit=50"
+            );
+            if let Ok((200..=299, m_json)) = win_http::request("GET", &msg_url, &headers, None) {
+                if let Ok(msgs) = serde_json::from_str::<Vec<SupaMsgRow>>(&m_json) {
+                    if !msgs.is_empty() {
+                        if let Ok(mut g) = shared.lock() {
+                            for m in msgs {
+                                if m.id > g.persist.last_msg_id {
+                                    g.persist.last_msg_id = m.id;
+                                }
+                                let fid = upsert_cloud_friend(
+                                    &mut g,
+                                    &m.from_tag,
+                                    &m.from_name,
+                                    "",
+                                    unix_ms_now() as i64,
+                                    true,
+                                );
+                                if let Some(f) = g.persist.friends.iter_mut().find(|f| f.id == fid)
+                                {
+                                    f.messages.push(ChatMessage {
+                                        id: m.id as u64,
+                                        outgoing: false,
+                                        sender: f.name.clone(),
+                                        text: m.body,
+                                        timestamp: current_hhmm(),
+                                        delivered: true,
+                                    });
+                                    if f.messages.len() > 250 {
+                                        let drop_n = f.messages.len() - 250;
+                                        f.messages.drain(0..drop_n);
+                                    }
+                                    f.unread = f.unread.saturating_add(1);
+                                }
+                            }
+                            let _ = g.persist.save();
+                        }
+                        (wake)();
+                    }
+                }
+            }
+
+            // Signals
+            let sig_url = format!(
+                "{base_url}/rest/v1/speake_signals?to_tag=eq.{enc_tag}&id=gt.{last_sig_id}&order=id.asc&limit=30"
+            );
+            if let Ok((200..=299, s_json)) = win_http::request("GET", &sig_url, &headers, None) {
+                if let Ok(sigs) = serde_json::from_str::<Vec<SupaSignalRow>>(&s_json) {
+                    if !sigs.is_empty() {
+                        if let Ok(mut g) = shared.lock() {
+                            for s in sigs {
+                                if s.id > g.persist.last_sig_id {
+                                    g.persist.last_sig_id = s.id;
+                                }
+                                let fid = upsert_cloud_friend(
+                                    &mut g,
+                                    &s.from_tag,
+                                    &s.from_name,
+                                    &s.relay_addr,
+                                    unix_ms_now() as i64,
+                                    true,
+                                );
+                                match s.kind.as_str() {
+                                    "CALL_RING" => {
+                                        if matches!(g.call_state, CallState::Idle) {
+                                            let fname = g
+                                                .persist
+                                                .friends
+                                                .iter()
+                                                .find(|f| f.id == fid)
+                                                .map(|f| f.name.clone())
+                                                .unwrap_or_else(|| s.from_name.clone());
+                                            g.call_state = CallState::IncomingRing {
+                                                friend_id: fid,
+                                                friend_name: fname,
+                                                from_tag: s.from_tag,
+                                                relay_addr: s.relay_addr,
+                                            };
+                                        }
+                                    }
+                                    "CALL_ACCEPT" => {
+                                        if let CallState::OutgoingRing { friend_id } =
+                                            g.call_state.clone()
+                                        {
+                                            if friend_id == fid {
+                                                let peer_relay = if !s.relay_addr.is_empty() {
+                                                    s.relay_addr.clone()
+                                                } else {
+                                                    g.persist
+                                                        .friends
+                                                        .iter()
+                                                        .find(|f| f.id == fid)
+                                                        .map(|f| f.relay_addr.clone())
+                                                        .unwrap_or_default()
+                                                };
+                                                if let Ok(sa) = peer_relay.parse::<SocketAddr>() {
+                                                    g.turn_permission_target = Some(sa);
+                                                }
+                                                g.playback_queue.clear();
+                                                if g.persist.voice_cfg.call_sounds {
+                                                    let sr =
+                                                        g.persist.voice_cfg.quality.sample_rate();
+                                                    push_chime(
+                                                        &mut g.playback_queue,
+                                                        sr,
+                                                        523.25,
+                                                        659.25,
+                                                    );
+                                                }
+                                                g.call_state = CallState::Active {
+                                                    friend_id: fid,
+                                                    friend_name: s.from_name,
+                                                    peer_tag: s.from_tag,
+                                                    peer_relay_addr: peer_relay,
+                                                    started_at: Instant::now(),
+                                                };
+                                            }
+                                        }
+                                    }
+                                    "CALL_HANGUP" => {
+                                        let matching = match &g.call_state {
+                                            CallState::Active { peer_tag, .. } => {
+                                                peer_tag.eq_ignore_ascii_case(&s.from_tag)
+                                            }
+                                            CallState::IncomingRing { from_tag, .. } => {
+                                                from_tag.eq_ignore_ascii_case(&s.from_tag)
+                                            }
+                                            CallState::OutgoingRing { friend_id } => {
+                                                *friend_id == fid
+                                            }
+                                            CallState::Idle => false,
+                                        };
+                                        if matching {
+                                            g.call_state = CallState::Idle;
+                                            g.turn_permission_target = None;
+                                            g.remote_speaking = false;
+                                            g.remote_level_db = -60.0;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            let _ = g.persist.save();
+                        }
+                        (wake)();
+                    }
+                }
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+// ============================================================================
+// RFC 5766 WebRTC TURN Voice Relay Loop (100% Cloud Voice — Zero P2P)
+// ============================================================================
+
+fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>) {
+    let mut sock: Option<UdpSocket> = None;
+    let mut turn_sa: Option<SocketAddr> = None;
+    let mut realm = String::new();
+    let mut nonce = String::new();
+    let mut relayed_addr: Option<SocketAddr> = None;
+    let mut last_alloc_try = Instant::now() - Duration::from_secs(30);
+    let mut last_refresh = Instant::now();
+    let mut last_perm_addr: Option<SocketAddr> = None;
+    let mut last_perm_sent = Instant::now() - Duration::from_secs(300);
+    let mut prev_gen = 0u64;
+    let mut recv_buf = [0u8; 4096];
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        let (cfg, cur_gen, perm_target) = if let Ok(g) = shared.lock() {
+            (
+                g.persist.cloud_cfg.clone(),
+                g.turn_reconnect_gen,
+                g.turn_permission_target,
+            )
+        } else {
+            break;
+        };
+
+        if cur_gen != prev_gen {
+            prev_gen = cur_gen;
+            turn_sa = if cfg.is_turn_configured() {
+                cfg.turn_server
+                    .trim()
+                    .to_socket_addrs()
+                    .ok()
+                    .and_then(|mut it| it.find(|a| a.is_ipv4()))
             } else {
                 None
             };
-            if let Some((srv_sa, pkt)) = reg_info {
-                let _ = sock.send_to(&pkt, srv_sa);
-            }
-        }
+            sock = UdpSocket::bind("0.0.0.0:0").ok().inspect(|s| {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(12)));
+            });
+            realm.clear();
+            nonce.clear();
+            relayed_addr = None;
+            last_alloc_try = Instant::now() - Duration::from_secs(30);
+            last_perm_addr = None;
 
-        // 1. Periodic Friend Ping, Offline Sweep & Automatic Relay Failover (every 3s)
-        if last_ping_sweep.elapsed() >= Duration::from_secs(3) {
-            last_ping_sweep = Instant::now();
-            if let Ok(mut g) = shared.lock() {
-                let my_name = g.persist.display_name.clone();
-                let my_tag = g.persist.user_tag.clone();
-                let srv_sa_opt = if g.server_online {
-                    g.server_resolved_addr
-                } else {
-                    None
-                };
-                let ts_ms = unix_ms_now();
-                let ping_pkt = SpeakePacket::Ping {
-                    ts_ms,
-                    name: my_name,
-                };
-                let fids: Vec<String> = g.persist.friends.iter().map(|f| f.id.clone()).collect();
-                for fid in fids {
-                    let (offline_or_empty, tag_opt, sa_opt, should_relay) = {
-                        let Some(f) = g.persist.friends.iter_mut().find(|f| f.id == fid) else {
-                            continue;
-                        };
-                        if let Some(ls) = f.last_seen {
-                            if ls.elapsed() > Duration::from_secs(10) {
-                                f.online = false;
-                                f.ping_ms = None;
-                                // If direct P2P timed out and friend has tag + server online, enable relay failover
-                                if f.tag.is_some() && srv_sa_opt.is_some() {
-                                    f.via_relay = true;
-                                }
-                            }
-                        }
-                        let off = !f.online || f.address.is_empty();
-                        (off, f.tag.clone(), f.address.parse::<SocketAddr>().ok(), f.via_relay)
-                    };
-                    if offline_or_empty {
-                        if let (Some(target_tag), Some(srv_sa)) = (tag_opt, srv_sa_opt) {
-                            let res = encode_packet(&SpeakePacket::ServerResolve {
-                                requester_tag: my_tag.clone(),
-                                target_tag,
-                            });
-                            g.outgoing_udp.push_back((srv_sa, res));
-                        }
-                    }
-                    if let Some(sa) = sa_opt {
-                        g.outgoing_udp.push_back((sa, encode_packet(&ping_pkt)));
-                    }
-                    if should_relay {
-                        send_to_friend_inner(&mut g, &fid, &ping_pkt);
-                    }
+            if cfg.is_turn_configured() && turn_sa.is_none() {
+                if let Ok(mut g) = shared.lock() {
+                    g.turn_ready = false;
+                    g.turn_relay_addr = None;
+                    g.turn_status = "Host TURN inválido / DNS falhou".into();
                 }
             }
         }
 
-        // 2. Drain queued outgoing UDP packets
+        let (Some(ref udp), Some(srv_sa)) = (&sock, turn_sa) else {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        };
+
+        // 1. Allocate TURN relay if needed
+        if relayed_addr.is_none() && last_alloc_try.elapsed() >= Duration::from_secs(3) {
+            last_alloc_try = Instant::now();
+            let mut tx = [0u8; 12];
+            tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+            tx[8..12].copy_from_slice(b"TRNA");
+            let creds = if !realm.is_empty() && !nonce.is_empty() {
+                Some((
+                    cfg.turn_username.as_str(),
+                    cfg.turn_credential.as_str(),
+                    realm.as_str(),
+                    nonce.as_str(),
+                ))
+            } else {
+                None
+            };
+            let req = build_turn_allocate_request(tx, creds);
+            let _ = udp.send_to(&req, srv_sa);
+        }
+
+        // 2. Refresh TURN allocation every 240s
+        if relayed_addr.is_some()
+            && !realm.is_empty()
+            && !nonce.is_empty()
+            && last_refresh.elapsed() >= Duration::from_secs(240)
+        {
+            last_refresh = Instant::now();
+            let mut tx = [0u8; 12];
+            tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+            tx[8..12].copy_from_slice(b"TRNR");
+            let req = build_turn_refresh_request(
+                tx,
+                &cfg.turn_username,
+                &cfg.turn_credential,
+                &realm,
+                &nonce,
+            );
+            let _ = udp.send_to(&req, srv_sa);
+        }
+
+        // 3. CreatePermission whenever active call peer relay address changes or every 200s
+        if let Some(peer_sa) = perm_target {
+            if relayed_addr.is_some()
+                && !realm.is_empty()
+                && !nonce.is_empty()
+                && (last_perm_addr != Some(peer_sa)
+                    || last_perm_sent.elapsed() >= Duration::from_secs(200))
+            {
+                last_perm_addr = Some(peer_sa);
+                last_perm_sent = Instant::now();
+                let mut tx = [0u8; 12];
+                tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                tx[8..12].copy_from_slice(b"TRNP");
+                let req = build_turn_create_permission(
+                    tx,
+                    peer_sa,
+                    &cfg.turn_username,
+                    &cfg.turn_credential,
+                    &realm,
+                    &nonce,
+                );
+                let _ = udp.send_to(&req, srv_sa);
+            }
+        } else {
+            last_perm_addr = None;
+        }
+
+        // 4. Send queued outgoing ADPCM voice frames wrapped in TURN Send Indication
         loop {
-            let next_pkt = shared.lock().ok().and_then(|mut g| g.outgoing_udp.pop_front());
-            let Some((sa, bytes)) = next_pkt else {
+            let next_payload = shared
+                .lock()
+                .ok()
+                .and_then(|mut g| g.outgoing_voice_turn.pop_front());
+            let Some(voice_payload) = next_payload else {
                 break;
             };
-            if sock.send_to(&bytes, sa).is_ok() {
-                if let Ok(mut g) = shared.lock() {
-                    g.packets_sent = g.packets_sent.saturating_add(1);
+            if let (Some(_rel), Some(peer_sa)) = (relayed_addr, perm_target) {
+                let mut tx = [0u8; 12];
+                tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                tx[8..12].copy_from_slice(b"TRNS");
+                if let Some(ind) = build_turn_send_indication(tx, peer_sa, &voice_payload) {
+                    if udp.send_to(&ind, srv_sa).is_ok() {
+                        if let Ok(mut g) = shared.lock() {
+                            g.packets_sent = g.packets_sent.saturating_add(1);
+                        }
+                    }
                 }
             }
         }
 
-        // 3. Receive incoming UDP packets (20ms read timeout)
-        if let Ok((n, src)) = sock.recv_from(&mut recv_buf) {
-            let slice = &recv_buf[..n];
-            // Check STUN binding response first
-            if let Some(ext_addr) = parse_stun_binding_response(slice) {
-                if let Ok(mut g) = shared.lock() {
-                    g.public_address = Some(ext_addr.to_string());
-                    g.stun_status = "NAT Atravessável (STUN OK)".into();
-                }
-                (wake)();
-                continue;
-            }
-
-            let Some(pkt) = decode_packet(slice) else {
-                continue;
-            };
-            let mut should_wake = false;
-
-            if let Ok(mut g) = shared.lock() {
-                g.packets_recv = g.packets_recv.saturating_add(1);
-                match pkt {
-                    SpeakePacket::ServerRegisterAck { public_addr, ts_ms } => {
-                        let rtt = unix_ms_now().saturating_sub(ts_ms).min(9999) as u32;
-                        g.server_online = true;
-                        g.server_ping_ms = Some(rtt);
-                        g.server_last_ack = Some(Instant::now());
-                        if !public_addr.trim().is_empty() && g.public_address.is_none() {
-                            g.public_address = Some(public_addr);
-                            g.stun_status = "IP Público via Servidor Speake".into();
-                        }
-                        should_wake = true;
-                    }
-                    SpeakePacket::ServerPeerInfo {
-                        target_tag,
-                        name,
-                        public_addr,
-                        lan_addr,
+        // 5. Receive TURN responses & Data Indications (12ms timeout)
+        if let Ok((n, _)) = udp.recv_from(&mut recv_buf) {
+            if let Some(msg) = parse_turn_message(&recv_buf[..n]) {
+                match msg {
+                    TurnMessage::AuthChallenge {
+                        realm: r,
+                        nonce: nc,
                     } => {
-                        let best = pick_best_peer_addr(
-                            g.public_address.as_deref(),
-                            &public_addr,
-                            &lan_addr,
+                        realm = r;
+                        nonce = nc;
+                        let mut tx = [0u8; 12];
+                        tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                        tx[8..12].copy_from_slice(b"TRNA");
+                        let req = build_turn_allocate_request(
+                            tx,
+                            Some((&cfg.turn_username, &cfg.turn_credential, &realm, &nonce)),
                         );
-                        let ping_pkt = encode_packet(&SpeakePacket::Ping {
-                            ts_ms: unix_ms_now(),
-                            name: g.persist.display_name.clone(),
-                        });
-                        if let Some(f) = g.persist.friends.iter_mut().find(|f| {
-                            f.tag
-                                .as_deref()
-                                .map(|t| t.eq_ignore_ascii_case(&target_tag))
-                                .unwrap_or(false)
-                        }) {
-                            if !best.is_empty() {
-                                f.address = best.clone();
-                            }
-                            if f.name.is_empty() && !name.is_empty() {
-                                f.name = name;
-                            }
-                            let _ = g.persist.save();
-                        }
-                        if let Ok(sa) = best.parse::<SocketAddr>() {
-                            // 3-packet UDP hole-punch burst
-                            for _ in 0..3 {
-                                g.outgoing_udp.push_back((sa, ping_pkt.clone()));
-                            }
+                        let _ = udp.send_to(&req, srv_sa);
+                    }
+                    TurnMessage::AllocateOk { relayed_addr: rel } => {
+                        relayed_addr = Some(rel);
+                        last_refresh = Instant::now();
+                        if let Ok(mut g) = shared.lock() {
+                            g.turn_ready = true;
+                            g.turn_relay_addr = Some(rel.to_string());
+                            g.turn_status = format!("Relay TURN Ativo ({rel})");
                         }
                     }
-                    SpeakePacket::ServerPunchNotify {
-                        from_tag,
-                        from_name,
-                        public_addr,
-                        lan_addr,
-                    } => {
-                        let best = pick_best_peer_addr(
-                            g.public_address.as_deref(),
-                            &public_addr,
-                            &lan_addr,
-                        );
-                        if !best.is_empty() {
-                            if let Some(f) = g.persist.friends.iter_mut().find(|f| {
-                                f.tag
-                                    .as_deref()
-                                    .map(|t| t.eq_ignore_ascii_case(&from_tag))
-                                    .unwrap_or(false)
-                            }) {
-                                f.address = best.clone();
-                            } else {
-                                let new_id = format!(
-                                    "f_{}",
-                                    unix_ms_now().saturating_add(g.persist.friends.len() as u64 + 1)
-                                );
-                                g.persist.friends.push(SpeakeFriend {
-                                    id: new_id,
-                                    name: if from_name.is_empty() {
-                                        from_tag.clone()
-                                    } else {
-                                        from_name
-                                    },
-                                    address: best.clone(),
-                                    tag: Some(from_tag),
-                                    volume_pct: 100.0,
-                                    messages: Vec::new(),
-                                    unread: 0,
-                                    online: false,
-                                    via_relay: false,
-                                    ping_ms: None,
-                                    last_seen: None,
-                                });
-                            }
-                            let _ = g.persist.save();
-                            if let Ok(sa) = best.parse::<SocketAddr>() {
-                                let ping_pkt = encode_packet(&SpeakePacket::Ping {
-                                    ts_ms: unix_ms_now(),
-                                    name: g.persist.display_name.clone(),
-                                });
-                                for _ in 0..3 {
-                                    g.outgoing_udp.push_back((sa, ping_pkt.clone()));
+                    TurnMessage::DataIndication { peer_addr: _, data } => {
+                        if let Some((_seq, sr_khz, count, adpcm)) = decode_voice_payload(&data) {
+                            if let Ok(mut g) = shared.lock() {
+                                g.packets_recv = g.packets_recv.saturating_add(1);
+                                if matches!(g.call_state, CallState::Active { .. })
+                                    && g.playback_queue.len() < 48
+                                {
+                                    let sr = (sr_khz as u32 * 1000).clamp(8_000, 48_000);
+                                    let samples = decode_adpcm(adpcm, count as usize);
+                                    if !samples.is_empty() {
+                                        g.playback_queue.push_back(PlaybackFrame {
+                                            sample_rate: sr,
+                                            samples,
+                                            chime: false,
+                                        });
+                                    }
                                 }
                             }
                         }
                     }
-                    SpeakePacket::ServerRelayRecv { from_tag, payload } => {
-                        if let Some(inner) = decode_packet(&payload) {
-                            handle_peer_packet(&mut g, src, inner, Some(&from_tag), &mut should_wake);
-                        }
-                    }
-                    other => {
-                        handle_peer_packet(&mut g, src, other, None, &mut should_wake);
-                    }
+                    TurnMessage::Other => {}
                 }
-            }
-            if should_wake {
-                (wake)();
             }
         }
     }
@@ -2606,7 +2886,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                     continue;
                 }
 
-                let frame_samples = (desired_sr / 50) as usize; // 20ms mono PCM
+                let frame_samples = (desired_sr / 50) as usize;
                 let mut buffers = Vec::with_capacity(4);
                 let mut headers = Vec::with_capacity(4);
                 for _ in 0..4 {
@@ -2675,20 +2955,17 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                                     });
                                 }
 
-                                if is_active_call && stats.transmitting {
-                                    if let CallState::Active { friend_id, .. } = g.call_state.clone()
-                                    {
-                                        let seq = g.voice_seq;
-                                        g.voice_seq = g.voice_seq.wrapping_add(1);
-                                        let adpcm = encode_adpcm(&frame);
-                                        let vpkt = SpeakePacket::VoiceFrame {
-                                            seq,
-                                            sample_rate_khz: (cap.sample_rate / 1000) as u8,
-                                            sample_count: frame.len() as u16,
-                                            adpcm,
-                                        };
-                                        send_to_friend_inner(&mut g, &friend_id, &vpkt);
-                                    }
+                                if is_active_call && stats.transmitting && g.outgoing_voice_turn.len() < 48 {
+                                    let seq = g.voice_seq;
+                                    g.voice_seq = g.voice_seq.wrapping_add(1);
+                                    let adpcm = encode_adpcm(&frame);
+                                    let payload = encode_voice_payload(
+                                        seq,
+                                        (cap.sample_rate / 1000) as u8,
+                                        frame.len() as u16,
+                                        &adpcm,
+                                    );
+                                    g.outgoing_voice_turn.push_back(payload);
                                 }
                             }
                         }
@@ -2787,7 +3064,6 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
         }
         let target_jitter_frames = (cfg.jitter_buffer_ms / 20).clamp(1, 6) as usize;
         if !jitter_primed && queue_len > 0 && queue_len < target_jitter_frames {
-            // Wait up to jitter_buffer_ms before draining first talkspurt frame unless queue holds a chime
             let has_chime = shared
                 .lock()
                 .ok()
@@ -2878,7 +3154,6 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
 
         if let Some(ref mut out) = open_out {
             unsafe {
-                // Find a finished/unused ring slot
                 let mut slot = None;
                 for attempt in 0..4 {
                     for idx in 0..out.headers.len() {
@@ -2968,6 +3243,10 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
 mod tests {
     use super::*;
 
+    fn to_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     #[test]
     fn adpcm_round_trip_preserves_sine_wave() {
         let mut src = Vec::with_capacity(480);
@@ -2976,7 +3255,7 @@ mod tests {
             src.push((phase.sin() * 14_000.0) as i16);
         }
         let enc = encode_adpcm(&src);
-        assert!(enc.len() < src.len()); // ~4x smaller than PCM16
+        assert!(enc.len() < src.len());
         let dec = decode_adpcm(&enc, src.len());
         assert_eq!(dec.len(), src.len());
         let avg_err: f64 = src
@@ -2996,11 +3275,10 @@ mod tests {
             high_pass_filter: false,
             echo_cancellation: false,
             auto_gain_control: false,
-            vad_threshold_db: -60.0, // Keep gate open so we measure suppressor gain directly
+            vad_threshold_db: -60.0,
             ..Default::default()
         };
 
-        // Feed steady low-level fan hum frames so noise floor converges and attenuates
         let mut last_stats = None;
         let mut last_rms = 0.0_f32;
         for _ in 0..35 {
@@ -3031,31 +3309,11 @@ mod tests {
 
         let mut frame = vec![0i16; 480];
         for _ in 0..20 {
-            frame.fill(8000); // Pure DC offset
+            frame.fill(8000);
             dsp.process_frame(&mut frame, &cfg, 0.0, false);
         }
         let max_residual = frame.iter().map(|x| x.abs()).max().unwrap_or(0);
         assert!(max_residual < 400, "Expected HPF to settle DC offset near 0, got {max_residual}");
-    }
-
-    #[test]
-    fn speake_packet_round_trip_chat_and_voice() {
-        let chat = SpeakePacket::Chat {
-            msg_id: 99_123,
-            name: "Bruno".into(),
-            text: "Bora CS2!".into(),
-        };
-        let bytes = encode_packet(&chat);
-        assert_eq!(decode_packet(&bytes), Some(chat));
-
-        let voice = SpeakePacket::VoiceFrame {
-            seq: 42,
-            sample_rate_khz: 24,
-            sample_count: 480,
-            adpcm: vec![1, 2, 3, 4, 5],
-        };
-        let vbytes = encode_packet(&voice);
-        assert_eq!(decode_packet(&vbytes), Some(voice));
     }
 
     #[test]
@@ -3067,83 +3325,51 @@ mod tests {
     }
 
     #[test]
-    fn stun_xor_mapped_address_parses_ipv4_and_port() {
-        let req = build_stun_binding_request(*b"123456789012");
-        assert_eq!(&req[0..2], &[0x00, 0x01]);
-        assert_eq!(&req[4..8], &[0x21, 0x12, 0xA4, 0x42]);
-
-        // Synthetic STUN Binding Success Response with XOR-MAPPED-ADDRESS (203.0.113.45:51234)
-        let mut resp = Vec::new();
-        resp.extend_from_slice(&[0x01, 0x01]); // Binding Response
-        resp.extend_from_slice(&12u16.to_be_bytes()); // Body length = 12 bytes
-        resp.extend_from_slice(&[0x21, 0x12, 0xA4, 0x42]); // Cookie
-        resp.extend_from_slice(b"123456789012"); // Tx ID
-        resp.extend_from_slice(&0x0020u16.to_be_bytes()); // XOR-MAPPED-ADDRESS
-        resp.extend_from_slice(&8u16.to_be_bytes()); // Attr len = 8
-        resp.push(0x00);
-        resp.push(0x01); // IPv4
-        let xport = 51234u16 ^ 0x2112;
-        resp.extend_from_slice(&xport.to_be_bytes());
-        resp.extend_from_slice(&[203 ^ 0x21, 0 ^ 0x12, 113 ^ 0xA4, 45 ^ 0x42]);
-
-        let parsed = parse_stun_binding_response(&resp).expect("STUN parse");
-        assert_eq!(parsed, "203.0.113.45:51234".parse::<SocketAddr>().unwrap());
+    fn md5_and_hmac_sha1_match_rfc_vectors() {
+        // RFC 1321 MD5("abc")
+        assert_eq!(to_hex(&md5_digest(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
+        // FIPS 180-1 SHA-1("abc")
+        assert_eq!(
+            to_hex(&sha1_digest(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        // RFC 2202 HMAC-SHA1("Jefe", "what do ya want for nothing?")
+        assert_eq!(
+            to_hex(&hmac_sha1(b"Jefe", b"what do ya want for nothing?")),
+            "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+        );
     }
 
     #[test]
-    fn speake_relay_and_signaling_packets_round_trip() {
-        let reg = SpeakePacket::ServerRegister {
-            tag: "Bruno#4821".into(),
-            name: "Bruno".into(),
-            lan_addr: "192.168.1.50:47890".into(),
-            ts_ms: 123_456,
-        };
-        assert_eq!(decode_packet(&encode_packet(&reg)), Some(reg));
-
-        let ack = SpeakePacket::ServerRegisterAck {
-            public_addr: "200.1.2.3:51234".into(),
-            ts_ms: 123_456,
-        };
-        assert_eq!(decode_packet(&encode_packet(&ack)), Some(ack));
-
-        let res = SpeakePacket::ServerResolve {
-            requester_tag: "Bruno#4821".into(),
-            target_tag: "Gabriel#7392".into(),
-        };
-        assert_eq!(decode_packet(&encode_packet(&res)), Some(res));
-
-        let peer = SpeakePacket::ServerPeerInfo {
-            target_tag: "Gabriel#7392".into(),
-            name: "Gabriel".into(),
-            public_addr: "189.2.3.4:47890".into(),
-            lan_addr: "192.168.0.12:47890".into(),
-        };
-        assert_eq!(decode_packet(&encode_packet(&peer)), Some(peer));
-
-        let relay = SpeakePacket::ServerRelaySend {
-            from_tag: "Bruno#4821".into(),
-            target_tag: "Gabriel#7392".into(),
-            payload: vec![1, 2, 3, 4],
-        };
-        assert_eq!(decode_packet(&encode_packet(&relay)), Some(relay));
+    fn turn_send_and_data_indication_round_trip() {
+        let peer: SocketAddr = "203.0.113.15:40000".parse().unwrap();
+        let voice = encode_voice_payload(77, 24, 480, &[10, 20, 30, 40]);
+        let mut ind = build_turn_send_indication(*b"TRN_TEST_123", peer, &voice).unwrap();
+        // Flip Send Indication (0x0016) to Data Indication (0x0017) as TURN server would
+        ind[0] = 0x00;
+        ind[1] = 0x17;
+        let parsed = parse_turn_message(&ind).unwrap();
+        match parsed {
+            TurnMessage::DataIndication { peer_addr, data } => {
+                assert_eq!(peer_addr, peer);
+                let (seq, sr_khz, cnt, adpcm) = decode_voice_payload(&data).unwrap();
+                assert_eq!(seq, 77);
+                assert_eq!(sr_khz, 24);
+                assert_eq!(cnt, 480);
+                assert_eq!(adpcm, &[10, 20, 30, 40]);
+            }
+            other => panic!("Unexpected TURN message: {other:?}"),
+        }
     }
 
     #[test]
-    fn parse_invite_code_and_discord_tag() {
-        let (n1, t1, a1) =
-            parse_friend_input("", "speake://Gabriel#7392@200.10.20.30:51234").unwrap();
-        assert_eq!(n1, "Gabriel");
-        assert_eq!(t1.as_deref(), Some("Gabriel#7392"));
-        assert_eq!(a1, "200.10.20.30:51234");
-
-        let (n2, t2, a2) = parse_friend_input("", "Lucas#1024").unwrap();
-        assert_eq!(n2, "Lucas");
-        assert_eq!(t2.as_deref(), Some("Lucas#1024"));
-        assert_eq!(a2, "");
-
-        let (n3, t3, a3) = parse_friend_input("Leo", "192.168.1.90").unwrap();
-        assert_eq!(n3, "Leo");
-        assert_eq!(t3, None);
-        assert_eq!(a3, "192.168.1.90:47890");
+    fn parse_discord_tag_only_rejects_raw_ip() {
+        assert_eq!(
+            parse_discord_tag("", "Gabriel#7392").unwrap(),
+            ("Gabriel".into(), "Gabriel#7392".into())
+        );
+        assert!(parse_discord_tag("Leo", "192.168.1.10:47890").is_err());
+        assert!(parse_discord_tag("Leo", "192.168.1.10").is_err());
+        assert!(parse_discord_tag("Leo", "SemTag").is_err());
     }
 }
