@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GpuBackend {
@@ -555,6 +555,29 @@ pub struct AdlAdapterInfo {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Default)]
+pub struct AdlOdnPerformanceStatus {
+    pub core_clock: i32,
+    pub memory_clock: i32,
+    pub dcef_clock: i32,
+    pub gfx_clock: i32,
+    pub uvd_clock: i32,
+    pub vce_clock: i32,
+    pub gpu_activity_percent: i32,
+    pub cur_core_perf_level: i32,
+    pub cur_mem_perf_level: i32,
+    pub cur_dcef_perf_level: i32,
+    pub cur_gfx_perf_level: i32,
+    pub cur_uvd_perf_level: i32,
+    pub cur_vce_perf_level: i32,
+    pub cur_bus_speed: i32,
+    pub cur_bus_lanes: i32,
+    pub max_bus_lanes: i32,
+    pub vddc: i32,
+    pub vddci: i32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
 pub struct AdlOdnPowerLimitSetting {
     pub mode: i32,
     pub tdp_limit: i32,
@@ -612,6 +635,8 @@ struct EngineInner {
     nvapi: Option<NvApi>,
     #[cfg(windows)]
     adl: Option<AdlApi>,
+    #[cfg(windows)]
+    pdh: Mutex<Option<win_ffi::PdhGpuMonitor>>,
     gpus: Vec<GpuSlot>,
 }
 
@@ -817,6 +842,8 @@ mod win_ffi {
         >,
         pub odn_temp_get:
             Option<unsafe extern "C" fn(*mut c_void, i32, i32, *mut i32) -> i32>,
+        pub odn_perf_status:
+            Option<unsafe extern "C" fn(*mut c_void, i32, *mut AdlOdnPerformanceStatus) -> i32>,
         pub odn_fan_get:
             Option<unsafe extern "C" fn(*mut c_void, i32, *mut AdlOdnFanControl) -> i32>,
         pub odn_fan_set:
@@ -833,6 +860,191 @@ mod win_ffi {
                 *mut AdlOd8CurrentSetting,
             ) -> i32,
         >,
+    }
+
+    /// Universal Windows PDH GPU Engine + Dedicated VRAM monitor (works on all AMD/Intel/NVIDIA GPUs)
+    pub struct PdhGpuMonitor {
+        lib: HModule,
+        query: *mut c_void,
+        counter_gpu_util: *mut c_void,
+        counter_vram_used: *mut c_void,
+        collect_fn: unsafe extern "system" fn(*mut c_void) -> i32,
+        get_array_fn:
+            unsafe extern "system" fn(*mut c_void, u32, *mut u32, *mut u32, *mut u8) -> i32,
+        close_fn: unsafe extern "system" fn(*mut c_void) -> i32,
+        collected_once: bool,
+    }
+
+    unsafe impl Send for PdhGpuMonitor {}
+
+    impl Drop for PdhGpuMonitor {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.query.is_null() {
+                    let _ = (self.close_fn)(self.query);
+                }
+                if !self.lib.is_null() {
+                    FreeLibrary(self.lib as _);
+                }
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct PdhFmtCounterValueItemW {
+        sz_name: *mut u16,
+        status: u32,
+        _pad: u32,
+        double_value: f64,
+    }
+
+    impl PdhGpuMonitor {
+        pub fn new() -> Option<Self> {
+            unsafe {
+                let lib = load_first(&["pdh.dll", r"C:\Windows\System32\pdh.dll"]);
+                if lib.is_null() {
+                    return None;
+                }
+                let open_fn: unsafe extern "system" fn(*const u16, usize, *mut *mut c_void) -> i32 =
+                    match sym(lib, b"PdhOpenQueryW\0") {
+                        Some(f) => f,
+                        None => {
+                            FreeLibrary(lib as _);
+                            return None;
+                        }
+                    };
+                let add_fn: unsafe extern "system" fn(
+                    *mut c_void,
+                    *const u16,
+                    usize,
+                    *mut *mut c_void,
+                ) -> i32 = match sym(lib, b"PdhAddEnglishCounterW\0") {
+                    Some(f) => f,
+                    None => {
+                        FreeLibrary(lib as _);
+                        return None;
+                    }
+                };
+                let collect_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
+                    match sym(lib, b"PdhCollectQueryData\0") {
+                        Some(f) => f,
+                        None => {
+                            FreeLibrary(lib as _);
+                            return None;
+                        }
+                    };
+                let get_array_fn: unsafe extern "system" fn(
+                    *mut c_void,
+                    u32,
+                    *mut u32,
+                    *mut u32,
+                    *mut u8,
+                ) -> i32 = match sym(lib, b"PdhGetFormattedCounterArrayW\0") {
+                    Some(f) => f,
+                    None => {
+                        FreeLibrary(lib as _);
+                        return None;
+                    }
+                };
+                let close_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
+                    match sym(lib, b"PdhCloseQuery\0") {
+                        Some(f) => f,
+                        None => {
+                            FreeLibrary(lib as _);
+                            return None;
+                        }
+                    };
+
+                let mut query: *mut c_void = std::ptr::null_mut();
+                if open_fn(std::ptr::null(), 0, &mut query) != 0 || query.is_null() {
+                    FreeLibrary(lib as _);
+                    return None;
+                }
+
+                let p_util = to_wide_null(r"\GPU Engine(*engtype_3D)\Utilization Percentage");
+                let mut c_util: *mut c_void = std::ptr::null_mut();
+                let _ = add_fn(query, p_util.as_ptr(), 0, &mut c_util);
+
+                let p_vram = to_wide_null(r"\GPU Adapter Memory(*)\Dedicated Usage");
+                let mut c_vram: *mut c_void = std::ptr::null_mut();
+                let _ = add_fn(query, p_vram.as_ptr(), 0, &mut c_vram);
+
+                let collected_once = collect_fn(query) == 0;
+
+                Some(Self {
+                    lib,
+                    query,
+                    counter_gpu_util: c_util,
+                    counter_vram_used: c_vram,
+                    collect_fn,
+                    get_array_fn,
+                    close_fn,
+                    collected_once,
+                })
+            }
+        }
+
+        pub fn sample(&mut self) -> (Option<u32>, Option<u64>) {
+            unsafe {
+                if (self.collect_fn)(self.query) != 0 {
+                    return (None, None);
+                }
+                if !self.collected_once {
+                    self.collected_once = true;
+                    return (None, None);
+                }
+                let util = self.sum_counter(self.counter_gpu_util).map(|s| s.round().clamp(0.0, 100.0) as u32);
+                let vram_mb = self
+                    .sum_counter(self.counter_vram_used)
+                    .map(|bytes| (bytes / (1024.0 * 1024.0)).round().max(0.0) as u64);
+                (util, vram_mb)
+            }
+        }
+
+        unsafe fn sum_counter(&self, counter: *mut c_void) -> Option<f64> {
+            if counter.is_null() {
+                return None;
+            }
+            const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+            const PDH_MORE_DATA: i32 = 0x8000_07D2u32 as i32;
+            let mut buf_size = 0u32;
+            let mut item_count = 0u32;
+            let rc = (self.get_array_fn)(
+                counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                std::ptr::null_mut(),
+            );
+            if rc != PDH_MORE_DATA || buf_size == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; buf_size as usize];
+            if (self.get_array_fn)(
+                counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                buf.as_mut_ptr(),
+            ) != 0
+            {
+                return None;
+            }
+            let items = std::slice::from_raw_parts(
+                buf.as_ptr() as *const PdhFmtCounterValueItemW,
+                item_count as usize,
+            );
+            let mut sum = 0.0_f64;
+            let mut valid = false;
+            for item in items {
+                if item.status == 0 && item.double_value.is_finite() {
+                    sum += item.double_value;
+                    valid = true;
+                }
+            }
+            if valid { Some(sum) } else { None }
+        }
     }
 
     unsafe impl Send for AdlApi {}
@@ -1029,6 +1241,7 @@ mod win_ffi {
                 adapter_info_get: sym(lib, b"ADL2_Adapter_AdapterInfo_Get\0"),
                 pmlog_get: sym(lib, b"ADL2_New_QueryPMLogData_Get\0"),
                 odn_temp_get: sym(lib, b"ADL2_OverdriveN_Temperature_Get\0"),
+                odn_perf_status: sym(lib, b"ADL2_OverdriveN_PerformanceStatus_Get\0"),
                 odn_fan_get: sym(lib, b"ADL2_OverdriveN_FanControl_Get\0"),
                 odn_fan_set: sym(lib, b"ADL2_OverdriveN_FanControl_Set\0"),
                 odn_power_set: sym(lib, b"ADL2_OverdriveN_PowerLimit_Set\0"),
@@ -1300,6 +1513,7 @@ impl GpuTunerEngine {
                 nvml,
                 nvapi,
                 adl,
+                pdh: Mutex::new(win_ffi::PdhGpuMonitor::new()),
                 gpus,
             }),
         }
@@ -1476,6 +1690,43 @@ impl GpuTunerEngine {
                         let mut milli_c = 0i32;
                         if tf(adl.context, adp_idx, 1, &mut milli_c) == 0 {
                             t.temp_c = (milli_c / 1000).max(0) as u32;
+                        }
+                    }
+                }
+                if t.core_clock_mhz == 0 || t.gpu_load_pct == 0 {
+                    if let Some(ps_fn) = adl.odn_perf_status {
+                        let mut ps = AdlOdnPerformanceStatus::default();
+                        if ps_fn(adl.context, adp_idx, &mut ps) == 0 {
+                            if t.core_clock_mhz == 0 && ps.core_clock > 0 {
+                                t.core_clock_mhz = (ps.core_clock / 100) as u32;
+                            }
+                            if t.mem_clock_mhz == 0 && ps.memory_clock > 0 {
+                                t.mem_clock_mhz = (ps.memory_clock / 100) as u32;
+                            }
+                            if t.gpu_load_pct == 0 && ps.gpu_activity_percent >= 0 {
+                                t.gpu_load_pct = ps.gpu_activity_percent.clamp(0, 100) as u32;
+                            }
+                            if t.voltage_mv.is_none() && ps.vddc > 0 {
+                                t.voltage_mv = Some(ps.vddc as u32);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if t.gpu_load_pct == 0 || t.vram_used_mb == 0 {
+            if let Ok(mut pdh_guard) = self.inner.pdh.lock() {
+                if let Some(ref mut pdh) = *pdh_guard {
+                    let (pdh_util, pdh_vram) = pdh.sample();
+                    if t.gpu_load_pct == 0 {
+                        if let Some(u) = pdh_util {
+                            t.gpu_load_pct = u;
+                        }
+                    }
+                    if t.vram_used_mb == 0 {
+                        if let Some(mb) = pdh_vram {
+                            t.vram_used_mb = mb;
                         }
                     }
                 }

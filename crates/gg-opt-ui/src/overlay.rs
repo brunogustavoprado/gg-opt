@@ -264,17 +264,24 @@ pub fn draw_mangohud_contents(
                     });
 
                     if cfg.show_gpu {
-                        hud_row(
-                            ui,
-                            s,
-                            "GPU",
-                            MANGO_GPU,
-                            &format!("{gpu_load:>3}%  {gpu_temp:>2}°C  {gpu_pwr:>3.0}W"),
-                        );
+                        let mut g_parts = vec![format!("{gpu_load:>3}%")];
+                        if gpu_temp > 0 {
+                            g_parts.push(format!("{gpu_temp:>2}°C"));
+                        }
+                        if gpu_pwr > 0.5 {
+                            g_parts.push(format!("{gpu_pwr:>3.0}W"));
+                        }
+                        hud_row(ui, s, "GPU", MANGO_GPU, &g_parts.join("  "));
                     }
-                    if cfg.show_vram {
-                        let vram_txt = if vram_total_gb > 0.1 {
+                    if cfg.show_vram && (vram_total_gb > 0.1 || vram_used_gb > 0.05 || gpu_clk > 0) {
+                        let vram_txt = if vram_total_gb > 0.1 && gpu_clk > 0 {
                             format!("{vram_used_gb:.1}/{vram_total_gb:.0}G  {gpu_clk:>4}MHz")
+                        } else if vram_total_gb > 0.1 {
+                            format!("{vram_used_gb:.1}/{vram_total_gb:.0}G")
+                        } else if vram_used_gb > 0.05 && gpu_clk > 0 {
+                            format!("{vram_used_gb:.1}G  {gpu_clk:>4}MHz")
+                        } else if vram_used_gb > 0.05 {
+                            format!("{vram_used_gb:.1} GB usado")
                         } else {
                             format!("{gpu_clk:>4} MHz")
                         };

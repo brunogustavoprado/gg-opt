@@ -251,6 +251,10 @@ impl TelemetryService {
             let mut last_sent_fan_pct = u32::MAX;
             let mut last_sent_fan_mode: Option<FanControlMode> = None;
 
+            // Seed CPU GetSystemTimes baseline immediately so frame 1 never displays 0%
+            let _ = sample_cpu_usage(&mut prev_idle, &mut prev_kernel, &mut prev_user);
+            std::thread::sleep(Duration::from_millis(150));
+
             while !ctrl_bg.stop_flag.load(Ordering::Relaxed) {
                 let cpu_pct = sample_cpu_usage(&mut prev_idle, &mut prev_kernel, &mut prev_user);
                 let mem = get_memory_status();
