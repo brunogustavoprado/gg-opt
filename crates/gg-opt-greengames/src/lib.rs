@@ -897,27 +897,33 @@ impl GreenGamesService {
         (self.wake_cb)();
     }
 
-    /// Returns cached cover image bytes if available on disk; otherwise starts an async download.
-    pub fn ensure_cover_bytes(&self, game_id: &str, cover_url: &str) -> Option<Vec<u8>> {
-        let trimmed = cover_url.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
+    /// Returns cached cover image file path if available on disk; otherwise starts an async download
+    /// (using explicit `cover_url` first, or automatic Steam Store 600x900 cover lookup by `title`).
+    pub fn ensure_cover_path(
+        &self,
+        game_id: &str,
+        title: &str,
+        cover_url: &str,
+    ) -> Option<PathBuf> {
         let safe = slugify_id(game_id);
         let cache_file = covers_cache_dir().join(format!("{safe}.img"));
-        if let Ok(bytes) = fs::read(&cache_file) {
-            if !bytes.is_empty() {
-                return Some(bytes);
-            }
+        if fs::metadata(&cache_file)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+        {
+            return Some(cache_file);
         }
-        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+
+        let trimmed_url = cover_url.trim();
+        let trimmed_title = title.trim();
+        if trimmed_url.is_empty() && trimmed_title.len() < 2 {
             return None;
         }
 
         let should_spawn = if let Ok(mut g) = self.shared.lock() {
             if g.covers_failed.contains(game_id)
                 || g.covers_in_flight.contains(game_id)
-                || g.covers_in_flight.len() >= 4
+                || g.covers_in_flight.len() >= 3
             {
                 false
             } else {
@@ -932,21 +938,43 @@ impl GreenGamesService {
             let shared = Arc::clone(&self.shared);
             let wake = Arc::clone(&self.wake_cb);
             let gid = game_id.to_string();
-            let url = trimmed.to_string();
+            let url = trimmed_url.to_string();
+            let title_owned = trimmed_title.to_string();
             std::thread::spawn(move || {
-                let ok = match winhttp_download_bytes(&url, "Accept: image/*,*/*\r\n") {
-                    Ok((code, bytes))
-                        if (200..=299).contains(&code)
-                            && !bytes.is_empty()
-                            && bytes.len() <= 8 * 1024 * 1024 =>
+                let mut downloaded: Option<Vec<u8>> = None;
+
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    if let Ok((code, bytes)) =
+                        winhttp_download_bytes(&url, "Accept: image/*,*/*\r\n")
                     {
-                        let dir = covers_cache_dir();
-                        let _ = fs::create_dir_all(&dir);
-                        let target = dir.join(format!("{}.img", slugify_id(&gid)));
+                        if (200..=299).contains(&code)
+                            && bytes.len() <= 8 * 1024 * 1024
+                            && is_image_bytes(&bytes)
+                        {
+                            downloaded = Some(bytes);
+                        }
+                    }
+                }
+
+                if downloaded.is_none() && title_owned.len() >= 2 {
+                    downloaded = fetch_steam_cover_by_title(&title_owned);
+                }
+
+                let ok = if let Some(bytes) = downloaded {
+                    let dir = covers_cache_dir();
+                    let _ = fs::create_dir_all(&dir);
+                    let target = dir.join(format!("{}.img", slugify_id(&gid)));
+                    let tmp = dir.join(format!("{}.img.tmp", slugify_id(&gid)));
+                    if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, &target).is_ok() {
+                        true
+                    } else {
+                        let _ = fs::remove_file(&tmp);
                         fs::write(&target, &bytes).is_ok()
                     }
-                    _ => false,
+                } else {
+                    false
                 };
+
                 if let Ok(mut g) = shared.lock() {
                     g.covers_in_flight.remove(&gid);
                     if !ok {
@@ -961,6 +989,191 @@ impl GreenGamesService {
 
         None
     }
+}
+
+pub fn is_image_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    // JPEG
+    if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return true;
+    }
+    // PNG
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return true;
+    }
+    // WEBP
+    if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    // GIF / BMP
+    bytes.starts_with(b"GIF8") || bytes.starts_with(b"BM")
+}
+
+pub fn clean_title_for_cover_search(raw: &str) -> String {
+    // Remove [...] and (...) groups first
+    let mut no_brackets = String::with_capacity(raw.len());
+    let mut depth_sq = 0usize;
+    let mut depth_pa = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '[' => depth_sq += 1,
+            ']' => depth_sq = depth_sq.saturating_sub(1),
+            '(' => depth_pa += 1,
+            ')' => depth_pa = depth_pa.saturating_sub(1),
+            _ if depth_sq == 0 && depth_pa == 0 => no_brackets.push(ch),
+            _ => {}
+        }
+    }
+
+    // Cut at '+' (e.g. "+ All DLCs")
+    let base = no_brackets.split('+').next().unwrap_or(&no_brackets);
+    let normalized = base.replace('_', " ").replace('.', " ");
+
+    const STOP_TOKENS: &[&str] = &[
+        "repack",
+        "fitgirl",
+        "dodi",
+        "elamigos",
+        "empress",
+        "codex",
+        "skidrow",
+        "plaza",
+        "rune",
+        "tenoke",
+        "gog",
+        "portable",
+        "build",
+        "multi",
+        "multi2",
+        "multi5",
+        "multi10",
+        "multi12",
+        "multi14",
+        "dlc",
+        "dlcs",
+        "crack",
+        "online-fix",
+    ];
+
+    let mut kept = Vec::new();
+    for tok in normalized.split_whitespace() {
+        let low = tok.to_ascii_lowercase();
+        let is_version = (low.starts_with('v') && low.len() >= 2 && low.as_bytes()[1].is_ascii_digit())
+            || (low.starts_with("b1") && low.len() >= 6 && low[1..].chars().all(|c| c.is_ascii_digit()));
+        if is_version || STOP_TOKENS.contains(&low.as_str()) {
+            break;
+        }
+        kept.push(tok);
+    }
+
+    let cleaned = kept
+        .join(" ")
+        .trim_matches(|c: char| c == '-' || c == ':' || c == '|' || c.is_whitespace())
+        .to_string();
+
+    if cleaned.len() >= 2 {
+        cleaned
+    } else {
+        raw.trim().to_string()
+    }
+}
+
+fn url_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 12);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => {
+                out.push('%');
+                out.push(
+                    char::from_digit((b >> 4) as u32, 16)
+                        .unwrap_or('0')
+                        .to_ascii_uppercase(),
+                );
+                out.push(
+                    char::from_digit((b & 0x0F) as u32, 16)
+                        .unwrap_or('0')
+                        .to_ascii_uppercase(),
+                );
+            }
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct SteamSearchResp {
+    #[serde(default)]
+    items: Vec<SteamSearchItem>,
+}
+
+#[derive(Deserialize)]
+struct SteamSearchItem {
+    id: u64,
+    #[serde(default)]
+    tiny_image: String,
+}
+
+fn query_steam_store(term: &str) -> Option<SteamSearchItem> {
+    let encoded = url_encode_query(term);
+    let url = format!(
+        "https://store.steampowered.com/api/storesearch/?term={encoded}&l=english&cc=US"
+    );
+    let (status, bytes) =
+        winhttp_download_bytes(&url, "Accept: application/json,*/*\r\n").ok()?;
+    if !(200..=299).contains(&status) {
+        return None;
+    }
+    let parsed: SteamSearchResp = serde_json::from_slice(&bytes).ok()?;
+    parsed.items.into_iter().next()
+}
+
+fn fetch_steam_cover_by_title(title: &str) -> Option<Vec<u8>> {
+    let cleaned = clean_title_for_cover_search(title);
+    let mut item = query_steam_store(&cleaned);
+    if item.is_none() {
+        if let Some(short) = cleaned
+            .split(':')
+            .next()
+            .or_else(|| cleaned.split(" - ").next())
+            .map(|s| s.trim())
+            .filter(|s| s.len() >= 3 && *s != cleaned.as_str())
+        {
+            item = query_steam_store(short);
+        }
+    }
+    let item = item?;
+
+    let mut candidates = vec![
+        format!(
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg",
+            item.id
+        ),
+        format!(
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg",
+            item.id
+        ),
+    ];
+    if item.tiny_image.starts_with("https://") {
+        candidates.push(item.tiny_image);
+    }
+
+    for url in candidates {
+        if let Ok((code, bytes)) = winhttp_download_bytes(&url, "Accept: image/*,*/*\r\n") {
+            if (200..=299).contains(&code)
+                && bytes.len() <= 8 * 1024 * 1024
+                && is_image_bytes(&bytes)
+            {
+                return Some(bytes);
+            }
+        }
+    }
+    None
 }
 
 impl Drop for GreenGamesService {
@@ -1263,6 +1476,31 @@ mod tests {
         assert!(is_valid_magnet_or_torrent_url("https://example.com/game.torrent"));
         assert!(!is_valid_magnet_or_torrent_url("http://insecure.local/a.torrent"));
         assert!(!is_valid_magnet_or_torrent_url("ftp://bad/url"));
+    }
+
+    #[test]
+    fn clean_title_strips_versions_brackets_and_repack_tags() {
+        assert_eq!(
+            clean_title_for_cover_search("Cyberpunk 2077 v2.12 + Phantom Liberty [FitGirl Repack]"),
+            "Cyberpunk 2077"
+        );
+        assert_eq!(
+            clean_title_for_cover_search("ELDEN RING (2024) Build 12345"),
+            "ELDEN RING"
+        );
+        assert_eq!(
+            clean_title_for_cover_search("Hollow_Knight_GOG"),
+            "Hollow Knight"
+        );
+    }
+
+    #[test]
+    fn is_image_bytes_recognizes_jpeg_png_and_rejects_html() {
+        let jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1];
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        assert!(is_image_bytes(&jpg));
+        assert!(is_image_bytes(&png));
+        assert!(!is_image_bytes(b"<!DOCTYPE html><html>404</html>"));
     }
 
     #[test]

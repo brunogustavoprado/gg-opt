@@ -12,8 +12,8 @@ use egui::{
     Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use gg_opt_greengames::{
-    covers_cache_dir, slugify_id, DownloadProgress, DownloadState, GreenGameEntry,
-    GreenGamesService, GreenGamesSnapshot, InstalledGreenGame, SAMPLE_CATALOG_JSON,
+    DownloadProgress, DownloadState, GreenGameEntry, GreenGamesService, GreenGamesSnapshot,
+    InstalledGreenGame, SAMPLE_CATALOG_JSON,
 };
 use gg_opt_win32::game_scanner::{decode_cover_rgba, open_install_folder};
 use std::collections::{BTreeSet, HashMap};
@@ -69,30 +69,29 @@ impl GreenGamesUiState {
         }
     }
 
-    fn ensure_covers(&mut self, ctx: &egui::Context, service: &GreenGamesService, games: &[GreenGameEntry]) {
-        let mut decoded = 0usize;
-        for g in games {
-            if self.cover_textures.contains_key(&g.id) {
-                continue;
-            }
-            if g.cover_url.trim().is_empty() {
-                continue;
-            }
-            if service.ensure_cover_bytes(&g.id, &g.cover_url).is_some() {
-                let cache_path = covers_cache_dir().join(format!("{}.img", slugify_id(&g.id)));
-                let path_str = cache_path.to_string_lossy();
-                let tex = decode_cover_rgba(&path_str, 360, 500).map(|(w, h, rgba)| {
-                    let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                    ctx.load_texture(format!("gg_green_{}", g.id), img, TextureOptions::LINEAR)
-                });
-                self.cover_textures.insert(g.id.clone(), tex);
-                decoded += 1;
-                if decoded >= 2 {
-                    break;
-                }
-            }
+    fn ensure_cover_for_game(
+        &mut self,
+        ctx: &egui::Context,
+        service: &GreenGamesService,
+        game: &GreenGameEntry,
+        decoded_budget: &mut usize,
+    ) {
+        if self.cover_textures.contains_key(&game.id) {
+            return;
         }
-        if decoded > 0 {
+        if let Some(cache_path) = service.ensure_cover_path(&game.id, &game.title, &game.cover_url)
+        {
+            if *decoded_budget == 0 {
+                ctx.request_repaint();
+                return;
+            }
+            let path_str = cache_path.to_string_lossy();
+            let tex = decode_cover_rgba(&path_str, 360, 500).map(|(w, h, rgba)| {
+                let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                ctx.load_texture(format!("gg_green_{}", game.id), img, TextureOptions::LINEAR)
+            });
+            self.cover_textures.insert(game.id.clone(), tex);
+            *decoded_budget = decoded_budget.saturating_sub(1);
             ctx.request_repaint();
         }
     }
@@ -105,7 +104,6 @@ pub fn render_green_games_workspace(
 ) {
     let snap = service.snapshot();
     state.seed_inputs_if_needed(&snap);
-    state.ensure_covers(ctx, service, &snap.games);
 
     let active_downloads = snap
         .downloads
@@ -321,7 +319,7 @@ fn emerald_cta_button(ui: &mut Ui, label: &str) -> egui::Response {
 }
 
 fn render_store_view(
-    _ctx: &egui::Context,
+    ctx: &egui::Context,
     service: &GreenGamesService,
     state: &mut GreenGamesUiState,
     snap: &GreenGamesSnapshot,
@@ -530,6 +528,8 @@ fn render_store_view(
         .and_then(|id| filtered.iter().copied().find(|g| &g.id == id))
         .unwrap_or_else(|| filtered[0]);
 
+    let mut decode_budget = 2usize;
+    state.ensure_cover_for_game(ctx, service, hero, &mut decode_budget);
     render_hero_stage(ui, service, state, hero, &snap.installed, &snap.downloads);
     ui.add_space(16.0);
 
@@ -565,6 +565,7 @@ fn render_store_view(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for game in chunk {
+                            state.ensure_cover_for_game(ctx, service, game, &mut decode_budget);
                             let (rect, resp) =
                                 ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
                             let selected = state.selected_game_id.as_deref()
