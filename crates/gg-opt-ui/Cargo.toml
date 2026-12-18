@@ -9,6 +9,7 @@ gg-opt-win32 = { path = "../gg-opt-win32" }
 gg-opt-sysinfo = { path = "../gg-opt-sysinfo" }
 gg-opt-telemetry = { path = "../gg-opt-telemetry" }
 gg-opt-tweaks = { path = "../gg-opt-tweaks" }
+gg-opt-shield = { path = "../gg-opt-shield" }
 eframe.workspace = true
 egui.workspace = true
 serde.workspace = true

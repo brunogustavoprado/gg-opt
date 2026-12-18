@@ -9,10 +9,11 @@ members = [
     "crates/gg-opt-ui",
     "crates/gg-opt-app",
     "crates/gg-opt-speake-server",
+    "crates/gg-opt-shield",
 ]
 
 [workspace.package]
-version = "5.1.0"
+version = "6.0.0"
 edition = "2021"
 
 [workspace.dependencies]

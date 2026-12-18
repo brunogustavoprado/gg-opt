@@ -1,6 +1,7 @@
 use crate::icons::IconKind;
 use crate::overlay::{close_mangohud_viewport, show_mangohud_viewport, OverlayConfig};
 use crate::panels::risk_color;
+use crate::shield::{render_shield_workspace, ShieldUiState};
 use crate::speake::{render_speake_workspace, SpeakeUiState};
 use crate::theme::{
     ACCENT_PRIMARY, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BG_TITLEBAR,
@@ -22,6 +23,7 @@ use gg_opt_sysinfo::{detect_system_context, SystemContext};
 use gg_opt_telemetry::TelemetryService;
 use gg_opt_tweaks::m4_network::DnsBenchmarkEntry;
 use gg_opt_tweaks::{all_tweaks, tweaks_for_profile};
+use gg_opt_shield::ShieldService;
 use gg_opt_win32::cleaner::{CleanResult, JunkCategory};
 use gg_opt_win32::ddcci::PhysicalMonitorControl;
 use gg_opt_win32::display_edid::{
@@ -61,6 +63,7 @@ pub enum AppMode {
     Optimization,
     Gaming,
     Speake,
+    Shield,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,6 +280,8 @@ pub struct GgOptApp {
     pub tray: SystemTrayService,
     pub speake: SpeakeService,
     pub speake_ui: SpeakeUiState,
+    pub shield: ShieldService,
+    pub shield_ui: ShieldUiState,
     pub force_quit: bool,
     pub window_hidden: bool,
     pub update_status: UpdateUiStatus,
@@ -296,6 +301,10 @@ impl GgOptApp {
         let speake_wake = ctx.clone();
         let speake = SpeakeService::start(Box::new(move || {
             speake_wake.request_repaint();
+        }));
+        let shield_wake = ctx.clone();
+        let shield = ShieldService::start(Box::new(move || {
+            shield_wake.request_repaint();
         }));
         let overlay_visible_flag = Arc::new(AtomicBool::new(false));
         let pacer_flag = Arc::clone(&overlay_visible_flag);
@@ -430,6 +439,8 @@ impl GgOptApp {
             tray,
             speake,
             speake_ui: SpeakeUiState::default(),
+            shield,
+            shield_ui: ShieldUiState::default(),
             force_quit: false,
             window_hidden: false,
             update_status: UpdateUiStatus::Idle,
@@ -985,9 +996,12 @@ impl eframe::App for GgOptApp {
                 && self.speake_ui.show_voice_settings,
         );
 
+        let shield_scanning = self.app_mode == AppMode::Shield
+            && self.shield.snapshot().scan_progress.running;
         if should_show_hud || speake_live {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.applying
+            || shield_scanning
             || self.gpu_watchdog.is_some()
             || matches!(self.update_status, UpdateUiStatus::Checking)
             || self.updating_now
@@ -1003,11 +1017,12 @@ impl eframe::App for GgOptApp {
             ctx.request_repaint_after(Duration::from_millis(160));
         }
 
-        // Clean Steam-Style Top Mode Bar (`OTIMIZAÇÃO` | `GAMING` | `SPEAKE`)
+        // Clean Top Mode Bar (`OTIMIZAÇÃO` | `GAMING` | `SPEAKE` | `SHIELD`)
         let mut mode_idx = match self.app_mode {
             AppMode::Optimization => 0,
             AppMode::Gaming => 1,
             AppMode::Speake => 2,
+            AppMode::Shield => 3,
         };
         let (upd_visual, upd_tooltip) = if self.updating_now {
             (
@@ -1043,7 +1058,7 @@ impl eframe::App for GgOptApp {
         let tb = steam_mode_titlebar(
             ctx,
             &mut mode_idx,
-            &["OTIMIZAÇÃO", "GAMING", "SPEAKE"],
+            &["OTIMIZAÇÃO", "GAMING", "SPEAKE", "SHIELD"],
             upd_visual,
             &upd_tooltip,
         );
@@ -1072,6 +1087,7 @@ impl eframe::App for GgOptApp {
         self.app_mode = match mode_idx {
             1 => AppMode::Gaming,
             2 => AppMode::Speake,
+            3 => AppMode::Shield,
             _ => AppMode::Optimization,
         };
 
@@ -1185,6 +1201,9 @@ impl eframe::App for GgOptApp {
             }
             AppMode::Speake => {
                 render_speake_workspace(ctx, &self.speake, &mut self.speake_ui);
+            }
+            AppMode::Shield => {
+                render_shield_workspace(ctx, &self.shield, &mut self.shield_ui);
             }
             AppMode::Optimization => {
                 // Cinema Obsidian Left Sidebar (228px)

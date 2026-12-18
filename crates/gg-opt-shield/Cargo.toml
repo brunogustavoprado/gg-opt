@@ -1,0 +1,11 @@
+[package]
+name = "gg-opt-shield"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gg-opt-win32 = { path = "../gg-opt-win32" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+windows-sys.workspace = true

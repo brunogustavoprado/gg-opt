@@ -1434,6 +1434,15 @@ mod win_http {
     }
 }
 
+pub fn http_request(
+    method: &str,
+    full_url: &str,
+    extra_headers: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    winhttp_request(method, full_url, extra_headers, body)
+}
+
 pub(crate) fn winhttp_request(
     method: &str,
     full_url: &str,
