@@ -26,14 +26,14 @@ use std::sync::mpsc;
 
 impl GgOptApp {
     pub fn render_gaming_workspace(&mut self, ctx: &egui::Context) {
-        // Slim Gaming Sidebar (matches Steam / PS5 calm rail)
+        // Slim Cinema Gaming Sidebar (228px)
         egui::SidePanel::left("gaming_sidebar")
-            .exact_width(216.0)
+            .exact_width(228.0)
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(Margin::symmetric(10.0, 12.0)),
+                    .inner_margin(Margin::symmetric(12.0, 14.0)),
             )
             .show(ctx, |ui| {
                 let fps_snap = self.fps_tracker.latest();
@@ -106,7 +106,7 @@ impl GgOptApp {
             .frame(
                 egui::Frame::none()
                     .fill(crate::theme::BG_CANVAS)
-                    .inner_margin(Margin::symmetric(20.0, 18.0)),
+                    .inner_margin(Margin::symmetric(24.0, 20.0)),
             )
             .show(ctx, |ui| match self.gaming_subtab {
                 GamingSubTab::Library => self.render_gaming_library(ctx, ui),
@@ -230,10 +230,11 @@ impl GgOptApp {
                                 RichText::new("▶  JOGAR COM GAME BOOST")
                                     .size(13.0)
                                     .strong()
-                                    .color(Color32::WHITE),
+                                    .color(Color32::from_rgb(10, 10, 12)),
                             )
-                            .fill(STATUS_OK)
-                            .rounding(Rounding::same(7.0));
+                            .fill(Color32::WHITE)
+                            .stroke(Stroke::new(1.0_f32, Color32::WHITE))
+                            .rounding(Rounding::same(8.0));
                             if ui.add(play_btn).clicked() {
                                 self.launch_with_boost(hero);
                             }
@@ -303,7 +304,7 @@ impl GgOptApp {
                     1.0_f32,
                     if active { ACCENT_PRIMARY_HOVER } else { BORDER_HAIRLINE },
                 ))
-                .rounding(Rounding::same(6.0));
+                .rounding(Rounding::same(99.0));
                 if ui.add(btn).clicked() {
                     self.game_filter = plat;
                 }

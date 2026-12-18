@@ -10,81 +10,123 @@ use egui::{
 };
 use gg_opt_win32::gpu_tuner::{FanControlMode, FanCurveConfig};
 
-/// Elevated surface card with 1px hairline border and generous breathing room.
+/// Elevated Cinema Obsidian card with soft velvet shadow and ultra-clean 14px corners.
 pub fn card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(14.0))
+        .rounding(Rounding::same(14.0))
+        .shadow(egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 6.0),
+            blur: 18.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(105),
+        })
+        .inner_margin(Margin::same(16.0))
         .show(ui, add_contents)
         .inner
 }
 
-/// Elevated surface card highlighted with an accent hairline border.
+/// Elevated Cinema Obsidian card highlighted with a luminous accent border.
 pub fn card_accent<R>(
     ui: &mut Ui,
     accent: Color32,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 95);
+    let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 115);
     egui::Frame::none()
         .fill(BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(14.0))
+        .rounding(Rounding::same(14.0))
+        .shadow(egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 6.0),
+            blur: 20.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(115),
+        })
+        .inner_margin(Margin::same(16.0))
         .show(ui, add_contents)
         .inner
 }
 
-/// Recessed monospace container for Registry diffs, timing math, and logs.
+/// Recessed pitch-dark container for Registry diffs, telemetry, and logs.
 pub fn inset_box<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(BG_INSET)
         .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-        .rounding(Rounding::same(7.0))
-        .inner_margin(Margin::symmetric(10.0, 8.0))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::symmetric(12.0, 10.0))
         .show(ui, add_contents)
         .inner
 }
 
-/// Clean page hero header with vector icon pill, title, and muted description.
+/// Full-width Netflix-style cinema hero banner with crimson edge accent and bold typography.
 pub fn hero_header(ui: &mut Ui, icon: IconKind, title: &str, subtitle: &str) {
-    ui.horizontal(|ui| {
-        let icon_box = Vec2::splat(34.0);
-        let (rect, _) = ui.allocate_exact_size(icon_box, Sense::hover());
-        if ui.is_rect_visible(rect) {
-            let fill = Color32::from_rgba_unmultiplied(
-                ACCENT_PRIMARY.r(),
-                ACCENT_PRIMARY.g(),
-                ACCENT_PRIMARY.b(),
-                26,
-            );
-            let stroke = Color32::from_rgba_unmultiplied(
-                ACCENT_PRIMARY.r(),
-                ACCENT_PRIMARY.g(),
-                ACCENT_PRIMARY.b(),
-                80,
-            );
-            ui.painter()
-                .rect(rect, Rounding::same(8.0), fill, Stroke::new(1.0_f32, stroke));
-            draw_icon(ui.painter(), rect.center(), 18.0, icon, ACCENT_PRIMARY);
-        }
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(title).size(19.0).strong().color(TEXT_PRIMARY));
-            ui.label(RichText::new(subtitle).size(12.0).color(TEXT_MUTED));
+    let glow_border = Color32::from_rgba_unmultiplied(
+        ACCENT_PRIMARY.r(),
+        ACCENT_PRIMARY.g(),
+        ACCENT_PRIMARY.b(),
+        72,
+    );
+    egui::Frame::none()
+        .fill(BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, glow_border))
+        .rounding(Rounding::same(14.0))
+        .shadow(egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 8.0),
+            blur: 22.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(120),
+        })
+        .inner_margin(Margin::symmetric(18.0, 14.0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let icon_box = Vec2::splat(42.0);
+                let (rect, _) = ui.allocate_exact_size(icon_box, Sense::hover());
+                if ui.is_rect_visible(rect) {
+                    let fill = Color32::from_rgba_unmultiplied(
+                        ACCENT_PRIMARY.r(),
+                        ACCENT_PRIMARY.g(),
+                        ACCENT_PRIMARY.b(),
+                        36,
+                    );
+                    let stroke = Color32::from_rgba_unmultiplied(
+                        ACCENT_PRIMARY.r(),
+                        ACCENT_PRIMARY.g(),
+                        ACCENT_PRIMARY.b(),
+                        120,
+                    );
+                    ui.painter().rect(
+                        rect,
+                        Rounding::same(11.0),
+                        fill,
+                        Stroke::new(1.0_f32, stroke),
+                    );
+                    draw_icon(ui.painter(), rect.center(), 20.0, icon, ACCENT_PRIMARY);
+                }
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        RichText::new(title)
+                            .size(22.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(RichText::new(subtitle).size(12.5).color(TEXT_SECONDARY));
+                });
+            });
         });
-    });
 }
 
-/// Sidebar group label (small muted uppercase).
+/// Sidebar group label (clean muted uppercase).
 pub fn sidebar_group_label(ui: &mut Ui, label: &str) {
-    ui.add_space(6.0);
+    ui.add_space(10.0);
     ui.label(RichText::new(label).size(10.0).strong().color(TEXT_MUTED));
 }
 
-/// Linear-style 34px sidebar navigation item with vector icon, optional pill count, and left cobalt bar.
+/// Sleek 38px Cinema sidebar item with luminous crimson bar and pill badge.
 pub fn sidebar_nav_item(
     ui: &mut Ui,
     icon: IconKind,
@@ -93,7 +135,7 @@ pub fn sidebar_nav_item(
     active: bool,
 ) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 33.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
 
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
@@ -102,7 +144,7 @@ pub fn sidebar_nav_item(
                 ACCENT_PRIMARY.r(),
                 ACCENT_PRIMARY.g(),
                 ACCENT_PRIMARY.b(),
-                28,
+                36,
             )
         } else if hovered {
             BG_HOVER
@@ -111,20 +153,20 @@ pub fn sidebar_nav_item(
         };
 
         if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, Rounding::same(7.0), bg);
+            ui.painter().rect_filled(rect, Rounding::same(10.0), bg);
         }
 
         if active {
             let bar = Rect::from_min_size(
-                Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
-                Vec2::new(3.0, rect.height() - 14.0),
+                Pos2::new(rect.left() + 2.0, rect.top() + 8.0),
+                Vec2::new(3.5, rect.height() - 16.0),
             );
             ui.painter()
-                .rect_filled(bar, Rounding::same(1.5), ACCENT_PRIMARY);
+                .rect_filled(bar, Rounding::same(2.0), ACCENT_PRIMARY);
         }
 
         let icon_col = if active {
-            ACCENT_PRIMARY
+            ACCENT_PRIMARY_HOVER
         } else if hovered {
             TEXT_PRIMARY
         } else {
@@ -138,34 +180,34 @@ pub fn sidebar_nav_item(
 
         draw_icon(
             ui.painter(),
-            Pos2::new(rect.left() + 18.0, rect.center().y),
-            14.0,
+            Pos2::new(rect.left() + 19.0, rect.center().y),
+            15.0,
             icon,
             icon_col,
         );
 
         ui.painter().text(
-            Pos2::new(rect.left() + 34.0, rect.center().y),
+            Pos2::new(rect.left() + 36.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(12.8),
+            FontId::proportional(13.2),
             text_col,
         );
 
         if let Some(btxt) = badge_text {
             let pill_rect = Rect::from_center_size(
-                Pos2::new(rect.right() - 20.0, rect.center().y),
-                Vec2::new(28.0, 18.0),
+                Pos2::new(rect.right() - 22.0, rect.center().y),
+                Vec2::new(30.0, 19.0),
             );
             ui.painter().rect_filled(
                 pill_rect,
-                Rounding::same(5.0),
+                Rounding::same(99.0),
                 if active {
                     Color32::from_rgba_unmultiplied(
                         ACCENT_PRIMARY.r(),
                         ACCENT_PRIMARY.g(),
                         ACCENT_PRIMARY.b(),
-                        55,
+                        80,
                     )
                 } else {
                     BG_SURFACE_ALT
@@ -184,38 +226,38 @@ pub fn sidebar_nav_item(
     response
 }
 
-/// Primary solid Cobalt CTA button.
+/// Primary Netflix Crimson CTA button.
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
-    let btn = egui::Button::new(RichText::new(label).strong().size(12.5).color(Color32::WHITE))
+    let btn = egui::Button::new(RichText::new(label).strong().size(13.0).color(Color32::WHITE))
         .fill(ACCENT_PRIMARY)
         .stroke(Stroke::new(1.0_f32, ACCENT_PRIMARY_HOVER))
-        .rounding(Rounding::same(7.0));
+        .rounding(Rounding::same(8.0));
     ui.add(btn)
 }
 
-/// Destructive tinted Coral button.
+/// Destructive tinted Crimson Coral button.
 pub fn danger_button(ui: &mut Ui, label: &str) -> Response {
-    let fill = Color32::from_rgba_unmultiplied(STATUS_DANGER.r(), STATUS_DANGER.g(), STATUS_DANGER.b(), 32);
-    let stroke = Color32::from_rgba_unmultiplied(STATUS_DANGER.r(), STATUS_DANGER.g(), STATUS_DANGER.b(), 120);
-    let btn = egui::Button::new(RichText::new(label).strong().size(12.0).color(STATUS_DANGER))
+    let fill = Color32::from_rgba_unmultiplied(STATUS_DANGER.r(), STATUS_DANGER.g(), STATUS_DANGER.b(), 34);
+    let stroke = Color32::from_rgba_unmultiplied(STATUS_DANGER.r(), STATUS_DANGER.g(), STATUS_DANGER.b(), 125);
+    let btn = egui::Button::new(RichText::new(label).strong().size(12.5).color(STATUS_DANGER))
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke))
-        .rounding(Rounding::same(7.0));
+        .rounding(Rounding::same(8.0));
     ui.add(btn)
 }
 
-/// Subtle ghost/outline secondary button.
+/// Netflix-style frosted translucent secondary button.
 pub fn subtle_button(ui: &mut Ui, label: &str) -> Response {
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(TEXT_SECONDARY))
-        .fill(BG_SURFACE_ALT)
-        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-        .rounding(Rounding::same(7.0));
+    let btn = egui::Button::new(RichText::new(label).size(12.2).color(TEXT_PRIMARY))
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 16))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)))
+        .rounding(Rounding::same(8.0));
     ui.add(btn)
 }
 
-/// Refined Cobalt/Charcoal animated pill toggle switch.
+/// Refined 40x22 Crimson/Obsidian animated pill toggle switch.
 pub fn pill_toggle(ui: &mut Ui, on: &mut bool) -> Response {
-    let desired_size = Vec2::new(36.0, 20.0);
+    let desired_size = Vec2::new(40.0, 22.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -228,7 +270,7 @@ pub fn pill_toggle(ui: &mut Ui, on: &mut bool) -> Response {
         let bg = if *on {
             ACCENT_PRIMARY
         } else {
-            Color32::from_rgb(38, 43, 54)
+            Color32::from_rgb(40, 40, 48)
         };
         let border = if response.hovered() {
             BORDER_STRONG
@@ -243,7 +285,7 @@ pub fn pill_toggle(ui: &mut Ui, on: &mut bool) -> Response {
         let circle_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
         ui.painter().circle_filled(
             Pos2::new(circle_x, rect.center().y),
-            radius - 3.0,
+            radius - 3.2,
             if *on { Color32::WHITE } else { TEXT_SECONDARY },
         );
     }
@@ -251,15 +293,15 @@ pub fn pill_toggle(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
-/// Soft translucent pill badge.
+/// Full-pill translucent status badge.
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 24);
-    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 75);
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
+    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 85);
     egui::Frame::none()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke))
-        .rounding(Rounding::same(5.0))
-        .inner_margin(Margin::symmetric(7.0, 2.0))
+        .rounding(Rounding::same(99.0))
+        .inner_margin(Margin::symmetric(9.0, 3.0))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(10.5).strong().color(color));
         });
@@ -275,26 +317,35 @@ pub fn segmented_bar<T: Copy + PartialEq>(
     egui::Frame::none()
         .fill(BG_INSET)
         .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(Margin::same(3.0))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::same(4.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 for (val, label) in options {
                     let active = *current == *val;
                     let btn = egui::Button::new(
                         RichText::new(*label)
-                            .size(12.0)
+                            .size(12.2)
                             .strong()
-                            .color(if active { TEXT_PRIMARY } else { TEXT_MUTED }),
+                            .color(if active { Color32::WHITE } else { TEXT_MUTED }),
                     )
-                    .fill(if active { BG_SURFACE_ALT } else { Color32::TRANSPARENT })
+                    .fill(if active {
+                        Color32::from_rgba_unmultiplied(
+                            ACCENT_PRIMARY.r(),
+                            ACCENT_PRIMARY.g(),
+                            ACCENT_PRIMARY.b(),
+                            42,
+                        )
+                    } else {
+                        Color32::TRANSPARENT
+                    })
                     .stroke(if active {
-                        Stroke::new(1.0_f32, BORDER_STRONG)
+                        Stroke::new(1.0_f32, ACCENT_PRIMARY)
                     } else {
                         Stroke::NONE
                     })
-                    .rounding(Rounding::same(6.0));
+                    .rounding(Rounding::same(8.0));
                     if ui.add(btn).clicked() && !active {
                         *current = *val;
                         changed = true;
@@ -333,17 +384,17 @@ pub fn steam_mode_titlebar(
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
     egui::TopBottomPanel::top("custom_titlebar")
-        .exact_height(46.0)
+        .exact_height(54.0)
         .frame(
             egui::Frame::none()
                 .fill(BG_TITLEBAR)
-                .inner_margin(Margin::symmetric(14.0, 0.0)),
+                .inner_margin(Margin::symmetric(18.0, 0.0)),
         )
         .show(ctx, |ui| {
-            let panel_rect = ui.max_rect().expand2(Vec2::new(14.0, 0.0));
+            let panel_rect = ui.max_rect().expand2(Vec2::new(18.0, 0.0));
             ui.painter().line_segment(
                 [panel_rect.left_top(), panel_rect.right_top()],
-                Stroke::new(1.0_f32, BORDER_TOP_SHEEN),
+                Stroke::new(2.0_f32, BORDER_TOP_SHEEN),
             );
             ui.painter().line_segment(
                 [panel_rect.left_bottom(), panel_rect.right_bottom()],
@@ -351,62 +402,50 @@ pub fn steam_mode_titlebar(
             );
 
             ui.horizontal_centered(|ui| {
-                // Brand emblem + GG-OPT
-                let emblem_size = Vec2::splat(24.0);
+                // Brand emblem + GG-OPT (Cinema Obsidian Netflix mark)
+                let emblem_size = Vec2::splat(28.0);
                 let (emblem_rect, _) = ui.allocate_exact_size(emblem_size, Sense::hover());
                 if ui.is_rect_visible(emblem_rect) {
-                    let glow = Color32::from_rgba_unmultiplied(
-                        ACCENT_PRIMARY.r(),
-                        ACCENT_PRIMARY.g(),
-                        ACCENT_PRIMARY.b(),
-                        32,
-                    );
-                    let stroke = Color32::from_rgba_unmultiplied(
-                        ACCENT_PRIMARY.r(),
-                        ACCENT_PRIMARY.g(),
-                        ACCENT_PRIMARY.b(),
-                        115,
-                    );
                     ui.painter().rect(
                         emblem_rect,
-                        Rounding::same(6.0),
-                        glow,
-                        Stroke::new(1.0_f32, stroke),
+                        Rounding::same(7.0),
+                        ACCENT_PRIMARY,
+                        Stroke::new(1.0_f32, ACCENT_PRIMARY_HOVER),
                     );
                     draw_icon(
                         ui.painter(),
                         emblem_rect.center(),
-                        13.0_f32,
+                        15.0_f32,
                         IconKind::Bolt,
-                        ACCENT_PRIMARY,
+                        Color32::WHITE,
                     );
                 }
                 ui.label(
                     RichText::new("GG-OPT")
-                        .size(13.5)
+                        .size(15.5)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(Color32::WHITE),
                 );
-                ui.add_space(10.0);
+                ui.add_space(16.0);
 
-                // Steam-style prominent top tabs (OTIMIZAÇÃO | GAMING)
+                // Netflix-style cinema top tabs (OTIMIZAÇÃO | GAMING | SPEAKE)
                 for (i, label) in modes.iter().enumerate() {
                     let active = *active_idx == i;
-                    let w = (label.len() as f32 * 8.2_f32 + 26.0_f32).max(106.0_f32);
+                    let w = (label.len() as f32 * 8.6_f32 + 30.0_f32).max(114.0_f32);
                     let (tab_rect, tab_resp) =
-                        ui.allocate_exact_size(Vec2::new(w, 42.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(w, 48.0), Sense::click());
                     if ui.is_rect_visible(tab_rect) {
                         if tab_resp.hovered() && !active {
                             ui.painter().rect_filled(
-                                tab_rect.shrink2(Vec2::new(2.0_f32, 6.0_f32)),
-                                Rounding::same(6.0),
+                                tab_rect.shrink2(Vec2::new(2.0_f32, 8.0_f32)),
+                                Rounding::same(8.0),
                                 BG_HOVER,
                             );
                         }
                         let col = if active {
-                            TEXT_PRIMARY
+                            Color32::WHITE
                         } else if tab_resp.hovered() {
-                            TEXT_SECONDARY
+                            TEXT_PRIMARY
                         } else {
                             TEXT_MUTED
                         };
@@ -414,16 +453,16 @@ pub fn steam_mode_titlebar(
                             tab_rect.center(),
                             Align2::CENTER_CENTER,
                             *label,
-                            FontId::proportional(13.0),
+                            FontId::proportional(13.5),
                             col,
                         );
                         if active {
                             let bar = Rect::from_min_max(
-                                Pos2::new(tab_rect.left() + 8.0_f32, tab_rect.bottom() - 3.0_f32),
-                                Pos2::new(tab_rect.right() - 8.0_f32, tab_rect.bottom()),
+                                Pos2::new(tab_rect.left() + 12.0_f32, tab_rect.bottom() - 3.0_f32),
+                                Pos2::new(tab_rect.right() - 12.0_f32, tab_rect.bottom()),
                             );
                             ui.painter()
-                                .rect_filled(bar, Rounding::same(1.5), ACCENT_PRIMARY);
+                                .rect_filled(bar, Rounding::same(2.0), ACCENT_PRIMARY);
                         }
                     }
                     if tab_resp.clicked() {

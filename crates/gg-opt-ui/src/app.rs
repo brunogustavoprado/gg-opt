@@ -1098,12 +1098,12 @@ impl eframe::App for GgOptApp {
             "Desktop"
         };
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(28.0)
+            .exact_height(30.0)
             .frame(
                 egui::Frame::none()
                     .fill(BG_TITLEBAR)
                     .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(Margin::symmetric(14.0, 0.0)),
+                    .inner_margin(Margin::symmetric(16.0, 0.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -1183,14 +1183,14 @@ impl eframe::App for GgOptApp {
                 render_speake_workspace(ctx, &self.speake, &mut self.speake_ui);
             }
             AppMode::Optimization => {
-                // Calm Slim Left Sidebar (216px)
+                // Cinema Obsidian Left Sidebar (228px)
                 egui::SidePanel::left("sidebar")
-                    .exact_width(216.0)
+                    .exact_width(228.0)
                     .frame(
                         egui::Frame::none()
                             .fill(BG_SIDEBAR)
                             .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                            .inner_margin(Margin::symmetric(10.0, 12.0)),
+                            .inner_margin(Margin::symmetric(12.0, 14.0)),
                     )
                     .show(ctx, |ui| {
                         let (score_pct, applied, total) = self.optimization_score_pct();
@@ -1337,7 +1337,7 @@ impl eframe::App for GgOptApp {
                     .frame(
                         egui::Frame::none()
                             .fill(BG_CANVAS)
-                            .inner_margin(Margin::symmetric(20.0, 18.0)),
+                            .inner_margin(Margin::symmetric(24.0, 20.0)),
                     )
                     .show(ctx, |ui| match self.active_tab {
                         NavTab::Dashboard => self.render_dashboard(ui),
