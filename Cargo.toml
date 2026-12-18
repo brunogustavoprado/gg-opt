@@ -8,6 +8,7 @@ members = [
     "crates/gg-opt-telemetry",
     "crates/gg-opt-ui",
     "crates/gg-opt-app",
+    "crates/gg-opt-speake-server",
 ]
 
 [workspace.package]

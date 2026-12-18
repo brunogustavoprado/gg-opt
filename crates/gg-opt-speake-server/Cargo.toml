@@ -1,0 +1,10 @@
+[package]
+name = "gg-opt-speake-server"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "gg-opt-speake-server"
+path = "src/main.rs"
+
+[dependencies]
