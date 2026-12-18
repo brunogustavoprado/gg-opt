@@ -52,6 +52,7 @@
     optSubtab: "dashboard",
     tweaks: [],
     tweakSearch: "",
+    tweakCat: "Todas",
     exterminator: [],
     cleaner: [],
     gpuInfo: null,
@@ -434,23 +435,39 @@
     let bodyHtml = "";
     if (state.optSubtab === "dashboard") {
       const pct = pp.total > 0 ? Math.round((pp.done / pp.total) * 100) : 0;
+      const totalTweaks = state.tweaks.length || 100;
+      const optScore = Math.round((appliedCount / Math.max(1, totalTweaks)) * 100);
+      const circ = 2 * Math.PI * 44;
+      const dashOff = circ * (1 - optScore / 100);
       bodyHtml = `
-        <div class="page-header">
-          <div class="page-title-group">
-            <div class="page-icon">${SVG.bolt}</div>
-            <div>
-              <div class="page-title">Central de Performance</div>
-              <div class="page-subtitle">${esc(ov.os_label || "Windows")} · ${ov.is_admin ? "Privilégios Administrador" : "Modo Leitura"}</div>
+        <section class="cinema-hero">
+          <div>
+            <div class="hero-eyebrow">${SVG.bolt}<span>GG-OPT PERFORMANCE ENGINE · ${esc(ov.os_label || "Windows")}</span></div>
+            <div class="hero-headline">Central de Otimização Nativa</div>
+            <div class="hero-desc">Ajustes profundos de Kernel, Regedit, Rede TCP/UDP, DPC Latency e Debloat com snapshot automático e reversão segura em 1 clique.</div>
+            <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
+              <button class="btn btn-emerald" id="btn-opt-boost">${SVG.bolt}<span>${ov.game_boost_active ? "Game Boost Ativo" : "Ativar Game Boost"}</span></button>
+              <button class="btn" id="btn-create-rp">${SVG.shield}<span>Criar Ponto de Restauração</span></button>
+              <span class="pill-badge ${ov.is_admin ? "ok" : "warn"}">${ov.is_admin ? "ADMINISTRADOR" : "MODO LEITURA"}</span>
             </div>
           </div>
-          <button class="btn btn-primary" id="btn-create-rp">${SVG.shield}<span>Criar Ponto de Restauração</span></button>
-        </div>
+          <div style="display:flex;align-items:center;gap:20px;">
+            <div class="radial-gauge">
+              <svg viewBox="0 0 100 100">
+                <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="7"/>
+                <circle cx="50" cy="50" r="44" fill="none" stroke="url(#optGrad)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOff.toFixed(1)}"/>
+                <defs><linearGradient id="optGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#5e72ff"/><stop offset="100%" stop-color="#2dd4a0"/></linearGradient></defs>
+              </svg>
+              <div class="radial-gauge-val"><strong>${optScore}%</strong><span>Score</span></div>
+            </div>
+          </div>
+        </section>
 
         <div class="grid-4">
-          <div class="card"><div class="stat-label">CPU</div><div class="stat-value">${Math.round(ov.cpu_pct || 0)}%</div><div class="stat-sub">${esc(ov.cpu_name || "")}</div></div>
-          <div class="card"><div class="stat-label">Memória RAM</div><div class="stat-value">${(ov.ram_used_gb || 0).toFixed(1)} GB</div><div class="stat-sub">de ${Math.round(ov.ram_total_gb || 0)} GB instalados</div></div>
-          <div class="card"><div class="stat-label">GPU</div><div class="stat-value">${ov.gpu_load_pct || 0}%</div><div class="stat-sub">${ov.gpu_temp_c ? `${ov.gpu_temp_c}°C · ` : ""}${esc(ov.gpu_name || "")}</div></div>
-          <div class="card card-emerald"><div class="stat-label">Tweaks Ativos</div><div class="stat-value" style="color:var(--emerald)">${appliedCount}/${state.tweaks.length || 100}</div><div class="stat-sub">Otimizações aplicadas</div></div>
+          <div class="card"><div class="stat-label">CPU</div><div class="stat-value">${Math.round(ov.cpu_pct || 0)}%</div><div class="stat-sub">${esc(ov.cpu_name || "Detectando...")}</div></div>
+          <div class="card"><div class="stat-label">Memória RAM</div><div class="stat-value">${(ov.ram_used_gb || 0).toFixed(1)} GB</div><div class="stat-sub">de ${Math.round(ov.ram_total_gb || 16)} GB instalados</div></div>
+          <div class="card"><div class="stat-label">GPU</div><div class="stat-value">${ov.gpu_load_pct || 0}%</div><div class="stat-sub">${ov.gpu_temp_c ? `${ov.gpu_temp_c}°C · ` : ""}${esc(ov.gpu_name || "Detectando...")}</div></div>
+          <div class="card card-emerald"><div class="stat-label">Tweaks Ativos</div><div class="stat-value" style="color:var(--emerald)">${appliedCount}/${totalTweaks}</div><div class="stat-sub">Otimizações aplicadas</div></div>
         </div>
 
         ${pp.running || pp.logs.length > 0 ? `
@@ -465,29 +482,51 @@
         ` : ""}
 
         <div class="grid-3">
-          <div class="card">
-            <span class="pill-badge ok">SEGURO</span>
-            <h3 style="margin:10px 0 6px;font-size:16px;">Perfil Safe</h3>
-            <p style="color:var(--text-secondary);font-size:12px;line-height:1.5;margin-bottom:14px;">Telemetria, energia de alto desempenho e ajustes 100% reversíveis sem mexer em recursos do Windows.</p>
+          <div class="profile-card">
+            <div>
+              <span class="pill-badge ok">SEGURO · REVERSÍVEL</span>
+              <h3 style="margin:10px 0 6px;font-size:17px;font-weight:800;">Perfil Safe</h3>
+              <ul class="profile-bullets">
+                <li>Telemetria e diagnósticos silenciosos desativados</li>
+                <li>Plano de energia Alto Desempenho</li>
+                <li>Zero impacto em apps ou recursos do Windows</li>
+              </ul>
+            </div>
             <button class="btn btn-emerald" style="width:100%" data-profile="safe">Aplicar Perfil Safe</button>
           </div>
-          <div class="card card-accent">
-            <span class="pill-badge indigo">RECOMENDADO</span>
-            <h3 style="margin:10px 0 6px;font-size:16px;">Perfil Competitivo</h3>
-            <p style="color:var(--text-secondary);font-size:12px;line-height:1.5;margin-bottom:14px;">Prioridade de GPU/CPU para jogos, baixa latência de rede TCP/UDP, mouse 1:1 e kernel afinado.</p>
+          <div class="profile-card tier-gamer">
+            <div>
+              <span class="pill-badge indigo">RECOMENDADO · FPS</span>
+              <h3 style="margin:10px 0 6px;font-size:17px;font-weight:800;">Perfil Competitivo</h3>
+              <ul class="profile-bullets">
+                <li>Prioridade de GPU/CPU & MMCSS para jogos</li>
+                <li>Rede TCP/UDP de baixa latência (Nagle Off)</li>
+                <li>Input lag mínimo, mouse 1:1 e kernel afinado</li>
+              </ul>
+            </div>
             <button class="btn btn-primary" style="width:100%" data-profile="gamer">Aplicar Competitivo</button>
           </div>
-          <div class="card">
-            <span class="pill-badge warn">AVANÇADO</span>
-            <h3 style="margin:10px 0 6px;font-size:16px;">Perfil Extreme</h3>
-            <p style="color:var(--text-secondary);font-size:12px;line-height:1.5;margin-bottom:14px;">Debloat completo, serviços desnecessários desativados, Regedit profundo e latência mínima absoluta.</p>
+          <div class="profile-card tier-extreme">
+            <div>
+              <span class="pill-badge danger">AVANÇADO · MÁXIMO</span>
+              <h3 style="margin:10px 0 6px;font-size:17px;font-weight:800;">Perfil Extreme</h3>
+              <ul class="profile-bullets">
+                <li>Debloat completo + serviços ociosos desativados</li>
+                <li>Regedit profundo de kernel, I/O e memória</li>
+                <li>Latência mínima absoluta para e-sports</li>
+              </ul>
+            </div>
             <button class="btn btn-danger" style="width:100%" data-profile="extreme">Aplicar Extreme</button>
           </div>
         </div>
       `;
     } else if (state.optSubtab === "catalog") {
       const q = state.tweakSearch.trim().toLowerCase();
-      const list = state.tweaks.filter((t) => !q || `${t.name} ${t.summary} ${t.category}`.toLowerCase().includes(q));
+      const cats = ["Todas", ...Array.from(new Set(state.tweaks.map((t) => t.category)))];
+      const list = state.tweaks.filter((t) => {
+        if (state.tweakCat !== "Todas" && t.category !== state.tweakCat) return false;
+        return !q || `${t.name} ${t.summary} ${t.category}`.toLowerCase().includes(q);
+      });
       bodyHtml = `
         <div class="page-header">
           <div class="page-title-group">
@@ -496,11 +535,14 @@
           </div>
           <div class="search-box" style="width:260px">${SVG.search}<input id="tweak-search" placeholder="Filtrar tweak..." value="${esc(state.tweakSearch)}" /></div>
         </div>
+        <div class="cat-pills-row">
+          ${cats.map((c) => `<button class="cat-pill ${state.tweakCat === c ? "active" : ""}" data-tcat="${esc(c)}">${esc(c)}</button>`).join("")}
+        </div>
         <div>
           ${list.map((t) => `
             <div class="list-row">
               <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span style="font-family:var(--font-mono);color:var(--text-muted);font-size:11px;">#${String(t.number).padStart(2, "0")}</span>
                   <strong style="font-size:13px;">${esc(t.name)}</strong>
                   <span class="pill-badge">${esc(t.category)}</span>
@@ -629,6 +671,21 @@
           pollProfileProgress();
         } catch (e) { toast(String(e), true); }
       };
+    });
+
+    const optBoost = document.getElementById("btn-opt-boost");
+    if (optBoost) {
+      optBoost.onclick = async () => {
+        const next = !(state.overview && state.overview.game_boost_active);
+        await invoke("toggle_game_boost", { enabled: next });
+        await refreshOverview();
+        toast(next ? "Game Boost ativado." : "Game Boost desativado.");
+        renderWorkspace();
+      };
+    }
+
+    ws.querySelectorAll("[data-tcat]").forEach((b) => {
+      b.onclick = () => { state.tweakCat = b.dataset.tcat; renderWorkspace(); };
     });
 
     const rpBtn = document.getElementById("btn-create-rp") || document.getElementById("btn-create-rp2");
@@ -777,25 +834,34 @@
               </div>
             </div>
           ` : sp.call.kind === "active" || sp.call.kind === "outgoing" ? `
-            <div class="card card-emerald" style="display:flex;align-items:center;justify-content:space-between;">
-              <div>
-                <span class="pill-badge ok">${sp.call.kind === "active" ? "EM CHAMADA · CLOUDFLARE TURN" : "CHAMANDO..."}</span>
-                <strong style="margin-left:8px;">${esc(sp.call.friend_name || (activeFriend ? activeFriend.name : ""))}</strong>
-                ${sp.latency_ms ? `<span style="margin-left:8px;font-family:var(--font-mono);color:var(--emerald);">${sp.latency_ms}ms</span>` : ""}
+            <div class="voice-stage">
+              <div class="voice-stage-peers">
+                <div style="display:flex;align-items:center;gap:12px;">
+                  <div class="avatar-circle lg ${sp.local_speaking ? "speaking" : ""}">${esc(initialsOf(sp.display_name))}</div>
+                  <div class="avatar-circle lg ${sp.remote_speaking ? "speaking" : ""}" style="background:linear-gradient(135deg,#2dd4a0,#5e72ff)">${esc(initialsOf(sp.call.friend_name || (activeFriend ? activeFriend.name : "Peer")))}</div>
+                </div>
+                <div>
+                  <span class="pill-badge ok">${sp.call.kind === "active" ? "EM CHAMADA · CLOUDFLARE TURN" : "CHAMANDO..."}</span>
+                  <div style="font-size:17px;font-weight:800;margin-top:6px;">${esc(sp.call.friend_name || (activeFriend ? activeFriend.name : ""))}</div>
+                  <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--emerald);margin-top:2px;">${sp.latency_ms ? `${sp.latency_ms} ms` : "Conectando..."} · 16 kHz DSP</div>
+                </div>
               </div>
-              <div style="display:flex;gap:8px;">
-                <button class="btn ${sp.muted ? "btn-danger" : ""}" id="btn-sp-mute">${SVG.mic}<span>${sp.muted ? "Mutado" : "Mic"}</span></button>
-                <button class="btn ${sp.deafened ? "btn-danger" : ""}" id="btn-sp-deaf">${SVG.headphones}<span>${sp.deafened ? "Surdo" : "Áudio"}</span></button>
-                <button class="btn btn-danger" id="btn-call-hang">Desligar</button>
+              <div style="display:flex;gap:10px;">
+                <button class="voice-ctrl-btn ${sp.muted ? "active" : ""}" id="btn-sp-mute" title="${sp.muted ? "Desmutar" : "Mutar microfone"}">${SVG.mic}</button>
+                <button class="voice-ctrl-btn ${sp.deafened ? "active" : ""}" id="btn-sp-deaf" title="${sp.deafened ? "Ativar áudio" : "Silenciar áudio"}">${SVG.headphones}</button>
+                <button class="voice-ctrl-btn danger" id="btn-call-hang" title="Desligar chamada">${SVG.phone}</button>
               </div>
             </div>
           ` : ""}
 
           ${activeFriend ? `
             <div class="page-header">
-              <div>
-                <div class="page-title" style="font-size:17px;">${esc(activeFriend.name)}</div>
-                <div class="page-subtitle">${esc(activeFriend.tag)} · ${activeFriend.online ? "Online" : "Offline"}</div>
+              <div style="display:flex;align-items:center;gap:12px;">
+                <div class="avatar-circle">${esc(initialsOf(activeFriend.name))}<span class="avatar-status-dot ${activeFriend.online ? "online" : ""}"></span></div>
+                <div>
+                  <div class="page-title" style="font-size:17px;">${esc(activeFriend.name)}</div>
+                  <div class="page-subtitle">${esc(activeFriend.tag)} · ${activeFriend.online ? "Online" : "Offline"}</div>
+                </div>
               </div>
               <div style="display:flex;gap:8px;">
                 ${sp.call.kind === "idle" ? `<button class="btn btn-emerald" id="btn-start-call">${SVG.phone}<span>Ligar por Voz</span></button>` : ""}
@@ -815,11 +881,17 @@
               <button class="btn btn-primary" id="btn-sp-send">${SVG.send}<span>Enviar</span></button>
             </div>
           ` : `
-            <div class="card" style="margin:auto;text-align:center;max-width:440px;">
-              <h3 style="margin-bottom:6px;">Nenhum amigo selecionado</h3>
-              <p style="color:var(--text-muted);margin-bottom:14px;">Copie sua tag <strong style="color:var(--emerald)">${esc(sp.user_tag)}</strong> ou adicione um amigo na aba Pedidos.</p>
-              <button class="btn btn-primary" id="btn-go-reqs">Adicionar Amigo</button>
-            </div>
+            <section class="cinema-hero" style="margin:auto;max-width:660px;width:100%;">
+              <div>
+                <div class="hero-eyebrow">${SVG.headphones}<span>SPEAKE CLOUD VOICE · CLOUDFLARE TURN</span></div>
+                <div class="hero-headline">Voz Ultra-Baixa Latência & Chat</div>
+                <div class="hero-desc">Compartilhe sua tag permanente <strong style="color:var(--emerald);font-family:var(--font-mono)">${esc(sp.user_tag)}</strong> ou adicione um amigo para conversar com supressão de ruído DSP e chamadas em segundo plano.</div>
+                <div style="display:flex;gap:10px;margin-top:16px;">
+                  <button class="btn btn-emerald" id="btn-go-reqs">${SVG.plus}<span>Adicionar Amigo</span></button>
+                  <button class="btn" id="btn-copy-tag-hero">${SVG.copy}<span>Copiar Minha Tag</span></button>
+                </div>
+              </div>
+            </section>
           `}
         </div>
       `;
@@ -855,6 +927,8 @@
 
     const copyTag = document.getElementById("btn-copy-tag");
     if (copyTag) copyTag.onclick = () => { navigator.clipboard.writeText(sp.user_tag); toast(`Tag copiada: ${sp.user_tag}`); };
+    const copyTagHero = document.getElementById("btn-copy-tag-hero");
+    if (copyTagHero) copyTagHero.onclick = () => { navigator.clipboard.writeText(sp.user_tag); toast(`Tag copiada: ${sp.user_tag}`); };
 
     ws.querySelectorAll("[data-sp-tab]").forEach((b) => { b.onclick = () => { state.speakeSubtab = b.dataset.spTab; renderWorkspace(); }; });
     ws.querySelectorAll("[data-friend]").forEach((b) => { b.onclick = () => { state.speakeSubtab = "chat"; state.selectedFriendId = b.dataset.friend; renderWorkspace(); }; });
@@ -953,15 +1027,28 @@
         `).join("")}
       `;
     } else {
+      const emblemCls = sc.running ? "scanning" : sh.findings.length > 0 ? "alert" : "";
+      const statusHeadline = sc.running
+        ? "Varredura Ativa em Andamento"
+        : sh.findings.length > 0
+        ? `${sh.findings.length} Ameaça(s) Encontrada(s)`
+        : "Sistema Monitorado e Seguro";
       bodyHtml = `
-        <div class="page-header">
-          <div class="page-title-group"><div class="page-icon green">${SVG.shield}</div><div><div class="page-title">GG-OPT Shield</div><div class="page-subtitle">Antivírus nativo heurístico, monitoramento em tempo real e proteção C2.</div></div></div>
-          <div style="display:flex;gap:8px;">
-            ${sc.running
-              ? `<button class="btn btn-danger" id="btn-sh-cancel">Cancelar Varredura</button>`
-              : `<button class="btn btn-emerald" id="btn-sh-quick">Varredura Relâmpago</button><button class="btn btn-primary" id="btn-sh-full">Varredura Completa</button>`}
+        <section class="cinema-hero shield-hero">
+          <div style="display:flex;align-items:center;gap:22px;">
+            <div class="shield-emblem ${emblemCls}">${SVG.shield}</div>
+            <div>
+              <div class="hero-eyebrow">${SVG.shield}<span>GG-OPT SHIELD · HEURÍSTICA + CLOUD + ANTI-RANSOMWARE</span></div>
+              <div class="hero-headline">${statusHeadline}</div>
+              <div class="hero-desc">Motor nativo em Rust com verificação SHA-256, entropia de binários, proteção anti-ransomware Honeypot e bloqueio de servidores C2.</div>
+              <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
+                ${sc.running
+                  ? `<button class="btn btn-danger" id="btn-sh-cancel">Cancelar Varredura</button>`
+                  : `<button class="btn btn-emerald" id="btn-sh-quick">${SVG.bolt}<span>Varredura Relâmpago</span></button><button class="btn btn-primary" id="btn-sh-full">${SVG.shield}<span>Varredura Completa</span></button>`}
+              </div>
+            </div>
           </div>
-        </div>
+        </section>
         ${sc.running || sc.summary ? `
           <div class="card card-accent">
             <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
@@ -973,15 +1060,15 @@
           </div>
         ` : ""}
         <div class="grid-3">
-          <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
             <div><strong>Proteção em Tempo Real</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Monitoramento de arquivos (desativado por padrão)</div></div>
             <div class="switch ${cfg.realtime_enabled ? "on" : ""}" id="sw-sh-rt"></div>
           </div>
-          <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
             <div><strong>Anti-Ransomware Honeypot</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Arquivo canário oculto em Documentos</div></div>
             <div class="switch ${cfg.ransomware_honeypot_enabled ? "on" : ""}" id="sw-sh-hp"></div>
           </div>
-          <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
             <div><strong>Bloqueio Hosts C2</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Bloqueia domínios maliciosos conhecidos</div></div>
             <div class="switch ${cfg.c2_hosts_shield_enabled ? "on" : ""}" id="sw-sh-c2"></div>
           </div>
@@ -1109,7 +1196,8 @@
         </div>
 
         ${hero ? `
-          <div class="card card-emerald green-hero">
+          <section class="cinema-hero green-store-hero green-hero">
+            ${state.greenCoverCache.get(hero.id) ? `<img class="green-backdrop-blur" src="${state.greenCoverCache.get(hero.id)}" alt="" />` : ""}
             <div class="green-hero-poster" data-gcover-hero="${esc(hero.id)}">
               ${state.greenCoverCache.get(hero.id) ? `<img src="${state.greenCoverCache.get(hero.id)}" alt="${esc(hero.title)}" />` : `<div class="game-poster-monogram" style="color:var(--emerald)">${esc(initialsOf(hero.title))}</div>`}
             </div>
@@ -1121,16 +1209,16 @@
                   ${hero.author ? `<span class="pill-badge">${esc(hero.author)}</span>` : ""}
                   ${hero.upload_date ? `<span class="pill-badge">${esc(fmtDate(hero.upload_date))}</span>` : ""}
                 </div>
-                <h2 style="font-size:22px;font-weight:800;margin-bottom:6px;">${esc(hero.title)}</h2>
-                ${hero.description ? `<p style="color:var(--text-secondary);font-size:12.5px;">${esc(hero.description)}</p>` : ""}
+                <h2 class="hero-headline" style="margin-bottom:6px;">${esc(hero.title)}</h2>
+                ${hero.description ? `<p class="hero-desc">${esc(hero.description)}</p>` : ""}
                 ${heroDl && ["downloading", "fetching", "paused"].includes(heroDl.state) ? `
-                  <div style="margin-top:10px;">
+                  <div style="margin-top:12px;">
                     <div class="progress-track"><div class="progress-fill green" style="width:${Math.min(100, heroDl.progress_pct || 0)}%"></div></div>
                     <div style="font-size:11.5px;font-family:var(--font-mono);color:var(--text-secondary);margin-top:4px;">${(heroDl.progress_pct || 0).toFixed(1)}% · ↓ ${fmtSpeed(heroDl.download_speed_bps)} · ${heroDl.peers_live || 0} peers</div>
                   </div>
                 ` : ""}
               </div>
-              <div style="display:flex;gap:8px;margin-top:12px;">
+              <div style="display:flex;gap:8px;margin-top:14px;">
                 ${heroInst ? `
                   <button class="btn btn-emerald" data-glaunch="${esc(hero.id)}">${SVG.play}<span>JOGAR</span></button>
                   <button class="btn" data-gfolder="${esc(hero.id)}">${SVG.folder}<span>Abrir Pasta</span></button>
@@ -1146,7 +1234,7 @@
                 `}
               </div>
             </div>
-          </div>
+          </section>
 
           <div class="gaming-grid">
             ${pageGames.map((g) => {
@@ -1175,14 +1263,17 @@
             </div>
           ` : ""}
         ` : `
-          <div class="card card-emerald" style="text-align:center;padding:38px 20px;">
-            <h3 style="margin-bottom:8px;">Nenhum catálogo carregado ainda</h3>
-            <p style="color:var(--text-secondary);margin-bottom:16px;">${esc(gr.last_sync_status || "Clique abaixo para sincronizar via Supabase Cloud Secret ou configure uma fonte local.")}</p>
-            <div style="display:flex;justify-content:center;gap:10px;">
-              <button class="btn btn-emerald" id="btn-gr-cloud-empty">${gr.syncing ? "Sincronizando..." : "Sincronizar Catálogo Cloud"}</button>
-              <button class="btn" id="btn-gr-go-src">Fonte JSON & Pasta</button>
+          <section class="cinema-hero green-store-hero">
+            <div>
+              <div class="hero-eyebrow">${SVG.gamepad}<span>GREEN GAMES · EMBEDDED BIT-TORRENT ENGINE</span></div>
+              <div class="hero-headline">Sua Loja Steam com Magnet Nativo</div>
+              <div class="hero-desc">${esc(gr.last_sync_status || "Conectado ao Supabase Cloud Secret por padrão. Clique para sincronizar o catálogo ou informe um JSON local.")}</div>
+              <div style="display:flex;gap:10px;margin-top:16px;">
+                <button class="btn btn-emerald" id="btn-gr-cloud-empty">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar Catálogo Cloud"}</span></button>
+                <button class="btn" id="btn-gr-go-src">${SVG.globe}<span>Fonte JSON & Pasta</span></button>
+              </div>
             </div>
-          </div>
+          </section>
         `}
       `;
 
@@ -1369,6 +1460,14 @@
 
   // ---------------- Boot & Live Timers ----------------
   async function boot() {
+    const params = new URLSearchParams(window.location.search);
+    const reqTab = params.get("tab");
+    if (reqTab && ["optimization", "gaming", "speake", "shield", "greengames"].includes(reqTab)) {
+      state.activeTab = reqTab;
+      document.querySelectorAll(".nav-tab").forEach((x) => {
+        x.classList.toggle("active", x.dataset.tab === reqTab);
+      });
+    }
     renderWorkspace();
     await refreshOverview();
     await loadGames();

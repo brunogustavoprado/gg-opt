@@ -1175,3 +1175,361 @@ html, body {
   flex-direction: column;
   gap: 12px;
 }
+
+/* ============================================================================
+   CINEMA HERO BANNERS & PREMIUM COMPONENTS FOR ALL TABS (v7.1.0)
+   ============================================================================ */
+.cinema-hero {
+  position: relative;
+  border-radius: 16px;
+  padding: 24px 26px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(640px 260px at 88% 15%, rgba(94, 114, 255, 0.24), transparent 65%),
+    radial-gradient(480px 240px at 14% 90%, rgba(45, 212, 160, 0.14), transparent 65%),
+    linear-gradient(135deg, #111626 0%, #0b0e18 100%);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.cinema-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: linear-gradient(180deg, rgba(0,0,0,0.8) 0%, transparent 100%);
+  pointer-events: none;
+}
+
+.cinema-hero.shield-hero {
+  background:
+    radial-gradient(600px 280px at 85% 20%, rgba(45, 212, 160, 0.22), transparent 65%),
+    radial-gradient(420px 220px at 10% 80%, rgba(94, 114, 255, 0.16), transparent 65%),
+    linear-gradient(135deg, #0d1920 0%, #090c14 100%);
+}
+
+.cinema-hero.green-store-hero {
+  padding: 22px 24px;
+  min-height: 232px;
+  background:
+    radial-gradient(620px 280px at 90% 10%, rgba(45, 212, 160, 0.2), transparent 65%),
+    linear-gradient(135deg, #0d181b 0%, #090c12 100%);
+}
+
+.green-backdrop-blur {
+  position: absolute;
+  inset: -20px;
+  width: calc(100% + 40px);
+  height: calc(100% + 40px);
+  object-fit: cover;
+  filter: blur(28px) brightness(0.28) saturate(1.3);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cinema-hero > * {
+  position: relative;
+  z-index: 2;
+}
+
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--emerald);
+  margin-bottom: 8px;
+}
+
+.hero-eyebrow svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.hero-headline {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  line-height: 1.18;
+}
+
+.hero-desc {
+  font-size: 12.8px;
+  color: var(--text-secondary);
+  margin-top: 6px;
+  max-width: 560px;
+  line-height: 1.5;
+}
+
+/* Radial Gauge */
+.radial-gauge {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.radial-gauge svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.radial-gauge-val {
+  position: absolute;
+  text-align: center;
+}
+
+.radial-gauge-val strong {
+  display: block;
+  font-size: 22px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  color: #ffffff;
+  line-height: 1;
+}
+
+.radial-gauge-val span {
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Profile Showcase Cards (Netflix Tier Deck) */
+.profile-card {
+  position: relative;
+  border-radius: 14px;
+  padding: 20px;
+  background: linear-gradient(180deg, rgba(23, 28, 43, 0.92) 0%, rgba(14, 18, 28, 0.96) 100%);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  overflow: hidden;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.profile-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--emerald);
+}
+
+.profile-card.tier-gamer::before {
+  background: linear-gradient(90deg, var(--accent), #8b9aff);
+}
+
+.profile-card.tier-extreme::before {
+  background: linear-gradient(90deg, var(--danger), var(--amber));
+}
+
+.profile-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--border-strong);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+}
+
+.profile-bullets {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.8px;
+  color: var(--text-secondary);
+}
+
+.profile-bullets li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.profile-bullets li::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--emerald);
+  flex-shrink: 0;
+}
+
+.tier-gamer .profile-bullets li::before { background: var(--accent-hover); }
+.tier-extreme .profile-bullets li::before { background: var(--danger); }
+
+/* Custom Range Sliders */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  outline: none;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--emerald);
+  border: 2px solid #09120e;
+  box-shadow: 0 0 10px var(--emerald-glow);
+  cursor: pointer;
+}
+
+/* Speake Avatars & Voice Stage */
+.avatar-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent) 0%, #2dd4a0 100%);
+  color: #071018;
+  font-weight: 800;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.avatar-circle.lg {
+  width: 62px;
+  height: 62px;
+  font-size: 22px;
+}
+
+.avatar-circle.speaking {
+  box-shadow: 0 0 0 3px var(--bg-surface), 0 0 0 5px var(--emerald), 0 0 22px var(--emerald-glow);
+}
+
+.avatar-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-sidebar);
+  background: var(--text-muted);
+}
+
+.avatar-status-dot.online {
+  background: var(--emerald);
+  box-shadow: 0 0 6px var(--emerald);
+}
+
+.voice-stage {
+  border-radius: 14px;
+  padding: 18px 22px;
+  background:
+    radial-gradient(420px 180px at 50% 0%, rgba(45, 212, 160, 0.16), transparent 70%),
+    linear-gradient(180deg, #101824 0%, #0b1019 100%);
+  border: 1px solid rgba(45, 212, 160, 0.32);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.voice-stage-peers {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.voice-ctrl-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.voice-ctrl-btn:hover { background: var(--bg-hover); }
+.voice-ctrl-btn.danger { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+.voice-ctrl-btn.active { background: rgba(255, 90, 95, 0.2); border-color: var(--danger); color: var(--danger); }
+.voice-ctrl-btn svg { width: 17px; height: 17px; }
+
+/* Shield Animated Emblem */
+.shield-emblem {
+  width: 96px;
+  height: 96px;
+  border-radius: 24px;
+  background: radial-gradient(circle at 35% 30%, rgba(45, 212, 160, 0.25), rgba(12, 20, 26, 0.9));
+  border: 1px solid rgba(45, 212, 160, 0.45);
+  box-shadow: 0 0 36px rgba(45, 212, 160, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--emerald);
+  flex-shrink: 0;
+}
+
+.shield-emblem svg {
+  width: 44px;
+  height: 44px;
+}
+
+.shield-emblem.scanning {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+  box-shadow: 0 0 36px var(--accent-glow);
+}
+
+.shield-emblem.alert {
+  border-color: var(--danger);
+  color: var(--danger);
+  box-shadow: 0 0 36px rgba(255, 90, 95, 0.28);
+}
+
+.cat-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cat-pill {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 99px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.cat-pill:hover { color: #ffffff; border-color: var(--border-strong); }
+.cat-pill.active { background: var(--accent); border-color: var(--accent-hover); color: #ffffff; }
