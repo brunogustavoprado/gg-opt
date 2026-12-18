@@ -169,6 +169,9 @@ const MANGO_RAM: Color32 = Color32::from_rgb(0xC2, 0x66, 0x93);
 const MANGO_FPS: Color32 = Color32::from_rgb(0xEB, 0x5B, 0x5B);
 const MANGO_FT: Color32 = Color32::from_rgb(0x1E, 0xF0, 0x24);
 const MANGO_TEXT: Color32 = Color32::WHITE;
+const OVERLAY_CHROMA_KEY: Color32 = Color32::from_rgb(1, 0, 1);
+#[cfg(windows)]
+const OVERLAY_CHROMA_COLORREF: u32 = 0x0001_0001; // RGB(1, 0, 1) as COLORREF 0x00BBGGRR
 
 fn paint_shadow_text(
     painter: &egui::Painter,
@@ -178,20 +181,9 @@ fn paint_shadow_text(
     font: FontId,
     color: Color32,
 ) {
-    painter.text(
-        pos + Vec2::new(1.5, 1.5),
-        align,
-        text,
-        font.clone(),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 215),
-    );
-    painter.text(
-        pos + Vec2::new(0.0, 1.0),
-        align,
-        text,
-        font.clone(),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 120),
-    );
+    let shadow = Color32::from_rgb(6, 6, 8);
+    painter.text(pos + Vec2::new(1.5, 1.5), align, text, font.clone(), shadow);
+    painter.text(pos + Vec2::new(0.0, 1.0), align, text, font.clone(), shadow);
     painter.text(pos, align, text, font, color);
 }
 
@@ -592,9 +584,89 @@ fn paint_frametime_wave(
     let shadow_pts: Vec<Pos2> = pts.iter().map(|p| *p + Vec2::new(1.0, 1.0)).collect();
     painter.add(egui::Shape::line(
         shadow_pts,
-        Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 155)),
+        Stroke::new(2.0_f32, Color32::from_rgb(6, 6, 8)),
     ));
     painter.add(egui::Shape::line(pts, Stroke::new(1.8_f32, MANGO_FT)));
+}
+
+#[cfg(windows)]
+fn apply_overlay_win32_transparency(opacity: f32) {
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    type GetWindowLongFn = unsafe extern "system" fn(HWND, i32) -> i32;
+    type SetWindowLongFn = unsafe extern "system" fn(HWND, i32, i32) -> i32;
+    type SetLayeredFn = unsafe extern "system" fn(HWND, u32, u8, u32) -> i32;
+
+    static USER32_FNS: OnceLock<(Option<GetWindowLongFn>, Option<SetWindowLongFn>, Option<SetLayeredFn>)> =
+        OnceLock::new();
+    let (get_wl, set_wl, set_layered) = unsafe {
+        *USER32_FNS.get_or_init(|| {
+            let dll: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+            let h = LoadLibraryW(dll.as_ptr());
+            if h.is_null() {
+                (None, None, None)
+            } else {
+                (
+                    GetProcAddress(h, b"GetWindowLongW\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"SetWindowLongW\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"SetLayeredWindowAttributes\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                )
+            }
+        })
+    };
+
+    let (Some(get_wl), Some(set_wl), Some(set_layered)) = (get_wl, set_wl, set_layered) else {
+        return;
+    };
+
+    let title_w: Vec<u16> = "GG-OPT FPS Overlay\0".encode_utf16().collect();
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), title_w.as_ptr()) };
+    if hwnd.is_null() {
+        return;
+    }
+
+    let mode_key: u16 = if opacity <= 0.01 {
+        0
+    } else {
+        let a = ((opacity.clamp(0.05, 0.95) * 0.85 + 0.15) * 255.0).round() as u16;
+        a.max(1)
+    };
+
+    static CACHE: OnceLock<Mutex<(isize, u16)>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new((0, u16::MAX)));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.0 == hwnd as isize && guard.1 == mode_key {
+            return;
+        }
+        *guard = (hwnd as isize, mode_key);
+    }
+
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_LAYERED: u32 = 0x0008_0000;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+    const LWA_COLORKEY: u32 = 0x0000_0001;
+    const LWA_ALPHA: u32 = 0x0000_0002;
+
+    unsafe {
+        let cur = get_wl(hwnd, GWL_EXSTYLE) as u32;
+        let desired = cur | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if cur != desired {
+            set_wl(hwnd, GWL_EXSTYLE, desired as i32);
+        }
+        if mode_key == 0 {
+            set_layered(hwnd, OVERLAY_CHROMA_COLORREF, 255, LWA_COLORKEY);
+        } else {
+            set_layered(hwnd, 0, mode_key as u8, LWA_ALPHA);
+        }
+    }
 }
 
 pub fn show_mangohud_viewport(
@@ -637,18 +709,22 @@ pub fn show_mangohud_viewport(
     let fps_clone = fps.clone();
     ctx.show_viewport_immediate(vp_id, builder, move |ov_ctx, _class| {
         ov_ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        #[cfg(windows)]
+        apply_overlay_win32_transparency(cfg_clone.opacity);
+
+        let panel_fill = if cfg_clone.opacity <= 0.01 {
+            OVERLAY_CHROMA_KEY
+        } else {
+            Color32::from_rgb(2, 2, 2)
+        };
         ov_ctx.style_mut(|st| {
-            st.visuals.panel_fill = Color32::TRANSPARENT;
-            st.visuals.window_fill = Color32::TRANSPARENT;
-            st.visuals.extreme_bg_color = Color32::TRANSPARENT;
+            st.visuals.panel_fill = panel_fill;
+            st.visuals.window_fill = panel_fill;
+            st.visuals.extreme_bg_color = panel_fill;
             st.spacing.window_margin = Margin::ZERO;
         });
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::ZERO),
-            )
+            .frame(egui::Frame::none().fill(panel_fill).inner_margin(Margin::ZERO))
             .show(ov_ctx, |ui| {
                 ui.set_min_size(size);
                 draw_mangohud_contents(ui, &cfg_clone, &snap_clone, &fps_clone);

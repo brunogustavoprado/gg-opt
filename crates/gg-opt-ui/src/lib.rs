@@ -12,7 +12,7 @@ pub fn run_gui() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("GG-OPT — Windows Performance & Optimization Suite")
             .with_decorations(false)
-            .with_transparent(true)
+            .with_transparent(false)
             .with_inner_size([1340.0, 840.0])
             .with_min_inner_size([1020.0, 660.0]),
         ..Default::default()
