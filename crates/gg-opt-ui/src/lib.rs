@@ -1,5 +1,6 @@
 pub mod app;
 pub mod gaming;
+mod green_games;
 pub mod icons;
 pub mod overlay;
 pub mod panels;

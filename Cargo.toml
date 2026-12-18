@@ -10,10 +10,11 @@ members = [
     "crates/gg-opt-app",
     "crates/gg-opt-speake-server",
     "crates/gg-opt-shield",
+    "crates/gg-opt-greengames",
 ]
 
 [workspace.package]
-version = "6.3.1"
+version = "6.4.0"
 edition = "2021"
 
 [workspace.dependencies]
@@ -46,7 +47,7 @@ winresource = "0.1"
 
 [profile.release]
 opt-level = "z"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 4
 panic = "abort"
 strip = "symbols"

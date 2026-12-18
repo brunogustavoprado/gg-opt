@@ -452,8 +452,13 @@ pub fn steam_mode_titlebar(
                                 Pos2::new(tab_rect.left() + 12.0_f32, tab_rect.bottom() - 3.0_f32),
                                 Pos2::new(tab_rect.right() - 12.0_f32, tab_rect.bottom()),
                             );
+                            let bar_col = if *label == "GREEN GAMES" {
+                                STATUS_OK
+                            } else {
+                                ACCENT_PRIMARY
+                            };
                             ui.painter()
-                                .rect_filled(bar, Rounding::same(2.0), ACCENT_PRIMARY);
+                                .rect_filled(bar, Rounding::same(2.0), bar_col);
                         }
                     }
                     if tab_resp.clicked() {

@@ -1863,7 +1863,7 @@ pub fn http_request(
     winhttp_request(method, full_url, extra_headers, body)
 }
 
-pub(crate) fn winhttp_request(
+pub fn winhttp_request(
     method: &str,
     full_url: &str,
     extra_headers: &str,
@@ -1880,7 +1880,7 @@ pub(crate) fn winhttp_request(
     }
 }
 
-pub(crate) fn winhttp_download_bytes(
+pub fn winhttp_download_bytes(
     full_url: &str,
     extra_headers: &str,
 ) -> Result<(u16, Vec<u8>), String> {

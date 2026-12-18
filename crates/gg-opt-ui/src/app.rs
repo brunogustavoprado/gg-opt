@@ -1,3 +1,4 @@
+use crate::green_games::{render_green_games_workspace, GreenGamesUiState};
 use crate::icons::IconKind;
 use crate::overlay::{close_mangohud_viewport, show_mangohud_viewport, OverlayConfig};
 use crate::panels::risk_color;
@@ -19,6 +20,7 @@ use gg_opt_core::{
     ApplyResult, DiffItem, ProfileTier, RiskLevel, SnapshotEngine, SnapshotSummary, Tweak,
     TweakCategory, TweakState,
 };
+use gg_opt_greengames::{DownloadState, GreenGamesService};
 use gg_opt_sysinfo::{detect_system_context, SystemContext};
 use gg_opt_telemetry::TelemetryService;
 use gg_opt_tweaks::m4_network::DnsBenchmarkEntry;
@@ -65,6 +67,7 @@ pub enum AppMode {
     Gaming,
     Speake,
     Shield,
+    GreenGames,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +290,8 @@ pub struct GgOptApp {
     pub speake_ui: SpeakeUiState,
     pub shield: ShieldService,
     pub shield_ui: ShieldUiState,
+    pub green_games: GreenGamesService,
+    pub green_ui: GreenGamesUiState,
     pub force_quit: bool,
     pub window_hidden: bool,
     pub update_status: UpdateUiStatus,
@@ -310,6 +315,10 @@ impl GgOptApp {
         let shield_wake = ctx.clone();
         let shield = ShieldService::start(Box::new(move || {
             shield_wake.request_repaint();
+        }));
+        let green_wake = ctx.clone();
+        let green_games = GreenGamesService::start(Box::new(move || {
+            green_wake.request_repaint();
         }));
         let overlay_visible_flag = Arc::new(AtomicBool::new(false));
         let background_active_flag = Arc::new(AtomicBool::new(false));
@@ -464,6 +473,8 @@ impl GgOptApp {
             speake_ui: SpeakeUiState::default(),
             shield,
             shield_ui: ShieldUiState::default(),
+            green_games,
+            green_ui: GreenGamesUiState::default(),
             force_quit: false,
             window_hidden: false,
             update_status: UpdateUiStatus::Idle,
@@ -1116,10 +1127,18 @@ impl eframe::App for GgOptApp {
 
         let shield_scanning = self.app_mode == AppMode::Shield
             && self.shield.snapshot().scan_progress.running;
+        let green_downloading = self.app_mode == AppMode::GreenGames
+            && self.green_games.snapshot().downloads.values().any(|d| {
+                matches!(
+                    d.state,
+                    DownloadState::Downloading | DownloadState::FetchingMetadata
+                )
+            });
         if should_show_hud || speake_live {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.applying
             || shield_scanning
+            || green_downloading
             || self.gpu_watchdog.is_some()
             || matches!(self.update_status, UpdateUiStatus::Checking)
             || self.updating_now
@@ -1135,12 +1154,13 @@ impl eframe::App for GgOptApp {
             ctx.request_repaint_after(Duration::from_millis(160));
         }
 
-        // Clean Top Mode Bar (`OTIMIZAÇÃO` | `GAMING` | `SPEAKE` | `SHIELD`)
+        // Clean Top Mode Bar (`OTIMIZAÇÃO` | `GAMING` | `SPEAKE` | `SHIELD` | `GREEN GAMES`)
         let mut mode_idx = match self.app_mode {
             AppMode::Optimization => 0,
             AppMode::Gaming => 1,
             AppMode::Speake => 2,
             AppMode::Shield => 3,
+            AppMode::GreenGames => 4,
         };
         let (upd_visual, upd_tooltip) = if self.updating_now {
             (
@@ -1176,7 +1196,7 @@ impl eframe::App for GgOptApp {
         let tb = steam_mode_titlebar(
             ctx,
             &mut mode_idx,
-            &["OTIMIZAÇÃO", "GAMING", "SPEAKE", "SHIELD"],
+            &["OTIMIZAÇÃO", "GAMING", "SPEAKE", "SHIELD", "GREEN GAMES"],
             upd_visual,
             &upd_tooltip,
         );
@@ -1207,6 +1227,7 @@ impl eframe::App for GgOptApp {
             1 => AppMode::Gaming,
             2 => AppMode::Speake,
             3 => AppMode::Shield,
+            4 => AppMode::GreenGames,
             _ => AppMode::Optimization,
         };
 
@@ -1327,6 +1348,9 @@ impl eframe::App for GgOptApp {
             }
             AppMode::Shield => {
                 render_shield_workspace(ctx, &self.shield, &mut self.shield_ui);
+            }
+            AppMode::GreenGames => {
+                render_green_games_workspace(ctx, &self.green_games, &mut self.green_ui);
             }
             AppMode::Optimization => {
                 // Cinema Obsidian Left Sidebar (228px)
