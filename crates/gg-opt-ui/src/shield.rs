@@ -50,7 +50,7 @@ pub fn render_shield_workspace(
         ctx.request_repaint_after(Duration::from_millis(60));
     }
 
-    render_shield_sidebar(ctx, &snap, ui_state);
+    render_shield_sidebar(ctx, shield, &snap, ui_state);
 
     egui::CentralPanel::default()
         .frame(
@@ -92,6 +92,7 @@ pub fn render_shield_workspace(
 
 fn render_shield_sidebar(
     ctx: &egui::Context,
+    shield: &ShieldService,
     snap: &ShieldSnapshot,
     ui_state: &mut ShieldUiState,
 ) {
@@ -107,6 +108,7 @@ fn render_shield_sidebar(
         .filter(|f| f.severity == ThreatSeverity::Suspicious)
         .count();
 
+    let shield_off = !snap.config.realtime_enabled && !snap.config.ransomware_honeypot_enabled;
     let has_critical = critical_findings > 0 || unhandled_alerts > 0;
     let has_suspicious = suspicious_findings > 0 || !snap.watcher_active;
 
@@ -114,6 +116,8 @@ fn render_shield_sidebar(
         (STATUS_DANGER, "AMEAÇA DETECTADA")
     } else if suspicious_findings > 0 {
         (STATUS_WARN, "ALERTA SUSPEITO")
+    } else if shield_off {
+        (TEXT_MUTED, "ESCUDO DESATIVADO")
     } else if has_suspicious {
         (STATUS_WARN, "PROTEÇÃO PAUSADA")
     } else {
@@ -202,6 +206,31 @@ fn render_shield_sidebar(
                         .monospace()
                         .color(TEXT_MUTED),
                     );
+                    ui.add_space(8.0);
+                    if shield_off {
+                        if primary_button(ui, "Ativar Proteção").clicked() {
+                            shield.update_config(|c| {
+                                c.realtime_enabled = true;
+                                c.ransomware_honeypot_enabled = true;
+                            });
+                            shield.refresh_network();
+                            ui_state.action_feedback = Some((
+                                true,
+                                "GG-SHIELD ativado: monitoramento em tempo real e anti-ransomware ligados."
+                                    .into(),
+                            ));
+                        }
+                    } else if subtle_button(ui, "Desativar Proteção").clicked() {
+                        shield.update_config(|c| {
+                            c.realtime_enabled = false;
+                            c.ransomware_honeypot_enabled = false;
+                        });
+                        ui_state.action_feedback = Some((
+                            true,
+                            "GG-SHIELD desativado (apenas varreduras manuais permanecem disponíveis)."
+                                .into(),
+                        ));
+                    }
                 });
             });
 

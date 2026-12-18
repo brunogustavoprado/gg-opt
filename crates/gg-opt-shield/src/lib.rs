@@ -60,7 +60,9 @@ impl ShieldService {
             persistence: Vec::new(),
             net_connections: Vec::new(),
             honeypot_path: Arc::clone(&honeypot_path),
-            status_log: vec!["GG-SHIELD inicializado (7 camadas ativas).".into()],
+            status_log: vec![
+                "GG-SHIELD em espera (desativado por padrão — ative quando desejar).".into(),
+            ],
         }));
 
         // Spawn Real-Time Folder Watcher + Anti-Ransomware Honeypot loop
@@ -85,8 +87,7 @@ impl ShieldService {
             });
         }
 
-        // Initial background snapshot of active TCP connections & persistence
-        let svc = Self {
+        Self {
             config,
             scan_progress,
             scan_cancel,
@@ -96,9 +97,7 @@ impl ShieldService {
             stop_flag,
             shared,
             wake: wake_arc,
-        };
-        svc.refresh_network();
-        svc
+        }
     }
 
     fn push_log(&self, msg: impl Into<String>) {

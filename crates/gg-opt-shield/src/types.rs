@@ -196,8 +196,8 @@ pub struct ShieldConfig {
 impl Default for ShieldConfig {
     fn default() -> Self {
         Self {
-            realtime_enabled: true,
-            ransomware_honeypot_enabled: true,
+            realtime_enabled: false,
+            ransomware_honeypot_enabled: false,
             auto_quarantine_critical: false,
             cloud_lookup_enabled: true,
             virustotal_api_key: String::new(),
