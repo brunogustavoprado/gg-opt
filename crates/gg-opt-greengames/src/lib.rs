@@ -11,18 +11,15 @@ use std::time::Duration;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 pub const SAMPLE_CATALOG_JSON: &str = r#"{
-  "games": [
+  "name": "Green",
+  "downloads": [
     {
-      "id": "meu-jogo-indie",
-      "title": "Meu Jogo Indie",
-      "magnet": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=MeuJogo",
-      "cover_url": "https://exemplo.com/capa.jpg",
-      "description": "Descricao curta do seu jogo publicado via magnet torrent.",
-      "genre": "Ação / Indie",
-      "size": "1.2 GB",
-      "version": "1.0",
-      "author": "Você",
-      "exe_rel_path": "MeuJogo.exe"
+      "title": "Lake Ville meu Jogo",
+      "uris": [
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=LakeVille"
+      ],
+      "uploadDate": "2024-10-10T23:00:00.000Z",
+      "fileSize": "130.1 GB"
     }
   ]
 }"#;
@@ -35,17 +32,20 @@ pub struct GreenGameEntry {
     pub title: String,
     #[serde(alias = "magnet_uri", alias = "url")]
     pub magnet: String,
+    pub uris: Vec<String>,
     #[serde(alias = "cover", alias = "image")]
     pub cover_url: String,
     #[serde(alias = "desc")]
     pub description: String,
     #[serde(alias = "category")]
     pub genre: String,
-    #[serde(alias = "size_text")]
+    #[serde(alias = "size_text", alias = "fileSize", alias = "file_size")]
     pub size: String,
     pub version: String,
     #[serde(alias = "developer")]
     pub author: String,
+    #[serde(alias = "uploadDate")]
+    pub upload_date: String,
     #[serde(alias = "exe", alias = "exe_path")]
     pub exe_rel_path: String,
 }
@@ -56,12 +56,14 @@ impl Default for GreenGameEntry {
             id: String::new(),
             title: String::new(),
             magnet: String::new(),
+            uris: Vec::new(),
             cover_url: String::new(),
             description: String::new(),
             genre: "Indie".to_string(),
             size: String::new(),
-            version: "1.0".to_string(),
+            version: String::new(),
             author: String::new(),
+            upload_date: String::new(),
             exe_rel_path: String::new(),
         }
     }
@@ -222,7 +224,16 @@ pub fn is_valid_magnet_or_torrent_url(url: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RawCatalog {
-    Wrapped { games: Vec<GreenGameEntry> },
+    Hydra {
+        #[serde(default)]
+        name: String,
+        downloads: Vec<GreenGameEntry>,
+    },
+    Wrapped {
+        #[serde(default)]
+        name: String,
+        games: Vec<GreenGameEntry>,
+    },
     Array(Vec<GreenGameEntry>),
 }
 
@@ -233,22 +244,46 @@ pub fn parse_catalog_json(raw: &str) -> Result<Vec<GreenGameEntry>, String> {
     }
     let parsed: RawCatalog = serde_json::from_str(cleaned)
         .map_err(|e| format!("JSON inválido no catálogo Green Games: {e}"))?;
-    let raw_list = match parsed {
-        RawCatalog::Wrapped { games } => games,
-        RawCatalog::Array(games) => games,
+    let (raw_source_name, raw_list) = match parsed {
+        RawCatalog::Hydra { name, downloads } => (name, downloads),
+        RawCatalog::Wrapped { name, games } => (name, games),
+        RawCatalog::Array(games) => (String::new(), games),
     };
+    let source_name = raw_source_name.trim().to_string();
 
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(raw_list.len());
     for mut g in raw_list {
         g.title = g.title.trim().to_string();
         g.magnet = g.magnet.trim().to_string();
+        g.uris = g
+            .uris
+            .into_iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
+        if g.magnet.is_empty() && !g.uris.is_empty() {
+            if let Some(m) = g
+                .uris
+                .iter()
+                .find(|u| u.to_ascii_lowercase().starts_with("magnet:?"))
+            {
+                g.magnet = m.clone();
+            } else if let Some(h) = g
+                .uris
+                .iter()
+                .find(|u| u.to_ascii_lowercase().starts_with("https://"))
+            {
+                g.magnet = h.clone();
+            }
+        }
         g.cover_url = g.cover_url.trim().to_string();
         g.description = g.description.trim().to_string();
         g.genre = g.genre.trim().to_string();
         g.size = g.size.trim().to_string();
         g.version = g.version.trim().to_string();
         g.author = g.author.trim().to_string();
+        g.upload_date = g.upload_date.trim().to_string();
         g.exe_rel_path = g.exe_rel_path.trim().to_string();
 
         if g.title.is_empty() || !is_valid_magnet_or_torrent_url(&g.magnet) {
@@ -268,11 +303,11 @@ pub fn parse_catalog_json(raw: &str) -> Result<Vec<GreenGameEntry>, String> {
         }
         g.id = unique_id;
 
+        if g.author.is_empty() && !source_name.is_empty() {
+            g.author = source_name.clone();
+        }
         if g.genre.is_empty() {
             g.genre = "Indie".to_string();
-        }
-        if g.version.is_empty() {
-            g.version = "1.0".to_string();
         }
         out.push(g);
     }
@@ -1147,6 +1182,33 @@ mod tests {
         assert_eq!(games2.len(), 1);
         assert_eq!(games2[0].id, "custom-id");
         assert_eq!(games2[0].genre, "Indie");
+    }
+
+    #[test]
+    fn parse_catalog_supports_green_downloads_schema() {
+        let json = r#"{
+            "name": "Green",
+            "downloads": [
+                {
+                    "title": "Lake Ville meu Jogo",
+                    "uris": [
+                        "https://mirror.example.com/game.torrent",
+                        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=LakeVille"
+                    ],
+                    "uploadDate": "2024-10-10T23:00:00.000Z",
+                    "fileSize": "130.1 GB"
+                }
+            ]
+        }"#;
+        let games = parse_catalog_json(json).expect("valid green downloads schema");
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "lake-ville-meu-jogo");
+        assert_eq!(games[0].title, "Lake Ville meu Jogo");
+        assert_eq!(games[0].author, "Green");
+        assert_eq!(games[0].size, "130.1 GB");
+        assert_eq!(games[0].upload_date, "2024-10-10T23:00:00.000Z");
+        assert!(games[0].magnet.starts_with("magnet:?"));
+        assert!(games[0].version.is_empty());
     }
 
     #[test]

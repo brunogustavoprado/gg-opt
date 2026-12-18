@@ -76,7 +76,6 @@ impl GreenGamesUiState {
                 continue;
             }
             if g.cover_url.trim().is_empty() {
-                self.cover_textures.insert(g.id.clone(), None);
                 continue;
             }
             if service.ensure_cover_bytes(&g.id, &g.cover_url).is_some() {
@@ -254,49 +253,57 @@ pub fn render_green_games_workspace(
                 .inner_margin(Margin::symmetric(20.0, 16.0)),
         )
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if let Some(ref msg) = state.toast.clone() {
+            let show_banners = |ui: &mut Ui, state: &mut GreenGamesUiState| {
+                if let Some(ref msg) = state.toast.clone() {
+                    inset_box(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(msg).size(12.0).color(STATUS_OK));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if subtle_button(ui, "Fechar").clicked() {
+                                    state.toast = None;
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(10.0);
+                }
+
+                if let Some(ref sync_msg) = snap.last_sync_status {
+                    if state.subtab == GreenGamesSubTab::Sources || snap.syncing {
+                        let is_err = sync_msg.starts_with("Falha") || sync_msg.starts_with("Erro");
                         inset_box(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(msg).size(12.0).color(STATUS_OK));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if subtle_button(ui, "Fechar").clicked() {
-                                        state.toast = None;
-                                    }
-                                });
-                            });
+                            ui.label(
+                                RichText::new(sync_msg)
+                                    .size(11.8)
+                                    .color(if is_err { STATUS_DANGER } else { STATUS_OK }),
+                            );
                         });
                         ui.add_space(10.0);
                     }
+                }
+            };
 
-                    if let Some(ref sync_msg) = snap.last_sync_status {
-                        if state.subtab == GreenGamesSubTab::Sources || snap.syncing {
-                            let is_err = sync_msg.starts_with("Falha") || sync_msg.starts_with("Erro");
-                            inset_box(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(sync_msg)
-                                        .size(11.8)
-                                        .color(if is_err { STATUS_DANGER } else { STATUS_OK }),
-                                );
-                            });
-                            ui.add_space(10.0);
+            if state.subtab == GreenGamesSubTab::Store {
+                show_banners(ui, state);
+                render_store_view(ctx, service, state, &snap, ui);
+            } else {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        show_banners(ui, state);
+                        match state.subtab {
+                            GreenGamesSubTab::Store => {}
+                            GreenGamesSubTab::Downloads => {
+                                render_downloads_view(service, state, &snap, ui)
+                            }
+                            GreenGamesSubTab::Sources => {
+                                render_sources_view(ctx, service, state, &snap, ui)
+                            }
                         }
-                    }
-
-                    match state.subtab {
-                        GreenGamesSubTab::Store => render_store_view(ctx, service, state, &snap, ui),
-                        GreenGamesSubTab::Downloads => {
-                            render_downloads_view(service, state, &snap, ui)
-                        }
-                        GreenGamesSubTab::Sources => {
-                            render_sources_view(ctx, service, state, &snap, ui)
-                        }
-                    }
-                });
+                    });
+            }
         });
 }
 
@@ -397,32 +404,42 @@ fn render_store_view(
                 .hint_text("Buscar jogo, gênero ou autor..."),
         );
 
-        let mut genres = BTreeSet::new();
-        genres.insert("Todos".to_string());
+        let mut distinct_genres = BTreeSet::new();
         for g in &snap.games {
-            if !g.genre.trim().is_empty() {
-                genres.insert(g.genre.trim().to_string());
+            let trimmed = g.genre.trim();
+            if !trimmed.is_empty() {
+                distinct_genres.insert(trimmed.to_string());
             }
         }
-        for genre in genres {
-            let active = state.genre_filter == genre;
-            let text_col = if active {
-                Color32::from_rgb(9, 12, 16)
-            } else {
-                TEXT_SECONDARY
-            };
-            let fill = if active { STATUS_OK } else { BG_SURFACE_ALT };
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(&genre).size(11.5).strong().color(text_col))
-                        .fill(fill)
-                        .stroke(Stroke::new(1.0_f32, if active { STATUS_OK } else { BORDER_HAIRLINE }))
-                        .rounding(Rounding::same(99.0)),
-                )
-                .clicked()
-            {
-                state.genre_filter = genre;
+        if distinct_genres.len() >= 2 {
+            let mut pills = Vec::with_capacity(distinct_genres.len() + 1);
+            pills.push("Todos".to_string());
+            pills.extend(distinct_genres);
+            for genre in pills {
+                let active = state.genre_filter == genre;
+                let text_col = if active {
+                    Color32::from_rgb(9, 12, 16)
+                } else {
+                    TEXT_SECONDARY
+                };
+                let fill = if active { STATUS_OK } else { BG_SURFACE_ALT };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(&genre).size(11.5).strong().color(text_col))
+                            .fill(fill)
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if active { STATUS_OK } else { BORDER_HAIRLINE },
+                            ))
+                            .rounding(Rounding::same(99.0)),
+                    )
+                    .clicked()
+                {
+                    state.genre_filter = genre;
+                }
             }
+        } else {
+            state.genre_filter = "Todos".to_string();
         }
 
         let inst_fill = if state.only_installed {
@@ -510,112 +527,131 @@ fn render_store_view(
     let card_w = 192.0_f32;
     let cols = (((avail_w + gap) / (card_w + gap)).floor() as usize).max(1);
     let card_h = 264.0_f32;
+    let total_rows = filtered.len().div_ceil(cols);
 
     let mut clicked_select: Option<String> = None;
-    for chunk in filtered.chunks(cols) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for game in chunk {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                let selected = state.selected_game_id.as_deref() == Some(game.id.as_str())
-                    || (state.selected_game_id.is_none() && game.id == hero.id);
-                let hovered = resp.hovered();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+        egui::ScrollArea::vertical()
+            .id_salt("gg_green_grid")
+            .auto_shrink([false, false])
+            .show_rows(ui, card_h, total_rows, |ui, row_range| {
+                for row_idx in row_range {
+                    let start = row_idx * cols;
+                    let end = (start + cols).min(filtered.len());
+                    let chunk = &filtered[start..end];
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for game in chunk {
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                            let selected = state.selected_game_id.as_deref()
+                                == Some(game.id.as_str())
+                                || (state.selected_game_id.is_none() && game.id == hero.id);
+                            let hovered = resp.hovered();
 
-                if ui.is_rect_visible(rect) {
-                    let border_col = if selected || hovered {
-                        STATUS_OK
-                    } else {
-                        BORDER_HAIRLINE
-                    };
-                    let stroke_w = if selected { 2.0_f32 } else { 1.0_f32 };
-                    ui.painter().rect(
-                        rect,
-                        Rounding::same(12.0),
-                        BG_SURFACE,
-                        Stroke::new(stroke_w, border_col),
-                    );
+                            if ui.is_rect_visible(rect) {
+                                let border_col = if selected || hovered {
+                                    STATUS_OK
+                                } else {
+                                    BORDER_HAIRLINE
+                                };
+                                let stroke_w = if selected { 2.0_f32 } else { 1.0_f32 };
+                                ui.painter().rect(
+                                    rect,
+                                    Rounding::same(12.0),
+                                    BG_SURFACE,
+                                    Stroke::new(stroke_w, border_col),
+                                );
 
-                    let tex = state.cover_textures.get(&game.id).and_then(|o| o.as_ref());
-                    paint_green_poster(ui.painter(), rect, game, tex);
+                                let tex =
+                                    state.cover_textures.get(&game.id).and_then(|o| o.as_ref());
+                                paint_green_poster(ui.painter(), rect, game, tex);
 
-                    // Top status pill
-                    let inst = snap.installed.get(&game.id);
-                    let dl = snap.downloads.get(&game.id);
-                    let (pill_text, pill_col) = status_badge_info(inst, dl);
-                    let p_rect = Rect::from_min_size(
-                        Pos2::new(rect.left() + 8.0, rect.top() + 8.0),
-                        Vec2::new(92.0, 20.0),
-                    );
-                    ui.painter().rect_filled(
-                        p_rect,
-                        Rounding::same(99.0),
-                        Color32::from_rgba_unmultiplied(9, 12, 16, 222),
-                    );
-                    ui.painter().text(
-                        p_rect.center(),
-                        Align2::CENTER_CENTER,
-                        pill_text,
-                        FontId::monospace(9.0),
-                        pill_col,
-                    );
+                                // Top status pill
+                                let inst = snap.installed.get(&game.id);
+                                let dl = snap.downloads.get(&game.id);
+                                let (pill_text, pill_col) = status_badge_info(inst, dl);
+                                let p_rect = Rect::from_min_size(
+                                    Pos2::new(rect.left() + 8.0, rect.top() + 8.0),
+                                    Vec2::new(92.0, 20.0),
+                                );
+                                ui.painter().rect_filled(
+                                    p_rect,
+                                    Rounding::same(99.0),
+                                    Color32::from_rgba_unmultiplied(9, 12, 16, 222),
+                                );
+                                ui.painter().text(
+                                    p_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    pill_text,
+                                    FontId::monospace(9.0),
+                                    pill_col,
+                                );
 
-                    // Bottom gradient scrim
-                    let bands = 6usize;
-                    let scrim_top = rect.bottom() - rect.height() * 0.42;
-                    let bh = (rect.bottom() - scrim_top) / bands as f32;
-                    for b in 0..bands {
-                        let alpha = ((b + 1) as f32 / bands as f32 * 235.0) as u8;
-                        let y0 = scrim_top + b as f32 * bh;
-                        let y1 = (y0 + bh + 1.0).min(rect.bottom() - 1.0);
-                        let rnd = if b == bands - 1 {
-                            Rounding {
-                                nw: 0.0,
-                                ne: 0.0,
-                                sw: 11.0,
-                                se: 11.0,
+                                // Bottom gradient scrim
+                                let bands = 6usize;
+                                let scrim_top = rect.bottom() - rect.height() * 0.42;
+                                let bh = (rect.bottom() - scrim_top) / bands as f32;
+                                for b in 0..bands {
+                                    let alpha = ((b + 1) as f32 / bands as f32 * 235.0) as u8;
+                                    let y0 = scrim_top + b as f32 * bh;
+                                    let y1 = (y0 + bh + 1.0).min(rect.bottom() - 1.0);
+                                    let rnd = if b == bands - 1 {
+                                        Rounding {
+                                            nw: 0.0,
+                                            ne: 0.0,
+                                            sw: 11.0,
+                                            se: 11.0,
+                                        }
+                                    } else {
+                                        Rounding::ZERO
+                                    };
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_max(
+                                            Pos2::new(rect.left() + 1.0, y0),
+                                            Pos2::new(rect.right() - 1.0, y1),
+                                        ),
+                                        rnd,
+                                        Color32::from_rgba_unmultiplied(8, 10, 15, alpha),
+                                    );
+                                }
+
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 11.0, rect.bottom() - 38.0),
+                                    Align2::LEFT_TOP,
+                                    truncate_str(&game.title, 20),
+                                    FontId::proportional(13.5),
+                                    TEXT_PRIMARY,
+                                );
+                                let sub_tag = if !game.author.is_empty() {
+                                    game.author.as_str()
+                                } else {
+                                    game.genre.as_str()
+                                };
+                                let meta = if game.size.is_empty() {
+                                    sub_tag.to_string()
+                                } else {
+                                    format!("{} · {}", game.size, sub_tag)
+                                };
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 11.0, rect.bottom() - 20.0),
+                                    Align2::LEFT_TOP,
+                                    truncate_str(&meta, 24),
+                                    FontId::proportional(10.5),
+                                    TEXT_SECONDARY,
+                                );
                             }
-                        } else {
-                            Rounding::ZERO
-                        };
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(rect.left() + 1.0, y0),
-                                Pos2::new(rect.right() - 1.0, y1),
-                            ),
-                            rnd,
-                            Color32::from_rgba_unmultiplied(8, 10, 15, alpha),
-                        );
-                    }
 
-                    ui.painter().text(
-                        Pos2::new(rect.left() + 11.0, rect.bottom() - 38.0),
-                        Align2::LEFT_TOP,
-                        truncate_str(&game.title, 20),
-                        FontId::proportional(13.5),
-                        TEXT_PRIMARY,
-                    );
-                    let meta = if game.size.is_empty() {
-                        game.genre.clone()
-                    } else {
-                        format!("{} · {}", game.genre, game.size)
-                    };
-                    ui.painter().text(
-                        Pos2::new(rect.left() + 11.0, rect.bottom() - 20.0),
-                        Align2::LEFT_TOP,
-                        truncate_str(&meta, 24),
-                        FontId::proportional(10.5),
-                        TEXT_SECONDARY,
-                    );
+                            if resp.clicked() {
+                                clicked_select = Some(game.id.clone());
+                                state.confirm_uninstall_id = None;
+                            }
+                        }
+                    });
                 }
-
-                if resp.clicked() {
-                    clicked_select = Some(game.id.clone());
-                    state.confirm_uninstall_id = None;
-                }
-            }
-        });
-        ui.add_space(gap);
-    }
+            });
+    });
 
     if let Some(id) = clicked_select {
         state.selected_game_id = Some(id);
@@ -658,9 +694,14 @@ fn render_hero_stage(
                     if !game.size.is_empty() {
                         badge(ui, &game.size, TEXT_SECONDARY);
                     }
-                    badge(ui, &format!("v{}", game.version), TEXT_MUTED);
+                    if !game.version.is_empty() {
+                        badge(ui, &format!("v{}", game.version), TEXT_MUTED);
+                    }
                     if !game.author.is_empty() {
                         badge(ui, &game.author, TEXT_MUTED);
+                    }
+                    if let Some(date_fmt) = format_upload_date(&game.upload_date) {
+                        badge(ui, &date_fmt, TEXT_MUTED);
                     }
                 });
 
@@ -1182,6 +1223,28 @@ fn format_speed(bps: f64) -> String {
     } else {
         format!("{:.0} KB/s", bps / 1024.0)
     }
+}
+
+fn format_upload_date(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() >= 10 {
+        let bytes = trimmed.as_bytes();
+        if bytes[4] == b'-' && bytes[7] == b'-' {
+            let y = &trimmed[0..4];
+            let m = &trimmed[5..7];
+            let d = &trimmed[8..10];
+            if y.chars().all(|c| c.is_ascii_digit())
+                && m.chars().all(|c| c.is_ascii_digit())
+                && d.chars().all(|c| c.is_ascii_digit())
+            {
+                return Some(format!("{d}/{m}/{y}"));
+            }
+        }
+    }
+    Some(trimmed.to_string())
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
