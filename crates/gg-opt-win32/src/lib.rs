@@ -2,6 +2,7 @@ pub mod cleaner;
 pub mod commands;
 pub mod ddcci;
 pub mod display_edid;
+pub mod exterminator;
 pub mod managers;
 pub mod memory_timer;
 pub mod pci_msi;

@@ -19,6 +19,7 @@ use gg_opt_win32::ddcci::PhysicalMonitorControl;
 use gg_opt_win32::display_edid::{
     clear_edid_override, hot_restart_gpu_driver, read_active_monitors_edid, MonitorInfo,
 };
+use gg_opt_win32::exterminator::{bad_process_catalog, BadProcessTarget};
 use gg_opt_win32::managers::{AppxItem, ServiceItem, StartupItem};
 use gg_opt_win32::memory_timer::{
     measure_sleep_jitter, purge_memory_list, MemoryCleanCommand, SleepBenchmarkResult,
@@ -36,6 +37,8 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
     Dashboard,
+    Exterminator,
+    DeepRegedit,
     Processes,
     Cleaner,
     Managers,
@@ -149,6 +152,12 @@ pub struct GgOptApp {
     pub dns_results: Vec<DnsBenchmarkEntry>,
     pub dns_rx: Option<Receiver<Vec<DnsBenchmarkEntry>>>,
 
+    // Exterminator & Deep Regedit
+    pub exterminator_targets: Vec<BadProcessTarget>,
+    pub exterminator_ifeo: bool,
+    pub running_exe_names: HashSet<String>,
+    pub regedit_filter_cat: Option<TweakCategory>,
+
     // Snapshots
     pub snapshots: Vec<SnapshotSummary>,
 }
@@ -176,7 +185,7 @@ impl GgOptApp {
             pending_modal: None,
             apply_rx: None,
             applying: false,
-            action_logs: vec!["GG-OPT v2.0 pronto. Nenhuma alteração é feita sem sua confirmação.".into()],
+            action_logs: vec!["GG-OPT v3.0 Mega Suite pronto. 100 ferramentas carregadas.".into()],
             sleep_bench: None,
             islc_threshold_mb: cfg.islc_threshold_mb,
             watchlist_input: cfg.game_watchlist.join(", "),
@@ -211,10 +220,24 @@ impl GgOptApp {
             pci_affinity_drafts: HashMap::new(),
             dns_results: Vec::new(),
             dns_rx: None,
+            exterminator_targets: bad_process_catalog(),
+            exterminator_ifeo: true,
+            running_exe_names: HashSet::new(),
+            regedit_filter_cat: None,
             snapshots: SnapshotEngine::list_snapshots(),
         };
+        app.refresh_running_exes();
         app.refresh_states();
         app
+    }
+
+    pub fn refresh_running_exes(&mut self) {
+        self.processes = list_processes_detailed();
+        self.running_exe_names = self
+            .processes
+            .iter()
+            .map(|p| p.name.to_lowercase())
+            .collect();
     }
 
     pub fn sync_selected_monitor_fields(&mut self) {
@@ -293,7 +316,7 @@ impl GgOptApp {
         });
     }
 
-    fn open_single_tweak_modal(&mut self, id: &'static str, is_revert: bool) {
+    pub fn open_single_tweak_modal(&mut self, id: &'static str, is_revert: bool) {
         let Some(t) = self.tweaks.iter().find(|tw| tw.meta().id == id) else {
             return;
         };
@@ -313,6 +336,22 @@ impl GgOptApp {
             is_revert,
             items,
             create_restore_point: false,
+        });
+    }
+
+    pub fn open_category_safe_modal(&mut self, cats: &[TweakCategory], title: &str) {
+        let mut items = Vec::new();
+        for t in &self.tweaks {
+            let m = t.meta();
+            if cats.contains(&m.category) && m.risk == RiskLevel::Safe {
+                items.extend(t.plan_apply(&self.sys));
+            }
+        }
+        self.pending_modal = Some(PendingModal {
+            title: title.to_string(),
+            is_revert: false,
+            items,
+            create_restore_point: true,
         });
     }
 
@@ -447,7 +486,7 @@ impl eframe::App for GgOptApp {
                             .strong()
                             .color(ACCENT_CYAN),
                     );
-                    badge(ui, "v2.0 PRO", ACCENT_CYAN);
+                    badge(ui, "v3.0 MEGA", ACCENT_CYAN);
                     ui.label(
                         RichText::new("Otimizador Nativo Windows (Leveza Linux)")
                             .size(12.0)
@@ -486,12 +525,14 @@ impl eframe::App for GgOptApp {
                     ui.separator();
 
                     nav_btn(ui, &mut self.active_tab, NavTab::Dashboard, "Dashboard & Game Boost");
+                    nav_btn(ui, &mut self.active_tab, NavTab::Exterminator, "Exterminador IFEO (18)");
+                    nav_btn(ui, &mut self.active_tab, NavTab::DeepRegedit, "Regedit Profundo (#57-#100)");
                     nav_btn(ui, &mut self.active_tab, NavTab::Processes, "Processos & Killer Ao Vivo");
                     nav_btn(ui, &mut self.active_tab, NavTab::Cleaner, "Limpeza Profunda (GB)");
                     nav_btn(ui, &mut self.active_tab, NavTab::Managers, "AppX, Serviços & Startup");
                     nav_btn(ui, &mut self.active_tab, NavTab::DisplayOc, "GPU, Monitor OC & DDC/CI");
                     nav_btn(ui, &mut self.active_tab, NavTab::PciNetwork, "PCIe MSI, Afinidade & DNS");
-                    nav_btn(ui, &mut self.active_tab, NavTab::Catalog, "Catálogo 56 Ferramentas");
+                    nav_btn(ui, &mut self.active_tab, NavTab::Catalog, "Catálogo 100 Ferramentas");
                     let snap_n = self.snapshots.len();
                     nav_btn(
                         ui,
@@ -514,6 +555,8 @@ impl eframe::App for GgOptApp {
         // Main Workspace
         egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
             NavTab::Dashboard => self.render_dashboard(ui),
+            NavTab::Exterminator => self.render_exterminator_tab(ui),
+            NavTab::DeepRegedit => self.render_deep_regedit_tab(ui),
             NavTab::Processes => self.render_processes_tab(ui),
             NavTab::Cleaner => self.render_cleaner_tab(ui),
             NavTab::Managers => self.render_managers_tab(ui),
@@ -848,7 +891,7 @@ impl GgOptApp {
 
     fn render_catalog_tab(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Catálogo Mestre (56 Ferramentas Nativas)");
+            ui.heading("Catálogo Mestre (100 Ferramentas Nativas)");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Prévia & Aplicar Selecionadas").clicked() {
                     self.open_selected_modal(false);
@@ -863,7 +906,7 @@ impl GgOptApp {
         });
 
         ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(self.catalog_cat.is_none(), "Todos (56)").clicked() {
+            if ui.selectable_label(self.catalog_cat.is_none(), "Todos (100)").clicked() {
                 self.catalog_cat = None;
             }
             for cat in TweakCategory::all() {
@@ -1008,7 +1051,7 @@ impl GgOptApp {
     }
 }
 
-fn impact_tag(cat: TweakCategory) -> &'static str {
+pub fn impact_tag(cat: TweakCategory) -> &'static str {
     match cat {
         TweakCategory::DebloatAi => "+RAM / PRIVACIDADE",
         TweakCategory::KernelRam => "+RAM / -LATÊNCIA",
@@ -1017,6 +1060,9 @@ fn impact_tag(cat: TweakCategory) -> &'static str {
         TweakCategory::InputUsb => "-INPUT LAG",
         TweakCategory::StorageBoot => "+DISCO / BOOT",
         TweakCategory::SystemSafety => "SISTEMA / GUARD",
+        TweakCategory::RegeditKernelUi => "REGEDIT KERNEL / UI",
+        TweakCategory::RegeditNetStorage => "REGEDIT AFD / NVME",
+        TweakCategory::LinuxLeanDeep => "LINUX-LEAN / ETW",
     }
 }
 

@@ -13,6 +13,9 @@ pub enum TweakCategory {
     InputUsb,
     StorageBoot,
     SystemSafety,
+    RegeditKernelUi,
+    RegeditNetStorage,
+    LinuxLeanDeep,
 }
 
 impl TweakCategory {
@@ -25,6 +28,9 @@ impl TweakCategory {
             TweakCategory::InputUsb,
             TweakCategory::StorageBoot,
             TweakCategory::SystemSafety,
+            TweakCategory::RegeditKernelUi,
+            TweakCategory::RegeditNetStorage,
+            TweakCategory::LinuxLeanDeep,
         ]
     }
 
@@ -37,6 +43,9 @@ impl TweakCategory {
             TweakCategory::InputUsb => "Input, USB & DPC",
             TweakCategory::StorageBoot => "Storage & Boot",
             TweakCategory::SystemSafety => "Updates & Safety",
+            TweakCategory::RegeditKernelUi => "Regedit Kernel & UI",
+            TweakCategory::RegeditNetStorage => "Regedit Rede & Disco",
+            TweakCategory::LinuxLeanDeep => "Linux-Lean & AutoLoggers",
         }
     }
 }

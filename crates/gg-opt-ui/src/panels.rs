@@ -1,11 +1,11 @@
-use crate::app::{GgOptApp, ManagerSubTab, OcCalcMode, ProcSortBy};
+use crate::app::{impact_tag, GgOptApp, ManagerSubTab, OcCalcMode, ProcSortBy};
 use crate::theme::{
     ACCENT_CYAN, BG_CARD, BG_CARD_ALT, BORDER_SUBTLE, STATUS_ADV, STATUS_EXTREME, STATUS_SAFE,
     TEXT_MUTED,
 };
 use crate::widgets::{badge, pill_toggle};
 use egui::{Color32, RichText, ScrollArea, Ui};
-use gg_opt_core::{RiskLevel, SnapshotEngine};
+use gg_opt_core::{RiskLevel, SnapshotEngine, TweakCategory, TweakState};
 use gg_opt_tweaks::m4_network::benchmark_dns_servers;
 use gg_opt_win32::cleaner::{clean_junk_categories, format_bytes, scan_junk_categories};
 use gg_opt_win32::commands::run_powershell;
@@ -13,6 +13,9 @@ use gg_opt_win32::ddcci::{list_ddcci_monitors, set_ddcci_vcp};
 use gg_opt_win32::display_edid::{
     build_edid_override_block, calculate_cvt_rb2, calculate_qft_lvt, clear_edid_override,
     hot_restart_gpu_driver, patch_edid_vrr_range, read_active_monitors_edid, write_edid_override,
+};
+use gg_opt_win32::exterminator::{
+    exterminate_target, is_ifeo_blocked, restore_target, ExterminateSafety,
 };
 use gg_opt_win32::managers::{
     list_installed_appx, list_startup_items, list_windows_services, remove_appx_package,
@@ -846,6 +849,266 @@ impl GgOptApp {
                     });
             }
         });
+    }
+
+    pub fn render_exterminator_tab(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Exterminador de Processos Ruins & Bloqueio IFEO Anti-Respawn");
+            if ui.button("Atualizar Status").clicked() {
+                self.refresh_running_exes();
+            }
+            ui.label("Ativar escudo IFEO (Debugger=systray.exe):");
+            pill_toggle(ui, &mut self.exterminator_ifeo);
+            if ui
+                .button(
+                    RichText::new("Exterminar Todos Seguros (Safe)")
+                        .strong()
+                        .color(STATUS_SAFE),
+                )
+                .clicked()
+            {
+                let ifeo = self.exterminator_ifeo;
+                let targets: Vec<_> = self
+                    .exterminator_targets
+                    .iter()
+                    .filter(|t| t.safety == ExterminateSafety::Safe)
+                    .cloned()
+                    .collect();
+                let mut ok = 0usize;
+                for t in &targets {
+                    if let Ok(msg) = exterminate_target(t, ifeo) {
+                        ok += 1;
+                        self.action_logs.push(msg);
+                    }
+                }
+                self.action_logs
+                    .push(format!("Exterminador Safe: {ok}/{} alvos neutralizados.", targets.len()));
+                self.refresh_running_exes();
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Encerra processos inúteis, desativa serviços/tarefas que os ressuscitam e aplica bloqueio IFEO permanente (processos vitais como WmiPrvSE, TextInputHost e WebView2 são blindados).",
+            )
+            .size(12.0)
+            .color(TEXT_MUTED),
+        );
+        ui.separator();
+
+        let total_est_mb: u32 = self.exterminator_targets.iter().map(|t| t.est_ram_mb).sum();
+        badge(
+            ui,
+            &format!(
+                "{} alvos mapeados | Economia estimada total: ~{} MB RAM",
+                self.exterminator_targets.len(),
+                total_est_mb
+            ),
+            ACCENT_CYAN,
+        );
+        ui.add_space(6.0);
+
+        let targets = self.exterminator_targets.clone();
+        let ifeo = self.exterminator_ifeo;
+        let mut refresh = false;
+
+        ScrollArea::vertical().show(ui, |ui| {
+            for t in &targets {
+                let running = self.running_exe_names.contains(&t.exe_name.to_lowercase());
+                let blocked = is_ifeo_blocked(t.exe_name);
+                let s_col = match t.safety {
+                    ExterminateSafety::Safe => STATUS_SAFE,
+                    ExterminateSafety::Advanced => STATUS_ADV,
+                    ExterminateSafety::Extreme => STATUS_EXTREME,
+                };
+
+                egui::Frame::none()
+                    .fill(BG_CARD)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(t.display_name).strong().size(13.5));
+                            badge(ui, t.exe_name, TEXT_MUTED);
+                            badge(ui, t.category, ACCENT_CYAN);
+                            badge(ui, &format!("~{} MB", t.est_ram_mb), STATUS_SAFE);
+                            badge(
+                                ui,
+                                match t.safety {
+                                    ExterminateSafety::Safe => "SAFE",
+                                    ExterminateSafety::Advanced => "AVANÇADO",
+                                    ExterminateSafety::Extreme => "EXTREMO",
+                                },
+                                s_col,
+                            );
+                            if running {
+                                badge(ui, "RODANDO", STATUS_ADV);
+                            } else {
+                                badge(ui, "INATIVO", TEXT_MUTED);
+                            }
+                            if blocked {
+                                badge(ui, "IFEO BLOQUEADO", STATUS_SAFE);
+                            }
+
+                            if ui
+                                .small_button(RichText::new("Exterminar").color(STATUS_EXTREME).strong())
+                                .clicked()
+                            {
+                                match exterminate_target(t, ifeo) {
+                                    Ok(msg) => {
+                                        self.action_logs.push(msg);
+                                        refresh = true;
+                                    }
+                                    Err(e) => self.action_logs.push(format!("Erro {}: {e}", t.exe_name)),
+                                }
+                            }
+                            if ui.small_button("Restaurar").clicked() {
+                                match restore_target(t) {
+                                    Ok(msg) => {
+                                        self.action_logs.push(msg);
+                                        refresh = true;
+                                    }
+                                    Err(e) => self.action_logs.push(format!("Erro restaurar: {e}")),
+                                }
+                            }
+                        });
+                        ui.label(RichText::new(t.description).size(12.0).color(TEXT_MUTED));
+                        if let Some(w) = t.warning {
+                            ui.label(RichText::new(format!("Aviso: {w}")).size(11.5).color(STATUS_EXTREME));
+                        }
+                    });
+            }
+        });
+        if refresh {
+            self.refresh_running_exes();
+        }
+    }
+
+    pub fn render_deep_regedit_tab(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Regedit Profundo, AutoLoggers & Linux-Lean (#57–#100)");
+            if ui
+                .button(RichText::new("Aplicar Pacote Regedit Seguro").color(STATUS_SAFE).strong())
+                .clicked()
+            {
+                self.open_category_safe_modal(
+                    &[TweakCategory::RegeditKernelUi, TweakCategory::RegeditNetStorage],
+                    "Pacote Regedit Seguro (Kernel, UI, AFD, NTFS, StorPort)",
+                );
+            }
+            if ui
+                .button(RichText::new("Aplicar Pacote Linux-Lean Seguro").color(ACCENT_CYAN).strong())
+                .clicked()
+            {
+                self.open_category_safe_modal(
+                    &[TweakCategory::LinuxLeanDeep],
+                    "Pacote Linux-Lean Seguro (AutoLoggers, Power GUIDs, Serviços Tier 1)",
+                );
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(self.regedit_filter_cat.is_none(), "Todos (#57–#100)")
+                .clicked()
+            {
+                self.regedit_filter_cat = None;
+            }
+            for c in [
+                TweakCategory::RegeditKernelUi,
+                TweakCategory::RegeditNetStorage,
+                TweakCategory::LinuxLeanDeep,
+            ] {
+                if ui
+                    .selectable_label(self.regedit_filter_cat == Some(c), c.title())
+                    .clicked()
+                {
+                    self.regedit_filter_cat = Some(c);
+                }
+            }
+        });
+        ui.separator();
+
+        let items: Vec<_> = self
+            .tweaks
+            .iter()
+            .filter_map(|t| {
+                let m = t.meta();
+                let in_scope = matches!(
+                    m.category,
+                    TweakCategory::RegeditKernelUi
+                        | TweakCategory::RegeditNetStorage
+                        | TweakCategory::LinuxLeanDeep
+                );
+                if !in_scope {
+                    return None;
+                }
+                if let Some(f) = self.regedit_filter_cat {
+                    if m.category != f {
+                        return None;
+                    }
+                }
+                Some((
+                    m,
+                    t.check_hardware_guard(&self.sys),
+                    t.plan_apply(&self.sys),
+                ))
+            })
+            .collect();
+
+        let mut action: Option<(&'static str, bool)> = None;
+        ScrollArea::vertical().show(ui, |ui| {
+            for (m, guard, diffs) in items {
+                let state = self.states.get(m.id).cloned().unwrap_or(TweakState::NotApplied);
+                egui::Frame::none()
+                    .fill(BG_CARD)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("#{:02} {}", m.number, m.name)).strong().size(13.5));
+                            badge(ui, m.risk.label(), risk_color(m.risk));
+                            badge(ui, impact_tag(m.category), ACCENT_CYAN);
+                            let s_col = match state {
+                                TweakState::Applied => STATUS_SAFE,
+                                TweakState::Partial => STATUS_ADV,
+                                TweakState::NotApplied => TEXT_MUTED,
+                                TweakState::Unsupported(_) => STATUS_EXTREME,
+                            };
+                            badge(ui, state.label(), s_col);
+                            if ui.small_button("Gravar").clicked() {
+                                action = Some((m.id, false));
+                            }
+                            if ui.small_button("Reverter").clicked() {
+                                action = Some((m.id, true));
+                            }
+                        });
+                        ui.label(RichText::new(m.summary).size(12.0).color(TEXT_MUTED));
+                        if let Some(g) = guard {
+                            ui.label(RichText::new(format!("Guarda: {g}")).size(11.5).color(STATUS_ADV));
+                        }
+                        if let Some(w) = m.warning {
+                            ui.label(RichText::new(format!("Aviso: {w}")).size(11.5).color(STATUS_EXTREME));
+                        }
+                        for d in diffs.iter().take(4) {
+                            ui.label(
+                                RichText::new(format!("  {}  :  {}  ->  {}", d.target, d.before, d.after))
+                                    .size(11.0)
+                                    .color(ACCENT_CYAN),
+                            );
+                        }
+                        if diffs.len() > 4 {
+                            ui.label(
+                                RichText::new(format!("  ... +{} entradas adicionais (clique em Gravar para ver todas)", diffs.len() - 4))
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    });
+            }
+        });
+        if let Some((id, rev)) = action {
+            self.open_single_tweak_modal(id, rev);
+        }
     }
 }
 

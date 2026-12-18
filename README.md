@@ -1,6 +1,14 @@
-# GG-OPT v2.0 — Native Windows System Optimizer
+# GG-OPT v3.0 — Mega Suite Nativa de Otimização Windows
 
-**GG-OPT** é um aplicativo `.exe` nativo em **Rust + egui + Win32 API**, projetado para entregar responsividade e leveza estilo Linux no Windows 10/11 — sem Electron, sem WebView2 e sem bloatware.
+**GG-OPT** é um aplicativo `.exe` nativo em **Rust + egui + Win32 API**, projetado para transformar o Windows 10/11 com responsividade e leveza estilo Linux — sem Electron, sem WebView2, sem bloatware e sem placebos da era XP.
+
+## Novidades da v3.0 (Mega Update — 100 Ferramentas + Exterminador IFEO + Regedit Profundo)
+- **100 Ferramentas Nativas em 10 Módulos** (zero placebos: todas validadas para Windows 10/11):
+  - **Módulo 8 — Regedit Kernel, GPU & UI (#57–#68)**: Consolidação dinâmica `SvcHostSplitThresholdInKB`, `DistributeTimers`, `CoalescingTimerInterval`, `PowerThrottlingOff`, `CrashDumpEnabled=0`, UI instantânea (`MenuShowDelay=0`, `WaitToKillAppTimeout=2000`, `AutoEndTasks`, `VisualFXSetting=2`), `DisableOverlays=1` (Win11 24H2), `TdrDelay`, `DpiMapIommuContiguous`, NVIDIA HDCP/DPC, AMD `StutterMode/DeLag/FlipQueueSize` e Escudo IFEO.
+  - **Módulo 9 — Regedit Rede AFD & Storage (#69–#78)**: `AFD` UDP fast-path (`FastSendDatagramThreshold=1500`, `DoNotHoldNicBuffers=1`), `TcpAckFrequency/TCPNoDelay` apenas em interfaces ativas, `Dnscache` sem cache negativo, `LanmanWorkstation`, `NtfsDisableLastAccessUpdate=0x80000001`, `stornvme IdlePowerMode=0` e `StorPort` telemetry off.
+  - **Módulo 10 — Linux-Lean, AutoLoggers & Power GUIDs (#79–#100)**: 20+ **ETW AutoLoggers** (`Start=0`), GUIDs ocultos (`PERFEPP=0`, `PERFBOOSTPOL=100`, `LATENCYHINTPERF=100`, `SUB_INTSTEER MODE=4`), matriz profunda de serviços Win32 + templates por usuário (`CDPUserSvc`, `WpnUserService`, `OneSyncSvc`, `cbdhsvc`) e remoção de Features/Capabilities via DISM.
+- **Exterminador de Processos Ruins & Bloqueio IFEO Anti-Respawn** (`exterminator.rs`): Encerra processos inúteis (`Widgets.exe`, `CompatTelRunner.exe`, `WerFault.exe`, `PhoneExperienceHost.exe`, `OneDrive.exe`, `MicrosoftEdgeUpdate.exe`, `GoogleUpdate.exe`, `AdobeARM.exe`, `CCXProcess.exe`, `Overwolf.exe`, `EpicWebHelper.exe`, etc.), desativa serviços/tarefas que os ressuscitam e aplica bloqueio `Image File Execution Options` (`Debugger=%windir%\System32\systray.exe`), mantendo uma lista blindada para nunca tocar em `WmiPrvSE.exe`, `TextInputHost.exe`, `msedgewebview2.exe`, `NVDisplay.Container.exe`, etc.
+- **Aba Regedit Profundo**: Visualização ao vivo de `Chave Regedit : Valor Atual -> Valor Otimizado` com aplicação individual ou pacotes 1-clique (`Regedit Seguro` / `Linux-Lean`).
 
 ## Novidades da v2.0 (Cockpit Pro em PT-BR)
 - **Processos & Killer Ao Vivo**: Lista processos ordenados por RAM (MB) / Threads / Nome, com ações imediatas de **Matar (`TerminateProcess`)**, **Suspender/Resumir (`NtSuspendProcess`)**, **Trim Working Set**, **Prioridade**, **Afinidade por Núcleo** e **Modo Foco (Matar/Reviver `explorer.exe`)**.
