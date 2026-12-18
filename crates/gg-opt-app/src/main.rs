@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod tauri_backend;
+
 use gg_opt_core::{ProfileTier, Tweak};
 use gg_opt_sysinfo::detect_system_context;
 use gg_opt_tweaks::{all_tweaks, tweaks_for_profile};
@@ -177,7 +179,7 @@ fn main() {
     }
 
     let _keep_single_instance = instance_guard;
-    if let Err(e) = gg_opt_ui::run_gui() {
+    if let Err(e) = tauri_backend::run_tauri_app() {
         eprintln!("Failed to start GG-OPT GUI: {e}");
         std::process::exit(1);
     }

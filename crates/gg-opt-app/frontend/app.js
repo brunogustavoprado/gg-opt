@@ -1,0 +1,1393 @@
+(() => {
+  const hasTauri = Boolean(window.__TAURI__ && window.__TAURI__.core);
+  const invoke = async (cmd, args = {}) => {
+    if (!hasTauri) return null;
+    return window.__TAURI__.core.invoke(cmd, args);
+  };
+  const currentWin = () =>
+    window.__TAURI__ && window.__TAURI__.window
+      ? window.__TAURI__.window.getCurrentWindow()
+      : null;
+
+  // ---------------- Crisp Inline SVG Icon Library (ZERO Emojis) ----------------
+  const SVG = {
+    search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+    grid: `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>`,
+    steam: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-9.95 9.04l5.35 2.21a2.84 2.84 0 0 1 1.61-.49l2.4-3.48v-.05a3.79 3.79 0 1 1 3.79 3.79h-.09l-3.42 2.44a2.85 2.85 0 0 1-5.67.38l-3.82-1.58A10 10 0 1 0 12 2zm-3.68 15.1-1.22-.5a2.14 2.14 0 0 0 3.92.13 2.13 2.13 0 0 0-1.15-2.79l1.26.52a1.57 1.57 0 1 1-2.81 2.64zm6.88-5.34a2.53 2.53 0 1 0-2.53-2.53 2.53 2.53 0 0 0 2.53 2.53zm0-4.43a1.9 1.9 0 1 1-1.9 1.9 1.9 1.9 0 0 1 1.9-1.9z"/></svg>`,
+    epic: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 3h14a1 1 0 0 1 1 1v13.5L12 21l-8-3.5V4a1 1 0 0 1 1-1zm3.2 4v9h6.4v-1.8H10.2v-1.9h3.9v-1.7h-3.9V8.8h4.3V7H8.2z"/></svg>`,
+    xbox: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm5.6 4.7a7.8 7.8 0 0 1 2.2 5.3c0 1.4-.4 2.8-1.1 3.9-.3-1.9-2.1-4.8-4.5-7 1.2-1 2.4-1.8 3.4-2.2zM12 4.2c1.5 0 2.9.4 4.1 1.2-1.2.4-2.6 1.2-4.1 2.4-1.5-1.2-2.9-2-4.1-2.4A7.7 7.7 0 0 1 12 4.2zM6.4 6.7c1 .4 2.2 1.2 3.4 2.2-2.4 2.2-4.2 5.1-4.5 7A7.8 7.8 0 0 1 6.4 6.7zM12 19.8a7.8 7.8 0 0 1-5-1.8c.5-2.1 2.5-4.9 5-6.9 2.5 2 4.5 4.8 5 6.9a7.8 7.8 0 0 1-5 1.8z"/></svg>`,
+    star: `<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    play: `<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
+    pause: `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`,
+    refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`,
+    plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+    folder: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
+    bolt: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+    cpu: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>`,
+    shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+    trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
+    sliders: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
+    download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+    mic: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>`,
+    headphones: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>`,
+    phone: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`,
+    clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+    gamepad: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/><rect x="2" y="6" width="20" height="12" rx="2"/></svg>`,
+    globe: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
+    send: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
+    copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  };
+
+  // ---------------- Reactive Client State ----------------
+  const state = {
+    activeTab: "gaming",
+    overview: null,
+    // Gaming
+    games: [],
+    gamesScanning: true,
+    gameFilter: "all", // all | steam | epic | xbox | favorites
+    gameSearch: "",
+    coverCache: new Map(), // id -> dataURI | null
+    // Optimization
+    optSubtab: "dashboard",
+    tweaks: [],
+    tweakSearch: "",
+    exterminator: [],
+    cleaner: [],
+    gpuInfo: null,
+    gpuDraft: { core: 0, mem: 0, power: 100, fan: 0 },
+    snapshots: [],
+    profileProgress: { running: false, done: 0, total: 0, current_name: "", logs: [] },
+    // Speake
+    speake: null,
+    speakeSubtab: "chat", // chat | requests | audio
+    selectedFriendId: null,
+    // Shield
+    shield: null,
+    shieldSubtab: "overview", // overview | findings | quarantine
+    // Green Games
+    green: null,
+    greenSubtab: "store", // store | downloads | sources
+    greenSearch: "",
+    greenSelectedId: null,
+    greenPage: 0,
+    greenCoverCache: new Map(),
+  };
+
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const fmtBytes = (b) => {
+    if (!b || b <= 0) return "0 MB";
+    const gb = b / (1024 * 1024 * 1024);
+    if (gb >= 1) return `${gb.toFixed(2)} GB`;
+    return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const fmtSpeed = (bps) => {
+    if (!bps || bps <= 0) return "0 KB/s";
+    const mb = bps / (1024 * 1024);
+    return mb >= 1 ? `${mb.toFixed(2)} MB/s` : `${Math.round(bps / 1024)} KB/s`;
+  };
+
+  const fmtDate = (iso) => {
+    if (!iso || iso.length < 10) return "";
+    const [y, m, d] = iso.slice(0, 10).split("-");
+    return y && m && d ? `${d}/${m}/${y}` : iso;
+  };
+
+  const initialsOf = (title) => {
+    const parts = String(title || "GG").trim().split(/\s+/).filter(Boolean);
+    return parts.slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "GG";
+  };
+
+  function toast(msg, isError = false) {
+    const root = document.getElementById("toast-container");
+    const el = document.createElement("div");
+    el.className = `toast${isError ? " error" : ""}`;
+    el.textContent = msg;
+    root.appendChild(el);
+    setTimeout(() => el.remove(), 3800);
+  }
+
+  function showModal(html, onBind) {
+    const root = document.getElementById("modal-root");
+    root.innerHTML = `<div class="modal-box">${html}</div>`;
+    root.classList.remove("hidden");
+    root.onclick = (e) => {
+      if (e.target === root) closeModal();
+    };
+    if (onBind) onBind(root);
+  }
+
+  function closeModal() {
+    const root = document.getElementById("modal-root");
+    root.classList.add("hidden");
+    root.innerHTML = "";
+  }
+
+  // ---------------- Smooth Emerald SVG Wave Builder ----------------
+  function buildWaveSvg(history) {
+    let vals = Array.isArray(history) && history.length >= 6
+      ? history.filter((v) => Number.isFinite(v))
+      : [14.2, 14.5, 13.8, 15.6, 14.1, 14.9, 13.9, 14.8, 14.3, 14.6, 14.1, 14.4];
+    if (vals.length > 36) vals = vals.slice(-36);
+    const sorted = [...vals].sort((a, b) => a - b);
+    const med = Math.max(sorted[Math.floor(sorted.length / 2)] || 16, 1);
+    const minV = Math.max(0, med * 0.65);
+    const maxV = Math.max(minV + 6, med * 1.45);
+    const span = maxV - minV;
+    const W = 240, H = 28;
+    const pts = vals.map((v, i) => {
+      const x = (i / Math.max(1, vals.length - 1)) * W;
+      const norm = Math.max(0.14, Math.min(0.88, (v - minV) / span));
+      const y = H - norm * H;
+      return [x, y];
+    });
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, y0] = pts[i - 1];
+      const [x1, y1] = pts[i];
+      const mx = ((x0 + x1) / 2).toFixed(1);
+      d += ` Q ${x0.toFixed(1)} ${y0.toFixed(1)}, ${mx} ${((y0 + y1) / 2).toFixed(1)}`;
+    }
+    const last = pts[pts.length - 1];
+    d += ` L ${last[0].toFixed(1)} ${last[1].toFixed(1)}`;
+    const areaD = `${d} L ${W} ${H} L 0 ${H} Z`;
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="ggWaveFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#2dd4a0" stop-opacity="0.34"/>
+          <stop offset="100%" stop-color="#2dd4a0" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
+      <path d="${areaD}" fill="url(#ggWaveFill)"/>
+      <path d="${d}" fill="none" stroke="#2dd4a0" stroke-width="2" stroke-linecap="round" filter="drop-shadow(0 0 5px rgba(45,212,160,0.65))"/>
+    </svg>`;
+  }
+
+  function platformBadgeHtml(platformKey) {
+    if (platformKey === "steam") return `<div class="platform-badge steam" title="Steam">${SVG.steam}</div>`;
+    if (platformKey === "xbox") return `<div class="platform-badge xbox" title="Xbox">${SVG.xbox}</div>`;
+    if (platformKey === "epic") return `<div class="platform-badge epic" title="Epic Games">${SVG.epic}</div>`;
+    const ch = (platformKey || "G")[0].toUpperCase();
+    return `<div class="platform-badge" title="${esc(platformKey)}"><span style="font-size:10px;font-weight:800">${esc(ch)}</span></div>`;
+  }
+
+  // ---------------- Live Telemetry Patch (Zero DOM Thrashing) ----------------
+  function patchLiveTelemetry() {
+    const ov = state.overview;
+    if (!ov) return;
+    const verEl = document.getElementById("tb-version");
+    if (verEl) verEl.textContent = `v${ov.version}`;
+
+    const hwEl = document.getElementById("sb-hardware");
+    if (hwEl) {
+      hwEl.textContent = `GPU: ${ov.gpu_name}  |  CPU: ${ov.cpu_name}  |  RAM: ${Math.round(ov.ram_total_gb)}GB  |  Drivers: Atualizados`;
+    }
+    const engEl = document.getElementById("sb-engine");
+    if (engEl) {
+      const right = ov.speake_latency_ms ? `Ping: ${ov.speake_latency_ms}ms` : `${ov.games_count} jogos`;
+      engEl.textContent = `GG-OPT Engine Active · ${right}`;
+    }
+
+    // Patch Gaming Hero HUD live if currently visible
+    const gpuEl = document.getElementById("hud-gpu");
+    if (gpuEl) {
+      gpuEl.innerHTML = `<span>${ov.gpu_load_pct}%</span><span>${ov.gpu_temp_c > 0 ? `${ov.gpu_temp_c}°C` : "--°C"}</span>`;
+      const cpuEl = document.getElementById("hud-cpu");
+      if (cpuEl) cpuEl.innerHTML = `<span>${Math.round(ov.cpu_pct)}%</span><span>${ov.cpu_cores}T</span>`;
+      const ramEl = document.getElementById("hud-ram");
+      if (ramEl) ramEl.textContent = `${ov.ram_used_gb.toFixed(1)} / ${Math.round(ov.ram_total_gb)} GB`;
+      const fpsEl = document.getElementById("hud-fps");
+      if (fpsEl) {
+        fpsEl.innerHTML = `<span class="fps-num">${Math.round(ov.fps)}</span><span>1%: ${Math.round(ov.fps_1pct_low)}</span><span>${ov.frametime_ms.toFixed(1)}ms</span>`;
+      }
+      const waveEl = document.getElementById("hud-wave");
+      if (waveEl) waveEl.innerHTML = buildWaveSvg(ov.frametime_history);
+    }
+  }
+
+  // ============================================================================
+  // RENDER TAB 1: GAMING HUB
+  // ============================================================================
+  function renderGaming(ws) {
+    const ov = state.overview || {
+      gpu_load_pct: 0, gpu_temp_c: 0, cpu_pct: 0, cpu_cores: 0,
+      ram_used_gb: 0, ram_total_gb: 16, fps: 0, fps_1pct_low: 0, frametime_ms: 0,
+      frametime_history: [], game_boost_active: false,
+    };
+
+    const q = state.gameSearch.trim().toLowerCase();
+    const filtered = state.games.filter((g) => {
+      if (state.gameFilter === "favorites" && !g.favorite) return false;
+      if (["steam", "epic", "xbox"].includes(state.gameFilter) && g.platform_key !== state.gameFilter) return false;
+      if (q && !`${g.title} ${g.platform}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    ws.innerHTML = `
+      <div class="gaming-page">
+        <section class="gaming-hero">
+          <img class="gaming-hero-bg" src="assets/gaming_hero_bg.jpg" alt="" draggable="false" />
+          <div class="gaming-hero-vignette"></div>
+
+          <div class="hero-hud-card">
+            <div class="hud-row"><span class="hud-lbl-gpu">GPU</span><span class="hud-val" id="hud-gpu"><span>${ov.gpu_load_pct}%</span><span>${ov.gpu_temp_c > 0 ? `${ov.gpu_temp_c}°C` : "--°C"}</span></span></div>
+            <div class="hud-row"><span class="hud-lbl-cpu">CPU</span><span class="hud-val" id="hud-cpu"><span>${Math.round(ov.cpu_pct)}%</span><span>${ov.cpu_cores}T</span></span></div>
+            <div class="hud-row"><span class="hud-lbl-ram">RAM</span><span class="hud-val" id="hud-ram">${ov.ram_used_gb.toFixed(1)} / ${Math.round(ov.ram_total_gb)} GB</span></div>
+            <div class="hud-row"><span class="hud-lbl-fps">FPS</span><span class="hud-val" id="hud-fps"><span class="fps-num">${Math.round(ov.fps)}</span><span>1%: ${Math.round(ov.fps_1pct_low)}</span><span>${ov.frametime_ms.toFixed(1)}ms</span></span></div>
+            <div class="hud-wave-wrap" id="hud-wave">${buildWaveSvg(ov.frametime_history)}</div>
+          </div>
+
+          <div class="hero-corner-actions">
+            <button class="glass-btn" id="btn-rescan-games" title="Reescanear jogos instalados">${SVG.refresh}<span>${state.gamesScanning ? "Escaneando..." : "Reescanear"}</span></button>
+            <button class="glass-btn" id="btn-add-game" title="Adicionar jogo manualmente (.exe)">${SVG.plus}<span>Adicionar .exe</span></button>
+          </div>
+        </section>
+
+        <section class="gaming-toolbar">
+          <div class="search-box">
+            ${SVG.search}
+            <input id="gaming-search-input" type="text" placeholder="Buscar jogos ou recursos..." value="${esc(state.gameSearch)}" />
+          </div>
+          <div class="toolbar-right">
+            <button class="perf-pill" id="btn-toggle-boost" title="Alternar Game Boost (Standby RAM + Timer 0.5ms)">
+              <span class="perf-dot"></span>
+              <span>Desempenho:</span>
+              <strong>${ov.game_boost_active ? "TURBO" : "OTIMIZADO"}</strong>
+            </button>
+            <button class="filter-pill ${state.gameFilter === "all" ? "active" : ""}" data-gf="all">${SVG.grid}<span>Todos</span></button>
+            <button class="filter-pill ${state.gameFilter === "steam" ? "active" : ""}" data-gf="steam">${SVG.steam}<span>Steam</span></button>
+            <button class="filter-pill ${state.gameFilter === "epic" ? "active" : ""}" data-gf="epic">${SVG.epic}<span>Epic Games</span></button>
+            <button class="filter-pill ${state.gameFilter === "xbox" ? "active" : ""}" data-gf="xbox">${SVG.xbox}<span>Xbox</span></button>
+            <button class="filter-pill ${state.gameFilter === "favorites" ? "active" : ""}" data-gf="favorites">${SVG.star}<span>Favoritos</span></button>
+          </div>
+        </section>
+
+        <section class="gaming-grid-scroll">
+          ${filtered.length === 0 ? `
+            <div class="card" style="text-align:center;padding:42px 20px;">
+              <div style="font-size:15px;font-weight:700;color:var(--text-primary);margin-bottom:6px;">
+                ${state.gamesScanning ? "Escaneando bibliotecas Steam, Epic, Xbox, Riot, GOG e Ubisoft..." : "Nenhum jogo encontrado neste filtro"}
+              </div>
+              <div style="color:var(--text-muted);margin-bottom:16px;">Adicione um executável manualmente ou clique em Reescanear no topo.</div>
+              <button class="btn btn-primary" id="btn-empty-add">${SVG.plus}<span>Adicionar jogo (.exe)</span></button>
+            </div>
+          ` : `
+            <div class="gaming-grid">
+              ${filtered.map((g) => {
+                const cached = state.coverCache.get(g.id);
+                return `
+                  <article class="game-card" data-gid="${esc(g.id)}">
+                    <div class="game-poster-wrap">
+                      ${cached ? `<img class="game-poster-img" src="${cached}" alt="${esc(g.title)}" />` : `
+                        <div class="game-poster-fallback" data-cover-slot="${esc(g.id)}">
+                          <div class="game-poster-monogram">${esc(initialsOf(g.title))}</div>
+                        </div>
+                      `}
+                      <button class="fav-btn ${g.favorite ? "active" : ""}" data-fav="${esc(g.id)}" title="Favoritar">${SVG.star}</button>
+                      ${platformBadgeHtml(g.platform_key)}
+                    </div>
+                    <div class="game-card-body">
+                      <div class="game-card-title" title="${esc(g.title)}">${esc(g.title)}</div>
+                      <div class="game-card-sub">${esc(g.size_bytes > 0 ? g.size_label : g.platform)}</div>
+                      <div class="game-card-footer">
+                        <button class="btn-play-emerald" data-play="${esc(g.id)}">${SVG.play}<span>Jogar</span></button>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              }).join("")}
+            </div>
+          `}
+        </section>
+      </div>
+    `;
+
+    // Bindings
+    const searchEl = document.getElementById("gaming-search-input");
+    if (searchEl) {
+      searchEl.oninput = (e) => {
+        state.gameSearch = e.target.value;
+        renderWorkspace();
+        const next = document.getElementById("gaming-search-input");
+        if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+      };
+    }
+
+    ws.querySelectorAll("[data-gf]").forEach((btn) => {
+      btn.onclick = () => {
+        state.gameFilter = btn.dataset.gf;
+        renderWorkspace();
+      };
+    });
+
+    const boostBtn = document.getElementById("btn-toggle-boost");
+    if (boostBtn) {
+      boostBtn.onclick = async () => {
+        const next = !(state.overview && state.overview.game_boost_active);
+        await invoke("toggle_game_boost", { enabled: next });
+        await refreshOverview();
+        toast(next ? "Game Boost ativado (RAM Standby limpa + Timer 0.5ms)." : "Game Boost desativado.");
+        renderWorkspace();
+      };
+    }
+
+    const rescanBtn = document.getElementById("btn-rescan-games");
+    if (rescanBtn) {
+      rescanBtn.onclick = async () => {
+        state.gamesScanning = true;
+        renderWorkspace();
+        await invoke("rescan_games");
+        setTimeout(loadGames, 1400);
+      };
+    }
+
+    const openAddModal = () => {
+      showModal(`
+        <h3 style="font-size:16px;font-weight:800;">Adicionar Jogo Manualmente</h3>
+        <div>
+          <label class="stat-label">Nome do Jogo</label>
+          <input id="m-game-title" class="input-field" style="margin-top:6px" placeholder="Ex: Valorant" />
+        </div>
+        <div>
+          <label class="stat-label">Caminho do Executável (.exe)</label>
+          <input id="m-game-exe" class="input-field" style="margin-top:6px" placeholder="C:\\Games\\MeuJogo\\jogo.exe" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button class="btn" id="m-cancel">Cancelar</button>
+          <button class="btn btn-emerald" id="m-save">Adicionar</button>
+        </div>
+      `, () => {
+        document.getElementById("m-cancel").onclick = closeModal;
+        document.getElementById("m-save").onclick = async () => {
+          const title = document.getElementById("m-game-title").value.trim();
+          const exePath = document.getElementById("m-game-exe").value.trim();
+          if (!exePath) return toast("Informe o caminho do executável .exe", true);
+          try {
+            await invoke("add_custom_game_cmd", { title: title || "Jogo Custom", exePath });
+            closeModal();
+            await loadGames();
+            toast("Jogo adicionado à biblioteca.");
+          } catch (e) { toast(String(e), true); }
+        };
+      });
+    };
+
+    const addBtn = document.getElementById("btn-add-game");
+    if (addBtn) addBtn.onclick = openAddModal;
+    const emptyAdd = document.getElementById("btn-empty-add");
+    if (emptyAdd) emptyAdd.onclick = openAddModal;
+
+    ws.querySelectorAll("[data-play]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        try {
+          const msg = await invoke("launch_game_boost", { gameId: btn.dataset.play });
+          toast(msg || "Jogo iniciado com Game Boost.");
+        } catch (err) { toast(String(err), true); }
+      };
+    });
+
+    ws.querySelectorAll("[data-fav]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const gid = btn.dataset.fav;
+        const isFav = await invoke("toggle_favorite", { gameId: gid });
+        const g = state.games.find((x) => x.id === gid);
+        if (g) g.favorite = Boolean(isFav);
+        renderWorkspace();
+      };
+    });
+
+    // Lazy load covers for visible gaming cards
+    filtered.forEach(async (g) => {
+      if (state.coverCache.has(g.id)) return;
+      const uri = await invoke("get_game_cover", {
+        gameId: g.id,
+        title: g.title,
+        coverPath: g.cover_path || null,
+      });
+      if (uri) {
+        state.coverCache.set(g.id, uri);
+        const slot = ws.querySelector(`[data-cover-slot="${CSS.escape(g.id)}"]`);
+        if (slot) {
+          slot.outerHTML = `<img class="game-poster-img" src="${uri}" alt="${esc(g.title)}" />`;
+        }
+      }
+    });
+  }
+
+  // ============================================================================
+  // RENDER TAB 2: OTIMIZAÇÃO
+  // ============================================================================
+  function renderOptimization(ws) {
+    const ov = state.overview || {};
+    const appliedCount = state.tweaks.filter((t) => t.applied).length;
+    const pp = state.profileProgress;
+
+    let bodyHtml = "";
+    if (state.optSubtab === "dashboard") {
+      const pct = pp.total > 0 ? Math.round((pp.done / pp.total) * 100) : 0;
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group">
+            <div class="page-icon">${SVG.bolt}</div>
+            <div>
+              <div class="page-title">Central de Performance</div>
+              <div class="page-subtitle">${esc(ov.os_label || "Windows")} · ${ov.is_admin ? "Privilégios Administrador" : "Modo Leitura"}</div>
+            </div>
+          </div>
+          <button class="btn btn-primary" id="btn-create-rp">${SVG.shield}<span>Criar Ponto de Restauração</span></button>
+        </div>
+
+        <div class="grid-4">
+          <div class="card"><div class="stat-label">CPU</div><div class="stat-value">${Math.round(ov.cpu_pct || 0)}%</div><div class="stat-sub">${esc(ov.cpu_name || "")}</div></div>
+          <div class="card"><div class="stat-label">Memória RAM</div><div class="stat-value">${(ov.ram_used_gb || 0).toFixed(1)} GB</div><div class="stat-sub">de ${Math.round(ov.ram_total_gb || 0)} GB instalados</div></div>
+          <div class="card"><div class="stat-label">GPU</div><div class="stat-value">${ov.gpu_load_pct || 0}%</div><div class="stat-sub">${ov.gpu_temp_c ? `${ov.gpu_temp_c}°C · ` : ""}${esc(ov.gpu_name || "")}</div></div>
+          <div class="card card-emerald"><div class="stat-label">Tweaks Ativos</div><div class="stat-value" style="color:var(--emerald)">${appliedCount}/${state.tweaks.length || 100}</div><div class="stat-sub">Otimizações aplicadas</div></div>
+        </div>
+
+        ${pp.running || pp.logs.length > 0 ? `
+          <div class="card card-accent">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <strong>Perfil ${esc(pp.tier)} — ${pp.running ? esc(pp.current_name) : "Finalizado"}</strong>
+              <span class="pill-badge ${pp.running ? "indigo" : "ok"}">${pp.done}/${pp.total} (${pct}%) · OK: ${pp.succeeded}</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+            ${pp.logs.length ? `<div style="margin-top:10px;max-height:130px;overflow-y:auto;font-family:var(--font-mono);font-size:11px;color:var(--text-secondary);background:var(--bg-inset);padding:10px;border-radius:8px;">${pp.logs.slice(-25).map(esc).join("<br>")}</div>` : ""}
+          </div>
+        ` : ""}
+
+        <div class="grid-3">
+          <div class="card">
+            <span class="pill-badge ok">SEGURO</span>
+            <h3 style="margin:10px 0 6px;font-size:16px;">Perfil Safe</h3>
+            <p style="color:var(--text-secondary);font-size:12px;line-height:1.5;margin-bottom:14px;">Telemetria, energia de alto desempenho e ajustes 100% reversíveis sem mexer em recursos do Windows.</p>
+            <button class="btn btn-emerald" style="width:100%" data-profile="safe">Aplicar Perfil Safe</button>
+          </div>
+          <div class="card card-accent">
+            <span class="pill-badge indigo">RECOMENDADO</span>
+            <h3 style="margin:10px 0 6px;font-size:16px;">Perfil Competitivo</h3>
+            <p style="color:var(--text-secondary);font-size:12px;line-height:1.5;margin-bottom:14px;">Prioridade de GPU/CPU para jogos, baixa latência de rede TCP/UDP, mouse 1:1 e kernel afinado.</p>
+            <button class="btn btn-primary" style="width:100%" data-profile="gamer">Aplicar Competitivo</button>
+          </div>
+          <div class="card">
+            <span class="pill-badge warn">AVANÇADO</span>
+            <h3 style="margin:10px 0 6px;font-size:16px;">Perfil Extreme</h3>
+            <p style="color:var(--text-secondary);font-size:12px;line-height:1.5;margin-bottom:14px;">Debloat completo, serviços desnecessários desativados, Regedit profundo e latência mínima absoluta.</p>
+            <button class="btn btn-danger" style="width:100%" data-profile="extreme">Aplicar Extreme</button>
+          </div>
+        </div>
+      `;
+    } else if (state.optSubtab === "catalog") {
+      const q = state.tweakSearch.trim().toLowerCase();
+      const list = state.tweaks.filter((t) => !q || `${t.name} ${t.summary} ${t.category}`.toLowerCase().includes(q));
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group">
+            <div class="page-icon">${SVG.sliders}</div>
+            <div><div class="page-title">Catálogo de Otimizações (${list.length})</div><div class="page-subtitle">Ative ou reverta individualmente cada ajuste nativo do Windows.</div></div>
+          </div>
+          <div class="search-box" style="width:260px">${SVG.search}<input id="tweak-search" placeholder="Filtrar tweak..." value="${esc(state.tweakSearch)}" /></div>
+        </div>
+        <div>
+          ${list.map((t) => `
+            <div class="list-row">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span style="font-family:var(--font-mono);color:var(--text-muted);font-size:11px;">#${String(t.number).padStart(2, "0")}</span>
+                  <strong style="font-size:13px;">${esc(t.name)}</strong>
+                  <span class="pill-badge">${esc(t.category)}</span>
+                  <span class="pill-badge ${t.applied ? "ok" : ""}">${esc(t.state)}</span>
+                </div>
+                <div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">${esc(t.summary)}</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                ${t.applied
+                  ? `<button class="btn" data-revert="${esc(t.id)}">Reverter</button>`
+                  : `<button class="btn btn-primary" data-apply="${esc(t.id)}">Aplicar</button>`}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    } else if (state.optSubtab === "exterminator") {
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group">
+            <div class="page-icon">${SVG.shield}</div>
+            <div><div class="page-title">Exterminador de Processos (IFEO)</div><div class="page-subtitle">Bloqueie permanentemente bloatwares e atualizadores em segundo plano.</div></div>
+          </div>
+        </div>
+        <div>
+          ${state.exterminator.map((x) => `
+            <div class="list-row">
+              <div>
+                <strong>${esc(x.name)}</strong> <span style="font-family:var(--font-mono);color:var(--text-muted);font-size:11px;">${esc(x.exe)}</span>
+                <div style="color:var(--text-muted);font-size:11.5px;margin-top:2px;">${esc(x.impact)}</div>
+              </div>
+              <div class="switch ${x.blocked ? "on" : ""}" data-ifeo="${esc(x.exe)}" data-blocked="${x.blocked ? "1" : "0"}"></div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    } else if (state.optSubtab === "cleaner") {
+      const totalBytes = state.cleaner.reduce((acc, c) => acc + (c.bytes || 0), 0);
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group">
+            <div class="page-icon green">${SVG.trash}</div>
+            <div><div class="page-title">Limpeza Profunda</div><div class="page-subtitle">Temporários do Windows, caches de shader DirectX/NVIDIA/AMD e dumps.</div></div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" id="btn-scan-clean">${SVG.refresh}<span>Escanear</span></button>
+            <button class="btn btn-emerald" id="btn-run-clean">${SVG.trash}<span>Limpar Tudo (${fmtBytes(totalBytes)})</span></button>
+          </div>
+        </div>
+        <div class="grid-2">
+          ${state.cleaner.map((c) => `
+            <div class="card">
+              <div class="stat-label">${esc(c.label)}</div>
+              <div class="stat-value" style="font-size:20px;color:var(--emerald)">${fmtBytes(c.bytes)}</div>
+              <div class="stat-sub">${c.files} arquivos</div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    } else if (state.optSubtab === "gpu") {
+      const g = state.gpuInfo || { name: ov.gpu_name || "GPU", min_core: -200, max_core: 250, min_mem: -500, max_mem: 1000, temp_c: 0, clock_mhz: 0, fan_pct: 0, power_w: 0 };
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group">
+            <div class="page-icon">${SVG.cpu}</div>
+            <div><div class="page-title">GPU Tuner & Overclock</div><div class="page-subtitle">${esc(g.name)} · ${g.temp_c}°C · ${g.clock_mhz} MHz · ${Math.round(g.power_w || 0)}W</div></div>
+          </div>
+          <button class="btn btn-danger" id="btn-gpu-reset">Restaurar Stock</button>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+          <div><div style="display:flex;justify-content:space-between;"><span>Core Clock Offset</span><strong id="lbl-core">${state.gpuDraft.core} MHz</strong></div><input type="range" id="sl-core" min="${g.min_core}" max="${g.max_core}" value="${state.gpuDraft.core}" style="width:100%" /></div>
+          <div><div style="display:flex;justify-content:space-between;"><span>Memory Clock Offset</span><strong id="lbl-mem">${state.gpuDraft.mem} MHz</strong></div><input type="range" id="sl-mem" min="${g.min_mem}" max="${g.max_mem}" value="${state.gpuDraft.mem}" style="width:100%" /></div>
+          <div><div style="display:flex;justify-content:space-between;"><span>Power Limit</span><strong id="lbl-pwr">${state.gpuDraft.power}%</strong></div><input type="range" id="sl-pwr" min="60" max="120" value="${state.gpuDraft.power}" style="width:100%" /></div>
+          <div><div style="display:flex;justify-content:space-between;"><span>Fan Speed (0 = Auto)</span><strong id="lbl-fan">${state.gpuDraft.fan}%</strong></div><input type="range" id="sl-fan" min="0" max="100" value="${state.gpuDraft.fan}" style="width:100%" /></div>
+          <div style="display:flex;justify-content:flex-end;"><button class="btn btn-emerald" id="btn-gpu-apply">Aplicar Overclock</button></div>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group">
+            <div class="page-icon">${SVG.clock}</div>
+            <div><div class="page-title">Snapshots & Restauração</div><div class="page-subtitle">Backups automáticos criados antes das otimizações.</div></div>
+          </div>
+          <button class="btn btn-primary" id="btn-create-rp2">Criar Ponto de Restauração</button>
+        </div>
+        <div>
+          ${state.snapshots.length === 0 ? `<div class="card" style="color:var(--text-muted)">Nenhum snapshot salvo ainda.</div>` : state.snapshots.map((s) => `
+            <div class="list-row">
+              <div><strong>${esc(s.label)}</strong><div style="font-size:11px;color:var(--text-muted)">${esc(s.created_at)} · ${s.items} itens</div></div>
+              <span class="pill-badge ok">Salvo</span>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    ws.innerHTML = `
+      <div class="split-layout">
+        <aside class="side-nav">
+          <div class="side-group-title">Otimização</div>
+          <button class="side-item ${state.optSubtab === "dashboard" ? "active" : ""}" data-opt="dashboard">${SVG.bolt}<span>Dashboard & Perfis</span></button>
+          <button class="side-item ${state.optSubtab === "catalog" ? "active" : ""}" data-opt="catalog">${SVG.sliders}<span>Catálogo Tweaks</span><span class="side-badge">${state.tweaks.length || 100}</span></button>
+          <button class="side-item ${state.optSubtab === "exterminator" ? "active" : ""}" data-opt="exterminator">${SVG.shield}<span>Exterminador</span></button>
+          <button class="side-item ${state.optSubtab === "cleaner" ? "active" : ""}" data-opt="cleaner">${SVG.trash}<span>Limpeza</span></button>
+          <button class="side-item ${state.optSubtab === "gpu" ? "active" : ""}" data-opt="gpu">${SVG.cpu}<span>GPU Tuner</span></button>
+          <button class="side-item ${state.optSubtab === "snapshots" ? "active" : ""}" data-opt="snapshots">${SVG.clock}<span>Snapshots</span></button>
+        </aside>
+        <div class="main-scroll">${bodyHtml}</div>
+      </div>
+    `;
+
+    ws.querySelectorAll("[data-opt]").forEach((b) => {
+      b.onclick = async () => {
+        state.optSubtab = b.dataset.opt;
+        await loadOptSubtabData();
+        renderWorkspace();
+      };
+    });
+
+    ws.querySelectorAll("[data-profile]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await invoke("apply_profile_cmd", { tier: b.dataset.profile });
+          toast("Aplicando perfil de otimização...");
+          pollProfileProgress();
+        } catch (e) { toast(String(e), true); }
+      };
+    });
+
+    const rpBtn = document.getElementById("btn-create-rp") || document.getElementById("btn-create-rp2");
+    if (rpBtn) {
+      rpBtn.onclick = async () => {
+        try { toast(await invoke("create_restore_point_cmd")); } catch (e) { toast(String(e), true); }
+      };
+    }
+
+    const tSearch = document.getElementById("tweak-search");
+    if (tSearch) {
+      tSearch.oninput = (e) => {
+        state.tweakSearch = e.target.value;
+        renderWorkspace();
+        const el = document.getElementById("tweak-search");
+        if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+      };
+    }
+
+    ws.querySelectorAll("[data-apply]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          toast(await invoke("apply_single_tweak", { tweakId: b.dataset.apply }));
+          state.tweaks = (await invoke("list_tweaks")) || [];
+          renderWorkspace();
+        } catch (e) { toast(String(e), true); }
+      };
+    });
+
+    ws.querySelectorAll("[data-revert]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          toast(await invoke("revert_single_tweak", { tweakId: b.dataset.revert }));
+          state.tweaks = (await invoke("list_tweaks")) || [];
+          renderWorkspace();
+        } catch (e) { toast(String(e), true); }
+      };
+    });
+
+    ws.querySelectorAll("[data-ifeo]").forEach((sw) => {
+      sw.onclick = async () => {
+        const block = sw.dataset.blocked !== "1";
+        try {
+          await invoke("toggle_exterminator_cmd", { exe: sw.dataset.ifeo, block });
+          state.exterminator = (await invoke("list_exterminator")) || [];
+          renderWorkspace();
+        } catch (e) { toast(String(e), true); }
+      };
+    });
+
+    const scanClean = document.getElementById("btn-scan-clean");
+    if (scanClean) scanClean.onclick = async () => { state.cleaner = (await invoke("scan_cleaner_cmd")) || []; renderWorkspace(); };
+    const runClean = document.getElementById("btn-run-clean");
+    if (runClean) runClean.onclick = async () => {
+      const r = await invoke("run_cleaner_cmd");
+      if (r) toast(`Limpeza concluída: ${r.deleted_files} arquivos (${fmtBytes(r.freed_bytes)} liberados).`);
+      state.cleaner = (await invoke("scan_cleaner_cmd")) || [];
+      renderWorkspace();
+    };
+
+    const slCore = document.getElementById("sl-core");
+    if (slCore) {
+      slCore.oninput = (e) => { state.gpuDraft.core = +e.target.value; document.getElementById("lbl-core").textContent = `${state.gpuDraft.core} MHz`; };
+      document.getElementById("sl-mem").oninput = (e) => { state.gpuDraft.mem = +e.target.value; document.getElementById("lbl-mem").textContent = `${state.gpuDraft.mem} MHz`; };
+      document.getElementById("sl-pwr").oninput = (e) => { state.gpuDraft.power = +e.target.value; document.getElementById("lbl-pwr").textContent = `${state.gpuDraft.power}%`; };
+      document.getElementById("sl-fan").oninput = (e) => { state.gpuDraft.fan = +e.target.value; document.getElementById("lbl-fan").textContent = `${state.gpuDraft.fan}%`; };
+      document.getElementById("btn-gpu-apply").onclick = async () => {
+        try {
+          toast(await invoke("apply_gpu_oc_cmd", { coreMhz: state.gpuDraft.core, memMhz: state.gpuDraft.mem, powerPct: state.gpuDraft.power, fanPct: state.gpuDraft.fan }));
+        } catch (e) { toast(String(e), true); }
+      };
+      document.getElementById("btn-gpu-reset").onclick = async () => {
+        try {
+          toast(await invoke("reset_gpu_oc_cmd"));
+          state.gpuDraft = { core: 0, mem: 0, power: 100, fan: 0 };
+          renderWorkspace();
+        } catch (e) { toast(String(e), true); }
+      };
+    }
+  }
+
+  // ============================================================================
+  // RENDER TAB 3: SPEAKE
+  // ============================================================================
+  function renderSpeake(ws) {
+    const sp = state.speake || {
+      display_name: "Jogador", user_tag: "jogador#0000", connected: false, friends: [], requests: [],
+      call: { kind: "idle" }, input_devices: [], output_devices: [], noise_suppression: "Medium", vad_threshold_db: -48,
+    };
+    const activeFriend = sp.friends.find((f) => f.id === state.selectedFriendId) || sp.friends[0] || null;
+    if (activeFriend && !state.selectedFriendId) state.selectedFriendId = activeFriend.id;
+    const incomingReqs = (sp.requests || []).filter((r) => r.incoming);
+
+    let mainHtml = "";
+    if (state.speakeSubtab === "requests") {
+      mainHtml = `
+        <div class="main-scroll">
+          <div class="page-header">
+            <div class="page-title-group"><div class="page-icon">${SVG.plus}</div><div><div class="page-title">Pedidos de Amizade</div><div class="page-subtitle">Adicione amigos pela tag permanente vinculada ao HWID.</div></div></div>
+          </div>
+          <div class="card" style="display:flex;gap:10px;">
+            <input id="sp-add-name" class="input-field" style="max-width:200px" placeholder="Apelido" />
+            <input id="sp-add-tag" class="input-field" placeholder="Tag do amigo (ex: amigo#4821)" />
+            <button class="btn btn-emerald" id="btn-sp-add">Enviar Pedido</button>
+          </div>
+          ${incomingReqs.length === 0 ? `<div class="card" style="color:var(--text-muted)">Nenhum pedido pendente.</div>` : incomingReqs.map((r) => `
+            <div class="list-row">
+              <div><strong>${esc(r.name)}</strong> <span style="color:var(--text-muted);font-family:var(--font-mono)">${esc(r.tag)}</span></div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-emerald" data-acc="${esc(r.tag)}">Aceitar</button>
+                <button class="btn btn-danger" data-dec="${esc(r.tag)}">Recusar</button>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    } else if (state.speakeSubtab === "audio") {
+      mainHtml = `
+        <div class="main-scroll">
+          <div class="page-header">
+            <div class="page-title-group"><div class="page-icon">${SVG.sliders}</div><div><div class="page-title">Voz & DSP Speake</div><div class="page-subtitle">Supressão de ruído, limiar VAD, dispositivos e teste de retorno local.</div></div></div>
+            <button class="btn ${sp.mic_test_active ? "btn-danger" : "btn-emerald"}" id="btn-mic-test">${SVG.mic}<span>${sp.mic_test_active ? "Parar Teste Mic" : "Testar Microfone"}</span></button>
+          </div>
+          <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="grid-2">
+              <div><label class="stat-label">Microfone (Entrada)</label><select id="sp-in-dev" class="input-field" style="margin-top:6px"><option value="">Padrão do Windows</option>${(sp.input_devices || []).map((d) => `<option value="${d.id}" ${sp.input_device_id === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></div>
+              <div><label class="stat-label">Saída (Fone / Caixa)</label><select id="sp-out-dev" class="input-field" style="margin-top:6px"><option value="">Padrão do Windows</option>${(sp.output_devices || []).map((d) => `<option value="${d.id}" ${sp.output_device_id === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></div>
+            </div>
+            <div class="grid-2">
+              <div><label class="stat-label">Supressão de Ruído</label><select id="sp-ns" class="input-field" style="margin-top:6px">${["Off", "Low", "Medium", "High"].map((lvl) => `<option value="${lvl}" ${sp.noise_suppression === lvl ? "selected" : ""}>${lvl}</option>`).join("")}</select></div>
+              <div><label class="stat-label">Limiar VAD (${Math.round(sp.vad_threshold_db)} dB)</label><input type="range" id="sp-vad" min="-65" max="-15" value="${Math.round(sp.vad_threshold_db)}" style="width:100%;margin-top:12px" /></div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;"><button class="btn btn-primary" id="btn-sp-save-audio">Salvar Áudio</button></div>
+          </div>
+        </div>
+      `;
+    } else {
+      mainHtml = `
+        <div class="speake-chat-wrap">
+          ${sp.call.kind === "incoming" ? `
+            <div class="card card-emerald" style="display:flex;align-items:center;justify-content:space-between;">
+              <div><strong>Chamada recebida de ${esc(sp.call.friend_name)}</strong><div style="color:var(--text-muted);font-size:11.5px;">${esc(sp.call.from_tag)}</div></div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-emerald" id="btn-call-acc">${SVG.phone}<span>Atender</span></button>
+                <button class="btn btn-danger" id="btn-call-hang">Recusar</button>
+              </div>
+            </div>
+          ` : sp.call.kind === "active" || sp.call.kind === "outgoing" ? `
+            <div class="card card-emerald" style="display:flex;align-items:center;justify-content:space-between;">
+              <div>
+                <span class="pill-badge ok">${sp.call.kind === "active" ? "EM CHAMADA · CLOUDFLARE TURN" : "CHAMANDO..."}</span>
+                <strong style="margin-left:8px;">${esc(sp.call.friend_name || (activeFriend ? activeFriend.name : ""))}</strong>
+                ${sp.latency_ms ? `<span style="margin-left:8px;font-family:var(--font-mono);color:var(--emerald);">${sp.latency_ms}ms</span>` : ""}
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn ${sp.muted ? "btn-danger" : ""}" id="btn-sp-mute">${SVG.mic}<span>${sp.muted ? "Mutado" : "Mic"}</span></button>
+                <button class="btn ${sp.deafened ? "btn-danger" : ""}" id="btn-sp-deaf">${SVG.headphones}<span>${sp.deafened ? "Surdo" : "Áudio"}</span></button>
+                <button class="btn btn-danger" id="btn-call-hang">Desligar</button>
+              </div>
+            </div>
+          ` : ""}
+
+          ${activeFriend ? `
+            <div class="page-header">
+              <div>
+                <div class="page-title" style="font-size:17px;">${esc(activeFriend.name)}</div>
+                <div class="page-subtitle">${esc(activeFriend.tag)} · ${activeFriend.online ? "Online" : "Offline"}</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                ${sp.call.kind === "idle" ? `<button class="btn btn-emerald" id="btn-start-call">${SVG.phone}<span>Ligar por Voz</span></button>` : ""}
+                <button class="btn btn-danger" id="btn-rm-friend">Remover</button>
+              </div>
+            </div>
+            <div class="chat-messages" id="chat-box">
+              ${(activeFriend.messages || []).length === 0 ? `<div style="color:var(--text-muted);text-align:center;margin:auto;">Envie a primeira mensagem para ${esc(activeFriend.name)}.</div>` : activeFriend.messages.map((m) => `
+                <div class="chat-bubble ${m.outgoing ? "out" : ""}">
+                  <div style="font-size:10.5px;color:var(--text-muted);margin-bottom:2px;">${esc(m.sender)} · ${esc(m.timestamp)}</div>
+                  <div>${esc(m.text)}</div>
+                </div>
+              `).join("")}
+            </div>
+            <div style="display:flex;gap:8px;">
+              <input id="sp-chat-input" class="input-field" placeholder="Mensagem para ${esc(activeFriend.name)}..." />
+              <button class="btn btn-primary" id="btn-sp-send">${SVG.send}<span>Enviar</span></button>
+            </div>
+          ` : `
+            <div class="card" style="margin:auto;text-align:center;max-width:440px;">
+              <h3 style="margin-bottom:6px;">Nenhum amigo selecionado</h3>
+              <p style="color:var(--text-muted);margin-bottom:14px;">Copie sua tag <strong style="color:var(--emerald)">${esc(sp.user_tag)}</strong> ou adicione um amigo na aba Pedidos.</p>
+              <button class="btn btn-primary" id="btn-go-reqs">Adicionar Amigo</button>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    ws.innerHTML = `
+      <div class="split-layout">
+        <aside class="side-nav">
+          <div class="card" style="padding:12px;margin-bottom:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <strong>${esc(sp.display_name)}</strong>
+              <span class="pill-badge ${sp.connected ? "ok" : "warn"}">${sp.connected ? (sp.latency_ms ? `${sp.latency_ms}ms` : "ONLINE") : "OFF"}</span>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
+              <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-secondary);">${esc(sp.user_tag)}</span>
+              <button class="tb-icon-btn" id="btn-copy-tag" title="Copiar minha Tag" style="width:24px;height:24px;">${SVG.copy}</button>
+            </div>
+          </div>
+          <button class="side-item ${state.speakeSubtab === "requests" ? "active" : ""}" data-sp-tab="requests">${SVG.plus}<span>Pedidos & Adicionar</span>${incomingReqs.length ? `<span class="side-badge">${incomingReqs.length}</span>` : ""}</button>
+          <button class="side-item ${state.speakeSubtab === "audio" ? "active" : ""}" data-sp-tab="audio">${SVG.sliders}<span>Áudio & Supressão</span></button>
+          <div class="side-group-title">Amigos (${sp.friends.length})</div>
+          ${sp.friends.map((f) => `
+            <button class="side-item ${state.speakeSubtab === "chat" && state.selectedFriendId === f.id ? "active" : ""}" data-friend="${esc(f.id)}">
+              <span style="width:8px;height:8px;border-radius:50%;background:${f.online ? "var(--emerald)" : "var(--text-muted)"}"></span>
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.name)}</span>
+              ${f.unread ? `<span class="side-badge">${f.unread}</span>` : ""}
+            </button>
+          `).join("")}
+        </aside>
+        ${mainHtml}
+      </div>
+    `;
+
+    const copyTag = document.getElementById("btn-copy-tag");
+    if (copyTag) copyTag.onclick = () => { navigator.clipboard.writeText(sp.user_tag); toast(`Tag copiada: ${sp.user_tag}`); };
+
+    ws.querySelectorAll("[data-sp-tab]").forEach((b) => { b.onclick = () => { state.speakeSubtab = b.dataset.spTab; renderWorkspace(); }; });
+    ws.querySelectorAll("[data-friend]").forEach((b) => { b.onclick = () => { state.speakeSubtab = "chat"; state.selectedFriendId = b.dataset.friend; renderWorkspace(); }; });
+
+    const goReqs = document.getElementById("btn-go-reqs");
+    if (goReqs) goReqs.onclick = () => { state.speakeSubtab = "requests"; renderWorkspace(); };
+
+    const addBtn = document.getElementById("btn-sp-add");
+    if (addBtn) addBtn.onclick = async () => {
+      const name = document.getElementById("sp-add-name").value.trim();
+      const tag = document.getElementById("sp-add-tag").value.trim();
+      try { toast(await invoke("speake_add_friend_cmd", { name: name || tag, tag })); await refreshSpeake(); renderWorkspace(); } catch (e) { toast(String(e), true); }
+    };
+
+    ws.querySelectorAll("[data-acc]").forEach((b) => { b.onclick = async () => { await invoke("speake_accept_request_cmd", { tag: b.dataset.acc }); await refreshSpeake(); renderWorkspace(); }; });
+    ws.querySelectorAll("[data-dec]").forEach((b) => { b.onclick = async () => { await invoke("speake_decline_request_cmd", { tag: b.dataset.dec }); await refreshSpeake(); renderWorkspace(); }; });
+
+    const sendChat = async () => {
+      const inp = document.getElementById("sp-chat-input");
+      if (!inp || !inp.value.trim() || !activeFriend) return;
+      const text = inp.value.trim();
+      inp.value = "";
+      await invoke("speake_send_chat_cmd", { friendId: activeFriend.id, text });
+      await refreshSpeake();
+      renderWorkspace();
+    };
+    const sendBtn = document.getElementById("btn-sp-send");
+    if (sendBtn) sendBtn.onclick = sendChat;
+    const chatInp = document.getElementById("sp-chat-input");
+    if (chatInp) chatInp.onkeydown = (e) => { if (e.key === "Enter") sendChat(); };
+
+    const startCall = document.getElementById("btn-start-call");
+    if (startCall && activeFriend) startCall.onclick = async () => { await invoke("speake_start_call_cmd", { friendId: activeFriend.id }); await refreshSpeake(); renderWorkspace(); };
+    const accCall = document.getElementById("btn-call-acc");
+    if (accCall) accCall.onclick = async () => { await invoke("speake_accept_call_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const hangCall = document.getElementById("btn-call-hang");
+    if (hangCall) hangCall.onclick = async () => { await invoke("speake_hangup_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const muteBtn = document.getElementById("btn-sp-mute");
+    if (muteBtn) muteBtn.onclick = async () => { await invoke("speake_toggle_mute_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const deafBtn = document.getElementById("btn-sp-deaf");
+    if (deafBtn) deafBtn.onclick = async () => { await invoke("speake_toggle_deafen_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const rmBtn = document.getElementById("btn-rm-friend");
+    if (rmBtn && activeFriend) rmBtn.onclick = async () => { await invoke("speake_remove_friend_cmd", { friendId: activeFriend.id }); state.selectedFriendId = null; await refreshSpeake(); renderWorkspace(); };
+
+    const micTest = document.getElementById("btn-mic-test");
+    if (micTest) micTest.onclick = async () => { await invoke("speake_toggle_mic_test_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const saveAudio = document.getElementById("btn-sp-save-audio");
+    if (saveAudio) saveAudio.onclick = async () => {
+      const inVal = document.getElementById("sp-in-dev").value;
+      const outVal = document.getElementById("sp-out-dev").value;
+      const noise = document.getElementById("sp-ns").value;
+      const vadDb = +document.getElementById("sp-vad").value;
+      await invoke("speake_set_voice_cfg_cmd", {
+        noise,
+        vadDb,
+        inputId: inVal === "" ? null : +inVal,
+        outputId: outVal === "" ? null : +outVal,
+      });
+      toast("Configurações de áudio salvas.");
+    };
+  }
+
+  // ============================================================================
+  // RENDER TAB 4: SHIELD
+  // ============================================================================
+  function renderShield(ws) {
+    const sh = state.shield || { config: {}, scan: { running: false, files_scanned: 0, threats_found: 0 }, findings: [], quarantine: [] };
+    const cfg = sh.config || {};
+    const sc = sh.scan || {};
+
+    let bodyHtml = "";
+    if (state.shieldSubtab === "findings") {
+      bodyHtml = `
+        <div class="page-header"><div class="page-title-group"><div class="page-icon">${SVG.shield}</div><div><div class="page-title">Detecções (${sh.findings.length})</div><div class="page-subtitle">Ameaças e arquivos suspeitos identificados nas varreduras.</div></div></div></div>
+        ${sh.findings.length === 0 ? `<div class="card" style="color:var(--emerald)">Nenhuma ameaça detectada. Sistema limpo.</div>` : sh.findings.map((f) => `
+          <div class="list-row">
+            <div>
+              <strong>${esc(f.threat_name)}</strong> <span class="pill-badge danger">Score ${f.score}</span>
+              <div style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted);margin-top:2px;">${esc(f.path)}</div>
+            </div>
+            <button class="btn btn-danger" data-quar="${esc(f.id)}">Quarentena</button>
+          </div>
+        `).join("")}
+      `;
+    } else if (state.shieldSubtab === "quarantine") {
+      bodyHtml = `
+        <div class="page-header"><div class="page-title-group"><div class="page-icon">${SVG.trash}</div><div><div class="page-title">Cofre de Quarentena (${sh.quarantine.length})</div><div class="page-subtitle">Arquivos isolados e criptografados.</div></div></div></div>
+        ${sh.quarantine.length === 0 ? `<div class="card" style="color:var(--text-muted)">Cofre de quarentena vazio.</div>` : sh.quarantine.map((q) => `
+          <div class="list-row">
+            <div><strong>${esc(q.original_path)}</strong><div style="font-size:11px;color:var(--text-muted)">${esc(q.threat_name)}</div></div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn" data-qrest="${esc(q.id)}">Restaurar</button>
+              <button class="btn btn-danger" data-qshred="${esc(q.id)}">Destruir</button>
+            </div>
+          </div>
+        `).join("")}
+      `;
+    } else {
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group"><div class="page-icon green">${SVG.shield}</div><div><div class="page-title">GG-OPT Shield</div><div class="page-subtitle">Antivírus nativo heurístico, monitoramento em tempo real e proteção C2.</div></div></div>
+          <div style="display:flex;gap:8px;">
+            ${sc.running
+              ? `<button class="btn btn-danger" id="btn-sh-cancel">Cancelar Varredura</button>`
+              : `<button class="btn btn-emerald" id="btn-sh-quick">Varredura Relâmpago</button><button class="btn btn-primary" id="btn-sh-full">Varredura Completa</button>`}
+          </div>
+        </div>
+        ${sc.running || sc.summary ? `
+          <div class="card card-accent">
+            <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+              <strong>${sc.running ? "Varredura em andamento..." : esc(sc.summary || "Concluída")}</strong>
+              <span style="font-family:var(--font-mono);font-size:12px;">${sc.files_scanned || 0} arquivos · ${sc.threats_found || 0} ameaça(s)</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill green" style="width:${sc.running ? Math.min(96, Math.max(8, ((sc.files_scanned || 0) / Math.max(1, sc.files_total_est || 1000)) * 100)) : 100}%"></div></div>
+            ${sc.current_path ? `<div style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sc.current_path)}</div>` : ""}
+          </div>
+        ` : ""}
+        <div class="grid-3">
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+            <div><strong>Proteção em Tempo Real</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Monitoramento de arquivos (desativado por padrão)</div></div>
+            <div class="switch ${cfg.realtime_enabled ? "on" : ""}" id="sw-sh-rt"></div>
+          </div>
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+            <div><strong>Anti-Ransomware Honeypot</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Arquivo canário oculto em Documentos</div></div>
+            <div class="switch ${cfg.ransomware_honeypot_enabled ? "on" : ""}" id="sw-sh-hp"></div>
+          </div>
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+            <div><strong>Bloqueio Hosts C2</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Bloqueia domínios maliciosos conhecidos</div></div>
+            <div class="switch ${cfg.c2_hosts_shield_enabled ? "on" : ""}" id="sw-sh-c2"></div>
+          </div>
+        </div>
+      `;
+    }
+
+    ws.innerHTML = `
+      <div class="split-layout">
+        <aside class="side-nav">
+          <div class="side-group-title">Shield Security</div>
+          <button class="side-item ${state.shieldSubtab === "overview" ? "active-green" : ""}" data-sh="overview">${SVG.shield}<span>Proteção & Scanner</span></button>
+          <button class="side-item ${state.shieldSubtab === "findings" ? "active-green" : ""}" data-sh="findings">${SVG.bolt}<span>Detecções</span><span class="side-badge">${sh.findings.length}</span></button>
+          <button class="side-item ${state.shieldSubtab === "quarantine" ? "active-green" : ""}" data-sh="quarantine">${SVG.trash}<span>Quarentena</span><span class="side-badge">${sh.quarantine.length}</span></button>
+        </aside>
+        <div class="main-scroll">${bodyHtml}</div>
+      </div>
+    `;
+
+    ws.querySelectorAll("[data-sh]").forEach((b) => { b.onclick = () => { state.shieldSubtab = b.dataset.sh; renderWorkspace(); }; });
+    const qBtn = document.getElementById("btn-sh-quick");
+    if (qBtn) qBtn.onclick = async () => { await invoke("shield_start_scan_cmd", { mode: "quick", customPath: null }); await refreshShield(); renderWorkspace(); };
+    const fBtn = document.getElementById("btn-sh-full");
+    if (fBtn) fBtn.onclick = async () => { await invoke("shield_start_scan_cmd", { mode: "full", customPath: null }); await refreshShield(); renderWorkspace(); };
+    const cBtn = document.getElementById("btn-sh-cancel");
+    if (cBtn) cBtn.onclick = async () => { await invoke("shield_cancel_scan_cmd"); await refreshShield(); renderWorkspace(); };
+
+    const swRt = document.getElementById("sw-sh-rt");
+    if (swRt) swRt.onclick = async () => { await invoke("shield_toggle_realtime_cmd", { enabled: !cfg.realtime_enabled }); await refreshShield(); renderWorkspace(); };
+    const swHp = document.getElementById("sw-sh-hp");
+    if (swHp) swHp.onclick = async () => { await invoke("shield_toggle_honeypot_cmd", { enabled: !cfg.ransomware_honeypot_enabled }); await refreshShield(); renderWorkspace(); };
+    const swC2 = document.getElementById("sw-sh-c2");
+    if (swC2) swC2.onclick = async () => {
+      try { toast(await invoke("shield_toggle_c2_cmd", { enabled: !cfg.c2_hosts_shield_enabled })); await refreshShield(); renderWorkspace(); } catch (e) { toast(String(e), true); }
+    };
+
+    ws.querySelectorAll("[data-quar]").forEach((b) => { b.onclick = async () => { try { toast(await invoke("shield_quarantine_cmd", { findingId: b.dataset.quar })); await refreshShield(); renderWorkspace(); } catch (e) { toast(String(e), true); } }; });
+    ws.querySelectorAll("[data-qrest]").forEach((b) => { b.onclick = async () => { try { toast(await invoke("shield_restore_quarantine_cmd", { entryId: b.dataset.qrest })); await refreshShield(); renderWorkspace(); } catch (e) { toast(String(e), true); } }; });
+    ws.querySelectorAll("[data-qshred]").forEach((b) => { b.onclick = async () => { try { toast(await invoke("shield_shred_quarantine_cmd", { entryId: b.dataset.qshred })); await refreshShield(); renderWorkspace(); } catch (e) { toast(String(e), true); } }; });
+  }
+
+  // ============================================================================
+  // RENDER TAB 5: GREEN GAMES (STEAM STORE x BIT-TORRENT EMBEDDED)
+  // ============================================================================
+  function renderGreenGames(ws) {
+    const gr = state.green || { games: [], installed: {}, downloads: {}, catalog_url: "", local_json_path: "", download_dir: "", syncing: false, sample_json: "" };
+    const dls = Object.values(gr.downloads || {});
+    const activeDlCount = dls.filter((d) => ["downloading", "fetching", "paused"].includes(d.state)).length;
+    const totalDownBps = dls.filter((d) => d.state === "downloading").reduce((a, b) => a + (b.download_speed_bps || 0), 0);
+
+    let bodyHtml = "";
+    if (state.greenSubtab === "downloads") {
+      bodyHtml = `
+        <div class="page-header"><div class="page-title-group"><div class="page-icon green">${SVG.download}</div><div><div class="page-title">Downloads BitTorrent (${dls.length})</div><div class="page-subtitle">Motor P2P embarcado — sem cliente externo necessário.</div></div></div></div>
+        ${dls.length === 0 ? `<div class="card" style="color:var(--text-muted)">Nenhum download iniciado.</div>` : dls.map((d) => `
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <div><strong>${esc(d.title)}</strong><div style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted)">${esc(d.output_dir)}</div></div>
+              <div style="display:flex;gap:8px;">
+                ${d.state === "completed" ? `<button class="btn btn-emerald" data-glaunch="${esc(d.game_id)}">${SVG.play}<span>Jogar</span></button><button class="btn" data-gfolder="${esc(d.game_id)}">Pasta</button>` : ""}
+                ${["downloading", "fetching"].includes(d.state) ? `<button class="btn" data-gpause="${esc(d.game_id)}">Pausar</button><button class="btn btn-danger" data-gcancel="${esc(d.game_id)}">Cancelar</button>` : ""}
+                ${d.state === "paused" ? `<button class="btn btn-emerald" data-gresume="${esc(d.game_id)}">Retomar</button><button class="btn btn-danger" data-gcancel="${esc(d.game_id)}">Cancelar</button>` : ""}
+              </div>
+            </div>
+            <div class="progress-track"><div class="progress-fill green" style="width:${Math.min(100, d.progress_pct || 0)}%"></div></div>
+            <div style="font-size:11.5px;font-family:var(--font-mono);color:var(--text-secondary);margin-top:6px;">
+              ${d.state === "fetching" ? "Conectando peers / metadata magnet..." : d.state === "error" ? `Erro: ${esc(d.error || "")}` : `${(d.progress_pct || 0).toFixed(1)}% · ${fmtBytes(d.progress_bytes)} / ${fmtBytes(d.total_bytes)} · ↓ ${fmtSpeed(d.download_speed_bps)} · ${d.peers_live || 0} peers`}
+            </div>
+          </div>
+        `).join("")}
+      `;
+    } else if (state.greenSubtab === "sources") {
+      bodyHtml = `
+        <div class="page-header"><div class="page-title-group"><div class="page-icon green">${SVG.globe}</div><div><div class="page-title">Fonte JSON & Pasta</div><div class="page-subtitle">Conectado ao Supabase Cloud Secret por padrão (URL protegida no servidor).</div></div></div></div>
+        ${gr.last_sync_status ? `<div class="card" style="padding:12px 16px;color:var(--emerald);font-size:12px;">${esc(gr.last_sync_status)}</div>` : ""}
+        <div class="card card-emerald">
+          <h3 style="margin-bottom:4px;">Catálogo Padrão (Supabase Cloud Secret)</h3>
+          <p style="color:var(--text-secondary);font-size:12px;margin-bottom:12px;">A URL do catálogo fica oculta no servidor via Edge Function <code>green-catalog</code> + Secret <code>GREEN_CATALOG_URL</code>.</p>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-emerald" id="btn-gr-cloud">${gr.syncing ? "Sincronizando..." : "Sincronizar Cloud"}</button>
+            ${gr.catalog_url ? `<button class="btn" id="btn-gr-default">Voltar ao Padrão</button>` : ""}
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:8px;">URL Personalizada (Opcional)</h3>
+          <div style="display:flex;gap:8px;">
+            <input id="gr-url-inp" class="input-field" value="${esc(gr.catalog_url)}" placeholder="https://exemplo.com/catalogo.json" />
+            <button class="btn btn-primary" id="btn-gr-url">Sincronizar URL</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:8px;">Arquivo JSON Local</h3>
+          <div style="display:flex;gap:8px;">
+            <input id="gr-local-inp" class="input-field" value="${esc(gr.local_json_path)}" placeholder="C:\\Users\\Voce\\Desktop\\jogos.json" />
+            <button class="btn" id="btn-gr-local">Carregar Local</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:8px;">Pasta de Downloads</h3>
+          <div style="display:flex;gap:8px;">
+            <input id="gr-dir-inp" class="input-field" value="${esc(gr.download_dir)}" />
+            <button class="btn btn-emerald" id="btn-gr-dir">Salvar Pasta</button>
+            <button class="btn" id="btn-gr-open-dir">${SVG.folder}<span>Abrir</span></button>
+          </div>
+        </div>
+      `;
+    } else {
+      const q = state.greenSearch.trim().toLowerCase();
+      const filtered = (gr.games || []).filter((g) => !q || `${g.title} ${g.author} ${g.genre}`.toLowerCase().includes(q));
+      const PAGE_SIZE = 36;
+      const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+      if (state.greenPage >= totalPages) state.greenPage = 0;
+      const pageGames = filtered.slice(state.greenPage * PAGE_SIZE, (state.greenPage + 1) * PAGE_SIZE);
+      const hero = filtered.find((g) => g.id === state.greenSelectedId) || filtered[0] || null;
+      const heroInst = hero ? gr.installed[hero.id] : null;
+      const heroDl = hero ? gr.downloads[hero.id] : null;
+
+      bodyHtml = `
+        <div class="page-header">
+          <div class="page-title-group"><div class="page-icon green">${SVG.gamepad}</div><div><div class="page-title">Green Games</div><div class="page-subtitle">Catálogo estilo Steam com download BitTorrent embutido e capas automáticas.</div></div></div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <div class="search-box" style="width:240px">${SVG.search}<input id="gr-search" placeholder="Buscar no catálogo..." value="${esc(state.greenSearch)}" /></div>
+            <button class="btn btn-emerald" id="btn-gr-sync-top">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar"}</span></button>
+          </div>
+        </div>
+
+        ${hero ? `
+          <div class="card card-emerald green-hero">
+            <div class="green-hero-poster" data-gcover-hero="${esc(hero.id)}">
+              ${state.greenCoverCache.get(hero.id) ? `<img src="${state.greenCoverCache.get(hero.id)}" alt="${esc(hero.title)}" />` : `<div class="game-poster-monogram" style="color:var(--emerald)">${esc(initialsOf(hero.title))}</div>`}
+            </div>
+            <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+              <div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                  <span class="pill-badge ${heroInst ? "ok" : heroDl && heroDl.state === "downloading" ? "indigo" : ""}">${heroInst ? "INSTALADO" : heroDl ? heroDl.state.toUpperCase() : "DISPONÍVEL"}</span>
+                  ${hero.size ? `<span class="pill-badge">${esc(hero.size)}</span>` : ""}
+                  ${hero.author ? `<span class="pill-badge">${esc(hero.author)}</span>` : ""}
+                  ${hero.upload_date ? `<span class="pill-badge">${esc(fmtDate(hero.upload_date))}</span>` : ""}
+                </div>
+                <h2 style="font-size:22px;font-weight:800;margin-bottom:6px;">${esc(hero.title)}</h2>
+                ${hero.description ? `<p style="color:var(--text-secondary);font-size:12.5px;">${esc(hero.description)}</p>` : ""}
+                ${heroDl && ["downloading", "fetching", "paused"].includes(heroDl.state) ? `
+                  <div style="margin-top:10px;">
+                    <div class="progress-track"><div class="progress-fill green" style="width:${Math.min(100, heroDl.progress_pct || 0)}%"></div></div>
+                    <div style="font-size:11.5px;font-family:var(--font-mono);color:var(--text-secondary);margin-top:4px;">${(heroDl.progress_pct || 0).toFixed(1)}% · ↓ ${fmtSpeed(heroDl.download_speed_bps)} · ${heroDl.peers_live || 0} peers</div>
+                  </div>
+                ` : ""}
+              </div>
+              <div style="display:flex;gap:8px;margin-top:12px;">
+                ${heroInst ? `
+                  <button class="btn btn-emerald" data-glaunch="${esc(hero.id)}">${SVG.play}<span>JOGAR</span></button>
+                  <button class="btn" data-gfolder="${esc(hero.id)}">${SVG.folder}<span>Abrir Pasta</span></button>
+                  <button class="btn btn-danger" data-guninstall="${esc(hero.id)}">Desinstalar</button>
+                ` : heroDl && ["downloading", "fetching"].includes(heroDl.state) ? `
+                  <button class="btn" data-gpause="${esc(hero.id)}">${SVG.pause}<span>Pausar</span></button>
+                  <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
+                ` : heroDl && heroDl.state === "paused" ? `
+                  <button class="btn btn-emerald" data-gresume="${esc(hero.id)}">${SVG.play}<span>Retomar</span></button>
+                  <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
+                ` : `
+                  <button class="btn btn-emerald" data-gstart="${esc(hero.id)}">${SVG.download}<span>BAIXAR AGORA</span></button>
+                `}
+              </div>
+            </div>
+          </div>
+
+          <div class="gaming-grid">
+            ${pageGames.map((g) => {
+              const cached = state.greenCoverCache.get(g.id);
+              const isInst = Boolean(gr.installed[g.id]);
+              return `
+                <article class="game-card" data-gselect="${esc(g.id)}" style="cursor:pointer;${hero.id === g.id ? "border-color:var(--emerald);" : ""}">
+                  <div class="game-poster-wrap">
+                    ${cached ? `<img class="game-poster-img" src="${cached}" alt="${esc(g.title)}" />` : `<div class="game-poster-fallback" data-gcover-slot="${esc(g.id)}"><div class="game-poster-monogram" style="color:var(--emerald)">${esc(initialsOf(g.title))}</div></div>`}
+                    ${isInst ? `<span class="pill-badge ok" style="position:absolute;top:8px;left:8px;background:rgba(10,16,22,0.88);">INSTALADO</span>` : ""}
+                  </div>
+                  <div class="game-card-body">
+                    <div class="game-card-title" title="${esc(g.title)}">${esc(g.title)}</div>
+                    <div class="game-card-sub">${esc(g.size || g.author || g.genre)}</div>
+                  </div>
+                </article>
+              `;
+            }).join("")}
+          </div>
+
+          ${totalPages > 1 ? `
+            <div style="display:flex;justify-content:center;align-items:center;gap:12px;">
+              <button class="btn" id="btn-gr-prev" ${state.greenPage === 0 ? "disabled" : ""}>Anterior</button>
+              <span style="font-family:var(--font-mono);color:var(--text-secondary);">Página ${state.greenPage + 1} de ${totalPages} (${filtered.length} jogos)</span>
+              <button class="btn" id="btn-gr-next" ${state.greenPage + 1 >= totalPages ? "disabled" : ""}>Próxima</button>
+            </div>
+          ` : ""}
+        ` : `
+          <div class="card card-emerald" style="text-align:center;padding:38px 20px;">
+            <h3 style="margin-bottom:8px;">Nenhum catálogo carregado ainda</h3>
+            <p style="color:var(--text-secondary);margin-bottom:16px;">${esc(gr.last_sync_status || "Clique abaixo para sincronizar via Supabase Cloud Secret ou configure uma fonte local.")}</p>
+            <div style="display:flex;justify-content:center;gap:10px;">
+              <button class="btn btn-emerald" id="btn-gr-cloud-empty">${gr.syncing ? "Sincronizando..." : "Sincronizar Catálogo Cloud"}</button>
+              <button class="btn" id="btn-gr-go-src">Fonte JSON & Pasta</button>
+            </div>
+          </div>
+        `}
+      `;
+
+      // Lazy fetch covers for visible page + hero
+      setTimeout(() => {
+        const targets = hero ? [hero, ...pageGames] : pageGames;
+        targets.slice(0, 14).forEach(async (g) => {
+          if (state.greenCoverCache.has(g.id)) return;
+          const uri = await invoke("green_get_cover_cmd", { gameId: g.id, title: g.title, coverUrl: g.cover_url || "" });
+          if (uri) {
+            state.greenCoverCache.set(g.id, uri);
+            const slot = ws.querySelector(`[data-gcover-slot="${CSS.escape(g.id)}"]`);
+            if (slot) slot.outerHTML = `<img class="game-poster-img" src="${uri}" alt="${esc(g.title)}" />`;
+            const hSlot = ws.querySelector(`[data-gcover-hero="${CSS.escape(g.id)}"]`);
+            if (hSlot) hSlot.innerHTML = `<img src="${uri}" alt="${esc(g.title)}" />`;
+          }
+        });
+      }, 30);
+    }
+
+    ws.innerHTML = `
+      <div class="split-layout">
+        <aside class="side-nav">
+          <div class="side-group-title">Green Games</div>
+          <button class="side-item ${state.greenSubtab === "store" ? "active-green" : ""}" data-gr-tab="store">${SVG.gamepad}<span>Loja & Catálogo</span><span class="side-badge">${(gr.games || []).length}</span></button>
+          <button class="side-item ${state.greenSubtab === "downloads" ? "active-green" : ""}" data-gr-tab="downloads">${SVG.download}<span>Downloads</span>${activeDlCount ? `<span class="side-badge">${activeDlCount}</span>` : ""}</button>
+          <button class="side-item ${state.greenSubtab === "sources" ? "active-green" : ""}" data-gr-tab="sources">${SVG.globe}<span>Fonte JSON & Pasta</span></button>
+          <div style="margin-top:auto;" class="card">
+            <div class="stat-label">BitTorrent Engine</div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">${Object.keys(gr.installed || {}).length} instalado(s)</div>
+            ${activeDlCount > 0 ? `<div style="font-family:var(--font-mono);color:var(--emerald);font-size:12px;margin-top:4px;">↓ ${fmtSpeed(totalDownBps)} · ${activeDlCount} ativo(s)</div>` : ""}
+          </div>
+        </aside>
+        <div class="main-scroll">${bodyHtml}</div>
+      </div>
+    `;
+
+    ws.querySelectorAll("[data-gr-tab]").forEach((b) => { b.onclick = () => { state.greenSubtab = b.dataset.grTab; renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gselect]").forEach((c) => { c.onclick = () => { state.greenSelectedId = c.dataset.gselect; renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gstart]").forEach((b) => { b.onclick = async () => { await invoke("green_start_download_cmd", { gameId: b.dataset.gstart }); await refreshGreen(); renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gpause]").forEach((b) => { b.onclick = async () => { await invoke("green_pause_download_cmd", { gameId: b.dataset.gpause }); await refreshGreen(); renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gresume]").forEach((b) => { b.onclick = async () => { await invoke("green_resume_download_cmd", { gameId: b.dataset.gresume }); await refreshGreen(); renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gcancel]").forEach((b) => { b.onclick = async () => { await invoke("green_cancel_download_cmd", { gameId: b.dataset.gcancel, deleteFiles: true }); await refreshGreen(); renderWorkspace(); }; });
+    ws.querySelectorAll("[data-glaunch]").forEach((b) => { b.onclick = async () => { try { await invoke("green_launch_cmd", { gameId: b.dataset.glaunch }); toast("Iniciando jogo..."); } catch (e) { toast(String(e), true); } }; });
+    ws.querySelectorAll("[data-gfolder]").forEach((b) => { b.onclick = () => invoke("green_open_folder_cmd", { gameId: b.dataset.gfolder }); });
+    ws.querySelectorAll("[data-guninstall]").forEach((b) => { b.onclick = async () => { await invoke("green_uninstall_cmd", { gameId: b.dataset.guninstall }); await refreshGreen(); renderWorkspace(); toast("Jogo removido."); }; });
+
+    const gSearch = document.getElementById("gr-search");
+    if (gSearch) gSearch.oninput = (e) => {
+      state.greenSearch = e.target.value;
+      state.greenPage = 0;
+      renderWorkspace();
+      const el = document.getElementById("gr-search");
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    };
+
+    const syncCloud = async () => { await invoke("green_sync_cloud_cmd"); await refreshGreen(); renderWorkspace(); };
+    const topSync = document.getElementById("btn-gr-sync-top");
+    if (topSync) topSync.onclick = syncCloud;
+    const cloudBtn = document.getElementById("btn-gr-cloud") || document.getElementById("btn-gr-cloud-empty");
+    if (cloudBtn) cloudBtn.onclick = syncCloud;
+    const goSrc = document.getElementById("btn-gr-go-src");
+    if (goSrc) goSrc.onclick = () => { state.greenSubtab = "sources"; renderWorkspace(); };
+    const defBtn = document.getElementById("btn-gr-default");
+    if (defBtn) defBtn.onclick = async () => { await invoke("green_use_cloud_default_cmd"); await refreshGreen(); renderWorkspace(); };
+    const urlBtn = document.getElementById("btn-gr-url");
+    if (urlBtn) urlBtn.onclick = async () => { await invoke("green_sync_url_cmd", { url: document.getElementById("gr-url-inp").value }); await refreshGreen(); renderWorkspace(); };
+    const locBtn = document.getElementById("btn-gr-local");
+    if (locBtn) locBtn.onclick = async () => { await invoke("green_load_local_cmd", { path: document.getElementById("gr-local-inp").value }); await refreshGreen(); renderWorkspace(); };
+    const dirBtn = document.getElementById("btn-gr-dir");
+    if (dirBtn) dirBtn.onclick = async () => { await invoke("green_set_download_dir_cmd", { dir: document.getElementById("gr-dir-inp").value }); await refreshGreen(); toast("Pasta de downloads salva."); };
+    const openDir = document.getElementById("btn-gr-open-dir");
+    if (openDir) openDir.onclick = () => invoke("open_folder_cmd", { path: gr.download_dir });
+
+    const prev = document.getElementById("btn-gr-prev");
+    if (prev) prev.onclick = () => { state.greenPage = Math.max(0, state.greenPage - 1); renderWorkspace(); };
+    const next = document.getElementById("btn-gr-next");
+    if (next) next.onclick = () => { state.greenPage += 1; renderWorkspace(); };
+  }
+
+  // ---------------- Master Router & Data Refresh ----------------
+  function renderWorkspace() {
+    const ws = document.getElementById("workspace");
+    if (!ws) return;
+    if (state.activeTab === "gaming") renderGaming(ws);
+    else if (state.activeTab === "optimization") renderOptimization(ws);
+    else if (state.activeTab === "speake") renderSpeake(ws);
+    else if (state.activeTab === "shield") renderShield(ws);
+    else if (state.activeTab === "greengames") renderGreenGames(ws);
+  }
+
+  async function refreshOverview() {
+    const ov = await invoke("get_system_overview");
+    if (ov) { state.overview = ov; patchLiveTelemetry(); }
+  }
+
+  async function loadGames() {
+    const res = await invoke("get_games");
+    if (res) {
+      state.gamesScanning = res.scanning;
+      state.games = res.games || [];
+      if (state.activeTab === "gaming") renderWorkspace();
+    }
+  }
+
+  async function loadOptSubtabData() {
+    if (state.optSubtab === "dashboard" || state.optSubtab === "catalog") {
+      if (state.tweaks.length === 0) state.tweaks = (await invoke("list_tweaks")) || [];
+    } else if (state.optSubtab === "exterminator") {
+      state.exterminator = (await invoke("list_exterminator")) || [];
+    } else if (state.optSubtab === "cleaner") {
+      state.cleaner = (await invoke("scan_cleaner_cmd")) || [];
+    } else if (state.optSubtab === "gpu") {
+      state.gpuInfo = await invoke("get_gpu_info");
+    } else if (state.optSubtab === "snapshots") {
+      state.snapshots = (await invoke("list_snapshots_cmd")) || [];
+    }
+  }
+
+  async function pollProfileProgress() {
+    const p = await invoke("get_profile_progress");
+    if (p) {
+      state.profileProgress = p;
+      if (state.activeTab === "optimization" && state.optSubtab === "dashboard") renderWorkspace();
+      if (p.running) setTimeout(pollProfileProgress, 350);
+      else { state.tweaks = (await invoke("list_tweaks")) || []; renderWorkspace(); }
+    }
+  }
+
+  async function refreshSpeake() { const s = await invoke("speake_snapshot_cmd"); if (s) state.speake = s; }
+  async function refreshShield() { const s = await invoke("shield_snapshot_cmd"); if (s) state.shield = s; }
+  async function refreshGreen() { const s = await invoke("green_snapshot_cmd"); if (s) state.green = s; }
+
+  // ---------------- Titlebar & Window Controls ----------------
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.onclick = async () => {
+      document.querySelectorAll(".nav-tab").forEach((x) => x.classList.remove("active"));
+      btn.classList.add("active");
+      state.activeTab = btn.dataset.tab;
+      if (state.activeTab === "gaming") await loadGames();
+      else if (state.activeTab === "optimization") await loadOptSubtabData();
+      else if (state.activeTab === "speake") await refreshSpeake();
+      else if (state.activeTab === "shield") await refreshShield();
+      else if (state.activeTab === "greengames") await refreshGreen();
+      renderWorkspace();
+    };
+  });
+
+  document.getElementById("btn-min").onclick = () => currentWin()?.minimize();
+  document.getElementById("btn-max").onclick = () => currentWin()?.toggleMaximize();
+  document.getElementById("btn-close").onclick = () => invoke("window_hide_to_tray");
+
+  document.getElementById("btn-update").onclick = async () => {
+    const dot = document.getElementById("update-dot");
+    dot.className = "update-dot checking";
+    const res = await invoke("check_update_cmd");
+    if (!res) { dot.className = "update-dot"; return; }
+    if (res.status === "update_available") {
+      dot.className = "update-dot available";
+      showModal(`
+        <h3 style="font-size:16px;font-weight:800;">Nova versão disponível (${esc(res.remote_version)})</h3>
+        <p style="color:var(--text-secondary);">Versão atual: v${esc(res.local_version)}. Deseja baixar e atualizar agora?</p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+          <button class="btn" id="u-close">Depois</button>
+          <button class="btn btn-emerald" id="u-apply">Baixar & Atualizar</button>
+        </div>
+      `, () => {
+        document.getElementById("u-close").onclick = closeModal;
+        document.getElementById("u-apply").onclick = async () => {
+          try {
+            toast(await invoke("apply_update_cmd", { assetUrl: res.asset_url }));
+            closeModal();
+          } catch (e) { toast(String(e), true); }
+        };
+      });
+    } else if (res.status === "up_to_date") {
+      dot.className = "update-dot";
+      toast(`GG-OPT já está atualizado (${res.remote_version}).`);
+    } else {
+      dot.className = "update-dot";
+      toast(res.message || "Falha ao verificar atualizações.", true);
+    }
+  };
+
+  // ---------------- Boot & Live Timers ----------------
+  async function boot() {
+    renderWorkspace();
+    await refreshOverview();
+    await loadGames();
+    setTimeout(loadGames, 1800);
+
+    setInterval(refreshOverview, 800);
+    setInterval(async () => {
+      if (state.activeTab === "speake" && !document.activeElement?.matches("input,select")) {
+        await refreshSpeake();
+        renderWorkspace();
+      } else if (state.activeTab === "shield" && state.shield?.scan?.running) {
+        await refreshShield();
+        renderWorkspace();
+      } else if (state.activeTab === "greengames" && !document.activeElement?.matches("input")) {
+        await refreshGreen();
+        if (state.greenSubtab === "downloads" || state.green?.syncing) renderWorkspace();
+      }
+    }, 1500);
+  }
+
+  boot();
+})();

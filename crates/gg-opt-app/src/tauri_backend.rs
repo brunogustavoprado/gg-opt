@@ -1,0 +1,1307 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use gg_opt_core::{ProfileTier, SnapshotEngine, Tweak};
+use gg_opt_greengames::{DownloadState, GreenGamesService, SAMPLE_CATALOG_JSON};
+use gg_opt_shield::types::ScanMode;
+use gg_opt_shield::ShieldService;
+use gg_opt_sysinfo::{detect_system_context, SystemContext};
+use gg_opt_telemetry::TelemetryService;
+use gg_opt_tweaks::{all_tweaks, tweaks_for_profile};
+use gg_opt_win32::cleaner::{clean_junk_categories, scan_junk_categories};
+use gg_opt_win32::exterminator::{
+    bad_process_catalog, block_process_ifeo, is_ifeo_blocked, unblock_process_ifeo,
+};
+use gg_opt_win32::fps_tracker::FpsTrackerService;
+use gg_opt_win32::game_scanner::{
+    add_custom_game, format_game_size, launch_game, open_install_folder, scan_installed_games,
+    DetectedGame,
+};
+use gg_opt_win32::gpu_tuner::{FanControlMode, GpuCapabilities, GpuOcProfile, GpuTunerEngine};
+use gg_opt_win32::memory_timer::{purge_memory_list, set_timer_resolution, MemoryCleanCommand};
+use gg_opt_win32::restore::create_restore_point;
+use gg_opt_win32::speake::{CallState, NoiseSuppressionLevel, SpeakeService};
+use gg_opt_win32::updater::{
+    check_github_update, download_and_apply_update, open_url_in_browser, UpdateCheckResult,
+    LOCAL_GIT_SHA, LOCAL_VERSION,
+};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
+
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ProfileProgress {
+    pub running: bool,
+    pub tier: String,
+    pub total: usize,
+    pub done: usize,
+    pub current_name: String,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub logs: Vec<String>,
+}
+
+pub struct AppState {
+    pub sys: SystemContext,
+    pub telemetry: TelemetryService,
+    pub fps_tracker: FpsTrackerService,
+    pub speake: SpeakeService,
+    pub shield: ShieldService,
+    pub green_games: GreenGamesService,
+    pub gpu_engine: GpuTunerEngine,
+    pub gpu_caps: Vec<GpuCapabilities>,
+    pub games: Arc<Mutex<Vec<DetectedGame>>>,
+    pub games_scanning: Arc<Mutex<bool>>,
+    pub favorites: Arc<Mutex<HashSet<String>>>,
+    pub profile_progress: Arc<Mutex<ProfileProgress>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let sys = detect_system_context();
+        let telemetry = TelemetryService::start();
+        let fps_tracker = FpsTrackerService::start();
+        let speake = SpeakeService::start(Box::new(|| {}));
+        let shield = ShieldService::start(Box::new(|| {}));
+        let green_games = GreenGamesService::start(Box::new(|| {}));
+        let gpu_engine = GpuTunerEngine::detect();
+        let gpu_caps = gpu_engine.list_gpus();
+        let games = Arc::new(Mutex::new(Vec::new()));
+        let games_scanning = Arc::new(Mutex::new(true));
+        let favorites = Arc::new(Mutex::new(load_favorites()));
+
+        // Initial background game scan
+        let bg_games = Arc::clone(&games);
+        let bg_scan = Arc::clone(&games_scanning);
+        std::thread::spawn(move || {
+            let found = scan_installed_games();
+            if let Ok(mut g) = bg_games.lock() {
+                *g = found;
+            }
+            if let Ok(mut s) = bg_scan.lock() {
+                *s = false;
+            }
+        });
+
+        Self {
+            sys,
+            telemetry,
+            fps_tracker,
+            speake,
+            shield,
+            green_games,
+            gpu_engine,
+            gpu_caps,
+            games,
+            games_scanning,
+            favorites,
+            profile_progress: Arc::new(Mutex::new(ProfileProgress::default())),
+        }
+    }
+}
+
+fn favorites_path() -> PathBuf {
+    let base = std::env::var_os("ProgramData")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    base.join("GG-OPT").join("gaming_favorites.json")
+}
+
+fn load_favorites() -> HashSet<String> {
+    std::fs::read_to_string(favorites_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn save_favorites(set: &HashSet<String>) {
+    let p = favorites_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let list: Vec<&String> = set.iter().collect();
+    if let Ok(json) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+fn file_to_data_uri(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 12 || bytes.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let mime = if bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        "image/jpeg"
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else {
+        return None;
+    };
+    Some(format!("data:{mime};base64,{}", B64.encode(&bytes)))
+}
+
+// ---------------------------------------------------------------------------
+// System Overview & Window Commands
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct SystemOverviewDto {
+    version: String,
+    git_sha: String,
+    is_admin: bool,
+    os_label: String,
+    cpu_name: String,
+    cpu_cores: usize,
+    gpu_name: String,
+    ram_total_gb: f32,
+    ram_used_gb: f32,
+    cpu_pct: f32,
+    gpu_load_pct: u32,
+    gpu_temp_c: u32,
+    gpu_vram_used_mb: u64,
+    gpu_vram_total_mb: u64,
+    gpu_clock_mhz: u32,
+    fps: f32,
+    fps_1pct_low: f32,
+    frametime_ms: f32,
+    frametime_history: Vec<f32>,
+    game_boost_active: bool,
+    speake_latency_ms: Option<u32>,
+    speake_in_call: bool,
+    games_count: usize,
+    green_active_downloads: usize,
+}
+
+#[tauri::command]
+fn get_system_overview(state: State<'_, AppState>) -> SystemOverviewDto {
+    let snap = state.telemetry.latest();
+    let fps = state.fps_tracker.latest();
+    let speake = state.speake.snapshot();
+    let green = state.green_games.snapshot();
+    let games_count = state.games.lock().map(|g| g.len()).unwrap_or(0);
+    let gpu_name = state
+        .gpu_caps
+        .first()
+        .map(|c| c.name.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.sys.gpu_vendor.label().to_string());
+    let green_active = green
+        .downloads
+        .values()
+        .filter(|d| {
+            matches!(
+                d.state,
+                DownloadState::Downloading | DownloadState::FetchingMetadata
+            )
+        })
+        .count();
+
+    SystemOverviewDto {
+        version: LOCAL_VERSION.to_string(),
+        git_sha: LOCAL_GIT_SHA.to_string(),
+        is_admin: state.sys.is_admin,
+        os_label: format!(
+            "Windows {} ({})",
+            if state.sys.is_win11 { "11" } else { "10" },
+            state.sys.os_build
+        ),
+        cpu_name: state.sys.cpu_name.trim().to_string(),
+        cpu_cores: state.sys.cpu_logical_cores,
+        gpu_name,
+        ram_total_gb: snap.ram_total_gb.max(state.sys.total_ram_gb as f32),
+        ram_used_gb: snap.ram_used_gb,
+        cpu_pct: snap.cpu_usage_pct,
+        gpu_load_pct: snap.gpu.as_ref().map(|g| g.gpu_load_pct).unwrap_or(0),
+        gpu_temp_c: snap.gpu.as_ref().map(|g| g.temp_c).unwrap_or(0),
+        gpu_vram_used_mb: snap.gpu.as_ref().map(|g| g.vram_used_mb).unwrap_or(0),
+        gpu_vram_total_mb: snap.gpu.as_ref().map(|g| g.vram_total_mb).unwrap_or(0),
+        gpu_clock_mhz: snap.gpu.as_ref().map(|g| g.core_clock_mhz).unwrap_or(0),
+        fps: fps.fps,
+        fps_1pct_low: fps.fps_1pct_low,
+        frametime_ms: fps.frametime_ms,
+        frametime_history: fps.history_ms.iter().copied().collect(),
+        game_boost_active: state
+            .telemetry
+            .controls
+            .game_boost_enabled
+            .load(Ordering::Relaxed),
+        speake_latency_ms: speake.turn_latency_ms.or(speake.supabase_latency_ms),
+        speake_in_call: !matches!(speake.call_state, CallState::Idle),
+        games_count,
+        green_active_downloads: green_active,
+    }
+}
+
+#[tauri::command]
+fn toggle_game_boost(state: State<'_, AppState>, enabled: bool) -> bool {
+    state
+        .telemetry
+        .controls
+        .game_boost_enabled
+        .store(enabled, Ordering::Relaxed);
+    if enabled {
+        let _ = purge_memory_list(MemoryCleanCommand::PurgeStandbyList);
+        let _ = set_timer_resolution(5000, true);
+    }
+    enabled
+}
+
+#[tauri::command]
+fn check_update_cmd() -> serde_json::Value {
+    match check_github_update() {
+        UpdateCheckResult::UpToDate {
+            remote_version,
+            summary,
+            ..
+        } => serde_json::json!({
+            "status": "up_to_date",
+            "local_version": LOCAL_VERSION,
+            "remote_version": remote_version,
+            "summary": summary,
+        }),
+        UpdateCheckResult::UpdateAvailable {
+            remote_version,
+            html_url,
+            download_url,
+            ..
+        } => serde_json::json!({
+            "status": "update_available",
+            "local_version": LOCAL_VERSION,
+            "remote_version": remote_version,
+            "release_url": html_url,
+            "asset_url": download_url.unwrap_or(html_url),
+        }),
+        UpdateCheckResult::Error(e) => serde_json::json!({
+            "status": "error",
+            "message": e,
+        }),
+    }
+}
+
+#[tauri::command]
+fn apply_update_cmd(asset_url: String) -> Result<String, String> {
+    download_and_apply_update(&asset_url).map(|_| "Atualização iniciada.".to_string())
+}
+
+#[tauri::command]
+fn open_external_url_cmd(url: String) {
+    let _ = open_url_in_browser(&url);
+}
+
+#[tauri::command]
+fn window_hide_to_tray(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
+#[tauri::command]
+fn quit_app_cmd(app: AppHandle, state: State<'_, AppState>) {
+    state.speake.hangup_and_flush();
+    app.exit(0);
+}
+
+// ---------------------------------------------------------------------------
+// Gaming Hub Commands
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct GameDto {
+    id: String,
+    title: String,
+    platform: String,
+    platform_key: String,
+    install_dir: String,
+    exe_name: Option<String>,
+    cover_path: Option<String>,
+    size_bytes: u64,
+    size_label: String,
+    favorite: bool,
+}
+
+#[derive(Serialize)]
+struct GamesListDto {
+    scanning: bool,
+    games: Vec<GameDto>,
+}
+
+#[tauri::command]
+fn get_games(state: State<'_, AppState>) -> GamesListDto {
+    let scanning = state.games_scanning.lock().map(|s| *s).unwrap_or(false);
+    let favs = state
+        .favorites
+        .lock()
+        .map(|f| f.clone())
+        .unwrap_or_default();
+    let list = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let games = list
+        .into_iter()
+        .map(|g| {
+            let pk = match g.platform {
+                gg_opt_win32::game_scanner::GamePlatform::Steam => "steam",
+                gg_opt_win32::game_scanner::GamePlatform::Epic => "epic",
+                gg_opt_win32::game_scanner::GamePlatform::Xbox => "xbox",
+                gg_opt_win32::game_scanner::GamePlatform::Riot => "riot",
+                gg_opt_win32::game_scanner::GamePlatform::Gog => "gog",
+                gg_opt_win32::game_scanner::GamePlatform::Ubisoft => "ubisoft",
+                gg_opt_win32::game_scanner::GamePlatform::Custom => "custom",
+            };
+            GameDto {
+                favorite: favs.contains(&g.id),
+                size_label: format_game_size(g.size_bytes),
+                platform: g.platform.label().to_string(),
+                platform_key: pk.to_string(),
+                id: g.id,
+                title: g.title,
+                install_dir: g.install_dir,
+                exe_name: g.exe_name,
+                cover_path: g.cover_path,
+                size_bytes: g.size_bytes,
+            }
+        })
+        .collect();
+    GamesListDto { scanning, games }
+}
+
+#[tauri::command]
+fn rescan_games(state: State<'_, AppState>) {
+    if let Ok(mut s) = state.games_scanning.lock() {
+        if *s {
+            return;
+        }
+        *s = true;
+    }
+    let bg_games = Arc::clone(&state.games);
+    let bg_scan = Arc::clone(&state.games_scanning);
+    std::thread::spawn(move || {
+        let found = scan_installed_games();
+        if let Ok(mut g) = bg_games.lock() {
+            *g = found;
+        }
+        if let Ok(mut s) = bg_scan.lock() {
+            *s = false;
+        }
+    });
+}
+
+#[tauri::command]
+fn get_game_cover(
+    state: State<'_, AppState>,
+    game_id: String,
+    title: String,
+    cover_path: Option<String>,
+) -> Option<String> {
+    if let Some(p) = cover_path {
+        let pb = PathBuf::from(&p);
+        if pb.is_file() {
+            if let Some(uri) = file_to_data_uri(&pb) {
+                return Some(uri);
+            }
+        }
+    }
+    state
+        .green_games
+        .ensure_cover_path(&game_id, &title, "")
+        .and_then(|p| file_to_data_uri(&p))
+}
+
+#[tauri::command]
+fn toggle_favorite(state: State<'_, AppState>, game_id: String) -> bool {
+    if let Ok(mut favs) = state.favorites.lock() {
+        let now_fav = if favs.remove(&game_id) {
+            false
+        } else {
+            favs.insert(game_id);
+            true
+        };
+        save_favorites(&favs);
+        return now_fav;
+    }
+    false
+}
+
+#[tauri::command]
+fn launch_game_boost(state: State<'_, AppState>, game_id: String) -> Result<String, String> {
+    let target = state
+        .games
+        .lock()
+        .ok()
+        .and_then(|g| g.iter().find(|x| x.id == game_id).cloned())
+        .ok_or_else(|| "Jogo não encontrado na biblioteca.".to_string())?;
+    launch_game(&target).map_err(|e| e.to_string())?;
+    let _ = purge_memory_list(MemoryCleanCommand::PurgeStandbyList);
+    let _ = set_timer_resolution(5000, true);
+    state
+        .telemetry
+        .controls
+        .game_boost_enabled
+        .store(true, Ordering::Relaxed);
+    Ok(format!("Iniciado com Game Boost: {}", target.title))
+}
+
+#[tauri::command]
+fn add_custom_game_cmd(
+    state: State<'_, AppState>,
+    title: String,
+    exe_path: String,
+) -> Result<String, String> {
+    add_custom_game(&title, &exe_path).map_err(|e| e.to_string())?;
+    let found = scan_installed_games();
+    if let Ok(mut g) = state.games.lock() {
+        *g = found;
+    }
+    Ok("Jogo adicionado à biblioteca.".to_string())
+}
+
+#[tauri::command]
+fn open_folder_cmd(path: String) {
+    if !path.trim().is_empty() {
+        open_install_folder(&path);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Optimization Commands (100 Tweaks, Profiles, Exterminator, Cleaner, GPU, Snapshots)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct TweakDto {
+    id: String,
+    number: u16,
+    name: String,
+    summary: String,
+    category: String,
+    risk: String,
+    state: String,
+    applied: bool,
+}
+
+#[tauri::command]
+fn list_tweaks(state: State<'_, AppState>) -> Vec<TweakDto> {
+    all_tweaks()
+        .into_iter()
+        .map(|t| {
+            let m = t.meta();
+            let st = t.detect(&state.sys);
+            TweakDto {
+                id: m.id.to_string(),
+                number: m.number,
+                name: m.name.to_string(),
+                summary: m.summary.to_string(),
+                category: m.category.title().to_string(),
+                risk: m.risk.label().to_string(),
+                applied: matches!(st, gg_opt_core::TweakState::Applied),
+                state: st.label().to_string(),
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn apply_single_tweak(state: State<'_, AppState>, tweak_id: String) -> Result<String, String> {
+    let tweaks = all_tweaks();
+    let t: &Box<dyn Tweak> = tweaks
+        .iter()
+        .find(|x| x.meta().id == tweak_id)
+        .ok_or_else(|| format!("Tweak '{tweak_id}' não encontrado."))?;
+    let plan = t.plan_apply(&state.sys);
+    let _ = SnapshotEngine::create_snapshot(&format!("tweak_{tweak_id}"), &plan);
+    let results = SnapshotEngine::apply_plan(&plan);
+    let ok = results.iter().filter(|r| r.success).count();
+    let fail = results.len().saturating_sub(ok);
+    if fail == 0 {
+        Ok(format!("{} aplicado ({ok} item(ns)).", t.meta().name))
+    } else {
+        let first_err = results
+            .iter()
+            .find(|r| !r.success)
+            .map(|r| r.message.clone())
+            .unwrap_or_default();
+        Err(format!("Parcial ({ok} OK, {fail} falhas): {first_err}"))
+    }
+}
+
+#[tauri::command]
+fn revert_single_tweak(state: State<'_, AppState>, tweak_id: String) -> Result<String, String> {
+    let tweaks = all_tweaks();
+    let t: &Box<dyn Tweak> = tweaks
+        .iter()
+        .find(|x| x.meta().id == tweak_id)
+        .ok_or_else(|| format!("Tweak '{tweak_id}' não encontrado."))?;
+    let plan = t.plan_revert(&state.sys);
+    let results = SnapshotEngine::apply_plan(&plan);
+    let ok = results.iter().filter(|r| r.success).count();
+    let fail = results.len().saturating_sub(ok);
+    if fail == 0 {
+        Ok(format!("{} revertido ({ok} item(ns)).", t.meta().name))
+    } else {
+        let first_err = results
+            .iter()
+            .find(|r| !r.success)
+            .map(|r| r.message.clone())
+            .unwrap_or_default();
+        Err(format!("Reversão parcial ({ok} OK, {fail} falhas): {first_err}"))
+    }
+}
+
+#[tauri::command]
+fn apply_profile_cmd(state: State<'_, AppState>, tier: String) -> Result<(), String> {
+    let profile = ProfileTier::from_cli(&tier)
+        .ok_or_else(|| format!("Perfil desconhecido: {tier}"))?;
+    {
+        let mut p = state
+            .profile_progress
+            .lock()
+            .map_err(|_| "Lock indisponível".to_string())?;
+        if p.running {
+            return Err("Um perfil já está sendo aplicado.".to_string());
+        }
+        let total = tweaks_for_profile(profile).len();
+        *p = ProfileProgress {
+            running: true,
+            tier: profile.label().to_string(),
+            total,
+            done: 0,
+            current_name: "Criando snapshot de segurança...".to_string(),
+            succeeded: 0,
+            failed: 0,
+            logs: Vec::new(),
+        };
+    }
+
+    let progress = Arc::clone(&state.profile_progress);
+    let sys = state.sys.clone();
+    std::thread::spawn(move || {
+        let tweaks = tweaks_for_profile(profile);
+        let mut all_plan = Vec::new();
+        for t in &tweaks {
+            all_plan.extend(t.plan_apply(&sys));
+        }
+        let _ = SnapshotEngine::create_snapshot(&format!("profile_{}", profile.label()), &all_plan);
+        for t in tweaks {
+            let name = t.meta().name.to_string();
+            if let Ok(mut p) = progress.lock() {
+                p.current_name = name.clone();
+            }
+            let plan = t.plan_apply(&sys);
+            let results = SnapshotEngine::apply_plan(&plan);
+            let all_ok = results.iter().all(|r| r.success);
+            let err_msg = results
+                .iter()
+                .find(|r| !r.success)
+                .map(|r| r.message.clone())
+                .unwrap_or_default();
+            if let Ok(mut p) = progress.lock() {
+                p.done += 1;
+                if all_ok {
+                    p.succeeded += 1;
+                    p.logs.push(format!("[OK] {name}"));
+                } else {
+                    p.failed += 1;
+                    p.logs.push(format!("[AVISO] {name}: {err_msg}"));
+                }
+            }
+        }
+        if let Ok(mut p) = progress.lock() {
+            p.running = false;
+            p.current_name = "Concluído".to_string();
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn get_profile_progress(state: State<'_, AppState>) -> ProfileProgress {
+    state
+        .profile_progress
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default()
+}
+
+#[derive(Serialize)]
+struct ExterminatorDto {
+    exe: String,
+    name: String,
+    category: String,
+    impact: String,
+    blocked: bool,
+}
+
+#[tauri::command]
+fn list_exterminator() -> Vec<ExterminatorDto> {
+    bad_process_catalog()
+        .into_iter()
+        .map(|t| ExterminatorDto {
+            blocked: is_ifeo_blocked(t.exe_name),
+            exe: t.exe_name.to_string(),
+            name: t.display_name.to_string(),
+            category: t.category.to_string(),
+            impact: t.description.to_string(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn toggle_exterminator_cmd(exe: String, block: bool) -> Result<bool, String> {
+    if block {
+        block_process_ifeo(&exe).map_err(|e| e.to_string())?;
+    } else {
+        unblock_process_ifeo(&exe).map_err(|e| e.to_string())?;
+    }
+    Ok(is_ifeo_blocked(&exe))
+}
+
+#[derive(Serialize)]
+struct CleanerItemDto {
+    key: String,
+    label: String,
+    files: u64,
+    bytes: u64,
+}
+
+#[tauri::command]
+fn scan_cleaner_cmd() -> Vec<CleanerItemDto> {
+    scan_junk_categories()
+        .into_iter()
+        .map(|s| CleanerItemDto {
+            key: s.id,
+            label: s.name,
+            files: s.file_count as u64,
+            bytes: s.size_bytes,
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn run_cleaner_cmd() -> serde_json::Value {
+    let ids: Vec<String> = scan_junk_categories().into_iter().map(|c| c.id).collect();
+    let res = clean_junk_categories(&ids);
+    serde_json::json!({
+        "deleted_files": res.deleted_files,
+        "freed_bytes": res.freed_bytes,
+        "errors": res.skipped_locked,
+    })
+}
+
+#[tauri::command]
+fn get_gpu_info(state: State<'_, AppState>) -> serde_json::Value {
+    let cap = state.gpu_caps.first();
+    let tele = cap.and_then(|c| state.gpu_engine.poll_telemetry(c.index));
+    serde_json::json!({
+        "available": cap.is_some(),
+        "name": cap.map(|c| c.name.clone()).unwrap_or_else(|| state.sys.gpu_vendor.label().to_string()),
+        "vendor": cap.map(|c| c.backend.label().to_string()).unwrap_or_else(|| state.sys.gpu_vendor.label().to_string()),
+        "min_core": cap.map(|c| c.core_offset_min_mhz).unwrap_or(-200),
+        "max_core": cap.map(|c| c.core_offset_max_mhz).unwrap_or(250),
+        "min_mem": cap.map(|c| c.mem_offset_min_mhz).unwrap_or(-500),
+        "max_mem": cap.map(|c| c.mem_offset_max_mhz).unwrap_or(1000),
+        "temp_c": tele.as_ref().map(|t| t.temp_c).unwrap_or(0),
+        "load_pct": tele.as_ref().map(|t| t.gpu_load_pct).unwrap_or(0),
+        "clock_mhz": tele.as_ref().map(|t| t.core_clock_mhz).unwrap_or(0),
+        "fan_pct": tele.as_ref().map(|t| t.fan_pct).unwrap_or(0),
+        "power_w": tele.as_ref().map(|t| t.power_w).unwrap_or(0.0),
+    })
+}
+
+#[tauri::command]
+fn apply_gpu_oc_cmd(
+    state: State<'_, AppState>,
+    core_mhz: i32,
+    mem_mhz: i32,
+    power_pct: u32,
+    fan_pct: u32,
+) -> Result<String, String> {
+    let idx = state.gpu_caps.first().map(|c| c.index).unwrap_or(0);
+    let mut prof = GpuOcProfile::stock();
+    prof.core_offset_mhz = core_mhz;
+    prof.mem_offset_mhz = mem_mhz;
+    prof.power_limit_pct = power_pct;
+    if fan_pct > 0 {
+        prof.fan_curve.mode = FanControlMode::FixedManual;
+        prof.fan_curve.fixed_pct = fan_pct;
+    }
+    state
+        .gpu_engine
+        .apply_profile(idx, &prof)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reset_gpu_oc_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    let idx = state.gpu_caps.first().map(|c| c.index).unwrap_or(0);
+    state.gpu_engine.reset_stock(idx).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_snapshots_cmd() -> Vec<serde_json::Value> {
+    SnapshotEngine::list_snapshots()
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id,
+                "label": s.name,
+                "created_at": format!("Snapshot #{}", s.created_unix_secs),
+                "items": s.entry_count,
+            })
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn create_restore_point_cmd() -> Result<String, String> {
+    create_restore_point("GG-OPT Restore Point").map_err(|e| e.to_string())?;
+    Ok("Ponto de restauração do Windows criado com sucesso.".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Speake Commands (Cloud Voice & Chat)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn speake_snapshot_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    let s = state.speake.snapshot();
+    let call_json = match &s.call_state {
+        CallState::Idle => serde_json::json!({ "kind": "idle" }),
+        CallState::OutgoingRing { friend_id, .. } => {
+            serde_json::json!({ "kind": "outgoing", "friend_id": friend_id })
+        }
+        CallState::IncomingRing {
+            friend_id,
+            friend_name,
+            from_tag,
+            ..
+        } => serde_json::json!({
+            "kind": "incoming",
+            "friend_id": friend_id,
+            "friend_name": friend_name,
+            "from_tag": from_tag,
+        }),
+        CallState::Active {
+            friend_id,
+            friend_name,
+            peer_tag,
+            started_at,
+            ..
+        } => serde_json::json!({
+            "kind": "active",
+            "friend_id": friend_id,
+            "friend_name": friend_name,
+            "peer_tag": peer_tag,
+            "elapsed_secs": started_at.elapsed().as_secs(),
+        }),
+    };
+    let friends: Vec<serde_json::Value> = s
+        .friends
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "id": f.id,
+                "name": f.name,
+                "tag": f.tag,
+                "online": f.online,
+                "unread": f.unread,
+                "volume_pct": f.volume_pct,
+                "messages": f.messages,
+            })
+        })
+        .collect();
+    let inputs: Vec<serde_json::Value> = s
+        .input_devices
+        .iter()
+        .map(|d| serde_json::json!({ "id": d.id, "name": d.name }))
+        .collect();
+    let outputs: Vec<serde_json::Value> = s
+        .output_devices
+        .iter()
+        .map(|d| serde_json::json!({ "id": d.id, "name": d.name }))
+        .collect();
+
+    serde_json::json!({
+        "display_name": s.display_name,
+        "user_tag": s.user_tag,
+        "connected": s.supabase_connected,
+        "latency_ms": s.turn_latency_ms.or(s.supabase_latency_ms),
+        "turn_ready": s.turn_ready,
+        "turn_status": s.turn_status,
+        "friends": friends,
+        "requests": s.friend_requests,
+        "call": call_json,
+        "muted": s.voice_cfg.muted,
+        "deafened": s.voice_cfg.deafened,
+        "mic_test_active": s.mic_test_active,
+        "local_mic_db": s.local_mic_db,
+        "local_speaking": s.local_speaking,
+        "remote_speaking": s.remote_speaking,
+        "vad_threshold_db": s.voice_cfg.vad_threshold_db,
+        "noise_suppression": format!("{:?}", s.voice_cfg.noise_suppression),
+        "input_device_id": s.voice_cfg.input_device_id,
+        "output_device_id": s.voice_cfg.output_device_id,
+        "input_devices": inputs,
+        "output_devices": outputs,
+    })
+}
+
+#[tauri::command]
+fn speake_set_name_cmd(state: State<'_, AppState>, name: String) {
+    state.speake.set_display_name(&name);
+}
+
+#[tauri::command]
+fn speake_add_friend_cmd(
+    state: State<'_, AppState>,
+    name: String,
+    tag: String,
+) -> Result<String, String> {
+    state.speake.add_friend(&name, &tag)
+}
+
+#[tauri::command]
+fn speake_accept_request_cmd(state: State<'_, AppState>, tag: String) {
+    let _ = state.speake.accept_friend_request(&tag);
+}
+
+#[tauri::command]
+fn speake_decline_request_cmd(state: State<'_, AppState>, tag: String) {
+    state.speake.decline_friend_request(&tag);
+}
+
+#[tauri::command]
+fn speake_remove_friend_cmd(state: State<'_, AppState>, friend_id: String) {
+    state.speake.remove_friend(&friend_id);
+}
+
+#[tauri::command]
+fn speake_send_chat_cmd(state: State<'_, AppState>, friend_id: String, text: String) {
+    state.speake.send_chat(&friend_id, &text);
+}
+
+#[tauri::command]
+fn speake_start_call_cmd(state: State<'_, AppState>, friend_id: String) {
+    state.speake.start_call(&friend_id);
+}
+
+#[tauri::command]
+fn speake_accept_call_cmd(state: State<'_, AppState>) {
+    state.speake.accept_call();
+}
+
+#[tauri::command]
+fn speake_hangup_cmd(state: State<'_, AppState>) {
+    state.speake.hangup_call();
+}
+
+#[tauri::command]
+fn speake_toggle_mute_cmd(state: State<'_, AppState>) {
+    state.speake.update_voice_cfg(|c| c.muted = !c.muted);
+}
+
+#[tauri::command]
+fn speake_toggle_deafen_cmd(state: State<'_, AppState>) {
+    state.speake.update_voice_cfg(|c| c.deafened = !c.deafened);
+}
+
+#[tauri::command]
+fn speake_toggle_mic_test_cmd(state: State<'_, AppState>) {
+    state.speake.toggle_mic_test();
+}
+
+#[tauri::command]
+fn speake_set_voice_cfg_cmd(
+    state: State<'_, AppState>,
+    noise: String,
+    vad_db: f32,
+    input_id: Option<u32>,
+    output_id: Option<u32>,
+) {
+    let ns = match noise.as_str() {
+        "Off" => NoiseSuppressionLevel::Off,
+        "Low" => NoiseSuppressionLevel::Low,
+        "High" => NoiseSuppressionLevel::High,
+        _ => NoiseSuppressionLevel::Medium,
+    };
+    state.speake.update_voice_cfg(|c| {
+        c.noise_suppression = ns;
+        c.vad_threshold_db = vad_db.clamp(-65.0, -15.0);
+        c.input_device_id = input_id;
+        c.output_device_id = output_id;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Shield Commands (Antivirus & Quarantine)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn shield_snapshot_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    let s = state.shield.snapshot();
+    serde_json::json!({
+        "config": s.config,
+        "watcher_active": s.watcher_active,
+        "honeypot_armed": s.honeypot_armed,
+        "scan": {
+            "running": s.scan_progress.running,
+            "files_scanned": s.scan_progress.files_scanned,
+            "files_total_est": s.scan_progress.files_total_est,
+            "threats_found": s.scan_progress.threats_found,
+            "suspicious_found": s.scan_progress.suspicious_found,
+            "current_path": s.scan_progress.current_path,
+            "summary": s.scan_progress.last_completed_summary,
+        },
+        "findings": s.findings,
+        "quarantine": s.quarantine,
+        "alerts": s.alerts,
+        "status_log": s.status_log,
+    })
+}
+
+#[tauri::command]
+fn shield_start_scan_cmd(state: State<'_, AppState>, mode: String, custom_path: Option<String>) {
+    let m = match mode.as_str() {
+        "full" => ScanMode::Full,
+        "custom" => ScanMode::CustomPath,
+        "memory" => ScanMode::MemoryAndNet,
+        _ => ScanMode::Quick,
+    };
+    let pb = custom_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    state.shield.start_scan(m, pb);
+}
+
+#[tauri::command]
+fn shield_cancel_scan_cmd(state: State<'_, AppState>) {
+    state.shield.cancel_scan();
+}
+
+#[tauri::command]
+fn shield_toggle_realtime_cmd(state: State<'_, AppState>, enabled: bool) {
+    state.shield.update_config(|c| c.realtime_enabled = enabled);
+}
+
+#[tauri::command]
+fn shield_toggle_honeypot_cmd(state: State<'_, AppState>, enabled: bool) {
+    state
+        .shield
+        .update_config(|c| c.ransomware_honeypot_enabled = enabled);
+}
+
+#[tauri::command]
+fn shield_toggle_c2_cmd(state: State<'_, AppState>, enabled: bool) -> Result<String, String> {
+    state.shield.toggle_c2_hosts_shield(enabled)?;
+    Ok(if enabled {
+        "Bloqueio de hosts C2 ativado.".to_string()
+    } else {
+        "Bloqueio de hosts C2 desativado.".to_string()
+    })
+}
+
+#[tauri::command]
+fn shield_quarantine_cmd(state: State<'_, AppState>, finding_id: String) -> Result<String, String> {
+    state
+        .shield
+        .quarantine_threat(&finding_id)
+        .map(|e| format!("Quarentenado: {}", e.original_path))
+}
+
+#[tauri::command]
+fn shield_restore_quarantine_cmd(
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<String, String> {
+    state
+        .shield
+        .restore_from_quarantine(&entry_id)
+        .map(|p| format!("Restaurado: {}", p.display()))
+}
+
+#[tauri::command]
+fn shield_shred_quarantine_cmd(
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<String, String> {
+    state
+        .shield
+        .shred_quarantine(&entry_id)
+        .map(|_| "Arquivo destruído com segurança.".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Green Games Commands (Catalog + Embedded BitTorrent Engine)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn green_snapshot_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    let s = state.green_games.snapshot();
+    let downloads: HashMap<String, serde_json::Value> = s
+        .downloads
+        .into_iter()
+        .map(|(k, d)| {
+            let (st_key, err) = match d.state {
+                DownloadState::Idle => ("idle", None),
+                DownloadState::FetchingMetadata => ("fetching", None),
+                DownloadState::Downloading => ("downloading", None),
+                DownloadState::Paused => ("paused", None),
+                DownloadState::Completed => ("completed", None),
+                DownloadState::Error(e) => ("error", Some(e)),
+            };
+            (
+                k,
+                serde_json::json!({
+                    "game_id": d.game_id,
+                    "title": d.title,
+                    "state": st_key,
+                    "error": err,
+                    "progress_bytes": d.progress_bytes,
+                    "total_bytes": d.total_bytes,
+                    "progress_pct": d.progress_pct,
+                    "download_speed_bps": d.download_speed_bps,
+                    "upload_speed_bps": d.upload_speed_bps,
+                    "peers_live": d.peers_live,
+                    "peers_seen": d.peers_seen,
+                    "eta_secs": d.eta_secs,
+                    "output_dir": d.output_dir,
+                }),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "games": s.games,
+        "installed": s.installed,
+        "downloads": downloads,
+        "catalog_url": s.catalog_url,
+        "local_json_path": s.local_json_path,
+        "download_dir": s.download_dir,
+        "last_sync_status": s.last_sync_status,
+        "syncing": s.syncing,
+        "sample_json": SAMPLE_CATALOG_JSON,
+    })
+}
+
+#[tauri::command]
+fn green_sync_cloud_cmd(state: State<'_, AppState>) {
+    state.green_games.sync_from_cloud();
+}
+
+#[tauri::command]
+fn green_use_cloud_default_cmd(state: State<'_, AppState>) {
+    state.green_games.use_cloud_default();
+}
+
+#[tauri::command]
+fn green_sync_url_cmd(state: State<'_, AppState>, url: String) {
+    state.green_games.sync_from_url(&url);
+}
+
+#[tauri::command]
+fn green_load_local_cmd(state: State<'_, AppState>, path: String) {
+    state.green_games.load_from_file(&path);
+}
+
+#[tauri::command]
+fn green_set_download_dir_cmd(state: State<'_, AppState>, dir: String) {
+    state.green_games.set_download_dir(&dir);
+}
+
+#[tauri::command]
+fn green_start_download_cmd(state: State<'_, AppState>, game_id: String) {
+    state.green_games.start_download(&game_id);
+}
+
+#[tauri::command]
+fn green_pause_download_cmd(state: State<'_, AppState>, game_id: String) {
+    state.green_games.pause_download(&game_id);
+}
+
+#[tauri::command]
+fn green_resume_download_cmd(state: State<'_, AppState>, game_id: String) {
+    state.green_games.resume_download(&game_id);
+}
+
+#[tauri::command]
+fn green_cancel_download_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+    delete_files: bool,
+) {
+    state.green_games.cancel_download(&game_id, delete_files);
+}
+
+#[tauri::command]
+fn green_launch_cmd(state: State<'_, AppState>, game_id: String) -> Result<(), String> {
+    state.green_games.launch_installed(&game_id)
+}
+
+#[tauri::command]
+fn green_open_folder_cmd(state: State<'_, AppState>, game_id: String) {
+    state.green_games.open_game_folder(&game_id);
+}
+
+#[tauri::command]
+fn green_uninstall_cmd(state: State<'_, AppState>, game_id: String) {
+    state.green_games.uninstall_game(&game_id);
+}
+
+#[tauri::command]
+fn green_get_cover_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+    title: String,
+    cover_url: String,
+) -> Option<String> {
+    state
+        .green_games
+        .ensure_cover_path(&game_id, &title, &cover_url)
+        .and_then(|p| file_to_data_uri(&p))
+}
+
+// ---------------------------------------------------------------------------
+// Tauri Runner Entrypoint
+// ---------------------------------------------------------------------------
+
+pub fn run_tauri_app() -> Result<(), String> {
+    let app_state = AppState::new();
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .setup(|app| {
+            // Set official README hexagonal logo on main window
+            if let Ok(icon) = Image::from_bytes(TRAY_ICON_PNG) {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_icon(icon.clone());
+                }
+                let show_i = MenuItem::with_id(app, "show", "Abrir GG-OPT", true, None::<&str>)?;
+                let quit_i = MenuItem::with_id(app, "quit", "Sair do GG-OPT", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+                let _tray = TrayIconBuilder::new()
+                    .icon(icon)
+                    .tooltip("GG-OPT — Performance & Gaming Suite")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "quit" => {
+                            let st: State<'_, AppState> = app.state();
+                            st.speake.hangup_and_flush();
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    })
+                    .build(app)?;
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_system_overview,
+            toggle_game_boost,
+            check_update_cmd,
+            apply_update_cmd,
+            open_external_url_cmd,
+            window_hide_to_tray,
+            quit_app_cmd,
+            get_games,
+            rescan_games,
+            get_game_cover,
+            toggle_favorite,
+            launch_game_boost,
+            add_custom_game_cmd,
+            open_folder_cmd,
+            list_tweaks,
+            apply_single_tweak,
+            revert_single_tweak,
+            apply_profile_cmd,
+            get_profile_progress,
+            list_exterminator,
+            toggle_exterminator_cmd,
+            scan_cleaner_cmd,
+            run_cleaner_cmd,
+            get_gpu_info,
+            apply_gpu_oc_cmd,
+            reset_gpu_oc_cmd,
+            list_snapshots_cmd,
+            create_restore_point_cmd,
+            speake_snapshot_cmd,
+            speake_set_name_cmd,
+            speake_add_friend_cmd,
+            speake_accept_request_cmd,
+            speake_decline_request_cmd,
+            speake_remove_friend_cmd,
+            speake_send_chat_cmd,
+            speake_start_call_cmd,
+            speake_accept_call_cmd,
+            speake_hangup_cmd,
+            speake_toggle_mute_cmd,
+            speake_toggle_deafen_cmd,
+            speake_toggle_mic_test_cmd,
+            speake_set_voice_cfg_cmd,
+            shield_snapshot_cmd,
+            shield_start_scan_cmd,
+            shield_cancel_scan_cmd,
+            shield_toggle_realtime_cmd,
+            shield_toggle_honeypot_cmd,
+            shield_toggle_c2_cmd,
+            shield_quarantine_cmd,
+            shield_restore_quarantine_cmd,
+            shield_shred_quarantine_cmd,
+            green_snapshot_cmd,
+            green_sync_cloud_cmd,
+            green_use_cloud_default_cmd,
+            green_sync_url_cmd,
+            green_load_local_cmd,
+            green_set_download_dir_cmd,
+            green_start_download_cmd,
+            green_pause_download_cmd,
+            green_resume_download_cmd,
+            green_cancel_download_cmd,
+            green_launch_cmd,
+            green_open_folder_cmd,
+            green_uninstall_cmd,
+            green_get_cover_cmd,
+        ])
+        .run(tauri::generate_context!())
+        .map_err(|e| e.to_string())
+}

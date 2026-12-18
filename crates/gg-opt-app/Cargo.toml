@@ -11,10 +11,15 @@ path = "src/main.rs"
 gg-opt-core = { path = "../gg-opt-core" }
 gg-opt-win32 = { path = "../gg-opt-win32" }
 gg-opt-sysinfo = { path = "../gg-opt-sysinfo" }
+gg-opt-telemetry = { path = "../gg-opt-telemetry" }
 gg-opt-tweaks = { path = "../gg-opt-tweaks" }
-gg-opt-ui = { path = "../gg-opt-ui" }
-eframe.workspace = true
+gg-opt-shield = { path = "../gg-opt-shield" }
+gg-opt-greengames = { path = "../gg-opt-greengames" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde.workspace = true
+serde_json.workspace = true
 windows-sys.workspace = true
+base64 = "0.22"
 
 [build-dependencies]
-winresource.workspace = true
+tauri-build = "2"
