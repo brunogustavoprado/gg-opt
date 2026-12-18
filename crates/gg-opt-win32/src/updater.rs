@@ -260,23 +260,31 @@ pub fn download_and_apply_update(download_url: &str) -> Result<(), String> {
         let script_path = std::env::temp_dir().join("gg-opt-updater.cmd");
         let new_str = new_exe.to_string_lossy();
         let cur_str = cur_exe.to_string_lossy();
+        let pid = std::process::id();
         let cmd_body = format!(
             "@echo off\r\n\
-             ping 127.0.0.1 -n 3 >nul\r\n\
-             move /Y \"{new_str}\" \"{cur_str}\" >nul\r\n\
-             if errorlevel 1 (\r\n\
-               ping 127.0.0.1 -n 3 >nul\r\n\
-               move /Y \"{new_str}\" \"{cur_str}\" >nul\r\n\
+             for /L %%I in (1,1,25) do (\r\n\
+               tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+               if errorlevel 1 goto try_move\r\n\
+               ping 127.0.0.1 -n 2 >nul\r\n\
              )\r\n\
+             :try_move\r\n\
+             for /L %%I in (1,1,15) do (\r\n\
+               move /Y \"{new_str}\" \"{cur_str}\" >nul 2>&1\r\n\
+               if not errorlevel 1 goto launch\r\n\
+               ping 127.0.0.1 -n 2 >nul\r\n\
+             )\r\n\
+             :launch\r\n\
              start \"\" \"{cur_str}\"\r\n\
              del \"%~f0\" >nul 2>&1\r\n"
         );
         std::fs::write(&script_path, cmd_body)
             .map_err(|e| format!("Falha ao preparar script de atualização: {e}"))?;
 
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         std::process::Command::new("cmd")
             .args(["/C", &script_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
             .spawn()
             .map_err(|e| format!("Falha ao iniciar atualizador: {e}"))?;
 

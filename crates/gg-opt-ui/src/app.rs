@@ -881,6 +881,7 @@ impl eframe::App for GgOptApp {
                         self.overlay_viewport_open = false;
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    std::process::exit(0);
                 }
                 Err(err) => {
                     self.action_logs.push(format!("Erro no auto-update: {err}"));
@@ -910,6 +911,7 @@ impl eframe::App for GgOptApp {
                         self.overlay_viewport_open = false;
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    std::process::exit(0);
                 }
             }
         }
