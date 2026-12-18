@@ -163,7 +163,13 @@ impl Default for VoiceConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+const DEFAULT_SUPABASE_URL: &str = "https://gzpyombzlkmmzzxpfhgd.supabase.co";
+const DEFAULT_SUPABASE_KEY: &str = "sb_publishable_ryJeFYLb4XmA50UjdV8QrA_lbKSXgOZ";
+const DEFAULT_TURN_SERVER: &str = "openrelay.metered.ca:80";
+const DEFAULT_TURN_USER: &str = "openrelayproject";
+const DEFAULT_TURN_PASS: &str = "openrelayproject";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CloudConfig {
     pub supabase_url: String,
@@ -171,6 +177,30 @@ pub struct CloudConfig {
     pub turn_server: String,
     pub turn_username: String,
     pub turn_credential: String,
+}
+
+impl Default for CloudConfig {
+    fn default() -> Self {
+        Self {
+            supabase_url: DEFAULT_SUPABASE_URL.to_string(),
+            supabase_anon_key: DEFAULT_SUPABASE_KEY.to_string(),
+            turn_server: DEFAULT_TURN_SERVER.to_string(),
+            turn_username: DEFAULT_TURN_USER.to_string(),
+            turn_credential: DEFAULT_TURN_PASS.to_string(),
+        }
+    }
+}
+
+pub fn build_supabase_headers(key: &str, upsert: bool) -> String {
+    let trimmed = key.trim();
+    let mut hdrs = format!("apikey: {trimmed}\r\nContent-Type: application/json\r\n");
+    if trimmed.starts_with("eyJ") {
+        hdrs.push_str(&format!("Authorization: Bearer {trimmed}\r\n"));
+    }
+    if upsert {
+        hdrs.push_str("Prefer: resolution=merge-duplicates,return=minimal\r\n");
+    }
+    hdrs
 }
 
 impl CloudConfig {
@@ -326,6 +356,17 @@ impl SpeakePersistState {
         };
         if st.user_tag.trim().is_empty() || !st.user_tag.contains('#') {
             st.user_tag = make_user_tag(&st.display_name, "");
+        }
+        if st.cloud_cfg.supabase_url.trim().is_empty()
+            || st.cloud_cfg.supabase_anon_key.trim().is_empty()
+        {
+            st.cloud_cfg.supabase_url = DEFAULT_SUPABASE_URL.to_string();
+            st.cloud_cfg.supabase_anon_key = DEFAULT_SUPABASE_KEY.to_string();
+        }
+        if st.cloud_cfg.turn_server.trim().is_empty() {
+            st.cloud_cfg.turn_server = DEFAULT_TURN_SERVER.to_string();
+            st.cloud_cfg.turn_username = DEFAULT_TURN_USER.to_string();
+            st.cloud_cfg.turn_credential = DEFAULT_TURN_PASS.to_string();
         }
         // Remove legacy friends without a valid Discord-style #Tag
         st.friends.retain(|f| f.tag.contains('#'));
@@ -2234,12 +2275,8 @@ fn run_supabase_loop(
 
         let base_url = cfg.supabase_url.trim().trim_end_matches('/');
         let key = cfg.supabase_anon_key.trim();
-        let headers = format!(
-            "apikey: {key}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\n"
-        );
-        let upsert_headers = format!(
-            "{headers}Prefer: resolution=merge-duplicates,return=minimal\r\n"
-        );
+        let headers = build_supabase_headers(key, false);
+        let upsert_headers = build_supabase_headers(key, true);
 
         // 1. Drain outgoing chat messages and call signals immediately
         loop {
@@ -3371,5 +3408,17 @@ mod tests {
         assert!(parse_discord_tag("Leo", "192.168.1.10:47890").is_err());
         assert!(parse_discord_tag("Leo", "192.168.1.10").is_err());
         assert!(parse_discord_tag("Leo", "SemTag").is_err());
+    }
+
+    #[test]
+    fn supabase_headers_handle_publishable_and_jwt_keys() {
+        let pub_h = build_supabase_headers("sb_publishable_abc123", false);
+        assert!(pub_h.contains("apikey: sb_publishable_abc123\r\n"));
+        assert!(!pub_h.contains("Authorization: Bearer"));
+
+        let jwt_h = build_supabase_headers("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test", true);
+        assert!(jwt_h.contains("apikey: eyJ"));
+        assert!(jwt_h.contains("Authorization: Bearer eyJ"));
+        assert!(jwt_h.contains("Prefer: resolution=merge-duplicates,return=minimal\r\n"));
     }
 }
