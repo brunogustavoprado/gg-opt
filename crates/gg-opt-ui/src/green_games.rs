@@ -214,32 +214,32 @@ pub fn render_green_games_workspace(
                         );
                     }
                     ui.add_space(6.0);
-                    if !snap.catalog_url.trim().is_empty() || !snap.local_json_path.trim().is_empty() {
-                        if ui
-                            .add_enabled(
-                                !snap.syncing,
-                                egui::Button::new(
-                                    RichText::new(if snap.syncing {
-                                        "Sincronizando..."
-                                    } else {
-                                        "Sincronizar Catálogo"
-                                    })
-                                    .size(11.5)
-                                    .color(TEXT_PRIMARY),
-                                )
-                                .fill(BG_SURFACE_ALT)
-                                .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
-                                .rounding(Rounding::same(8.0))
-                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                    if ui
+                        .add_enabled(
+                            !snap.syncing,
+                            egui::Button::new(
+                                RichText::new(if snap.syncing {
+                                    "Sincronizando..."
+                                } else {
+                                    "Sincronizar Catálogo"
+                                })
+                                .size(11.5)
+                                .color(TEXT_PRIMARY),
                             )
-                            .clicked()
-                        {
-                            state.cover_textures.clear();
-                            if !snap.catalog_url.trim().is_empty() {
-                                service.sync_from_url(&snap.catalog_url);
-                            } else {
-                                service.load_from_file(&snap.local_json_path);
-                            }
+                            .fill(BG_SURFACE_ALT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                            .rounding(Rounding::same(8.0))
+                            .min_size(Vec2::new(ui.available_width(), 28.0)),
+                        )
+                        .clicked()
+                    {
+                        state.cover_textures.clear();
+                        if !snap.catalog_url.trim().is_empty() {
+                            service.sync_from_url(&snap.catalog_url);
+                        } else if !snap.local_json_path.trim().is_empty() {
+                            service.load_from_file(&snap.local_json_path);
+                        } else {
+                            service.sync_from_cloud();
                         }
                     }
                 });
@@ -338,25 +338,25 @@ fn render_store_view(
             if subtle_button(ui, "Fonte JSON").clicked() {
                 state.subtab = GreenGamesSubTab::Sources;
             }
-            if !snap.catalog_url.trim().is_empty() || !snap.local_json_path.trim().is_empty() {
-                let btn = ui.add_enabled(
-                    !snap.syncing,
-                    egui::Button::new(
-                        RichText::new(if snap.syncing { "Sincronizando..." } else { "Sincronizar" })
-                            .size(12.2)
-                            .color(TEXT_PRIMARY),
-                    )
-                    .fill(BG_SURFACE_ALT)
-                    .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
-                    .rounding(Rounding::same(8.0)),
-                );
-                if btn.clicked() {
-                    state.cover_textures.clear();
-                    if !snap.catalog_url.trim().is_empty() {
-                        service.sync_from_url(&snap.catalog_url);
-                    } else {
-                        service.load_from_file(&snap.local_json_path);
-                    }
+            let btn = ui.add_enabled(
+                !snap.syncing,
+                egui::Button::new(
+                    RichText::new(if snap.syncing { "Sincronizando..." } else { "Sincronizar" })
+                        .size(12.2)
+                        .color(TEXT_PRIMARY),
+                )
+                .fill(BG_SURFACE_ALT)
+                .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                .rounding(Rounding::same(8.0)),
+            );
+            if btn.clicked() {
+                state.cover_textures.clear();
+                if !snap.catalog_url.trim().is_empty() {
+                    service.sync_from_url(&snap.catalog_url);
+                } else if !snap.local_json_path.trim().is_empty() {
+                    service.load_from_file(&snap.local_json_path);
+                } else {
+                    service.sync_from_cloud();
                 }
             }
         });
@@ -382,8 +382,30 @@ fn render_store_view(
                     .color(TEXT_SECONDARY),
                 );
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if emerald_cta_button(ui, "Configurar Fonte JSON").clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !snap.syncing,
+                            egui::Button::new(
+                                RichText::new(if snap.syncing {
+                                    "Sincronizando Cloud..."
+                                } else {
+                                    "Sincronizar Catálogo Padrão (Cloud)"
+                                })
+                                .strong()
+                                .size(13.0)
+                                .color(Color32::from_rgb(9, 12, 16)),
+                            )
+                            .fill(STATUS_OK)
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(80, 235, 185)))
+                            .rounding(Rounding::same(8.0)),
+                        )
+                        .clicked()
+                    {
+                        state.cover_textures.clear();
+                        service.sync_from_cloud();
+                    }
+                    if subtle_button(ui, "Fonte JSON & Pasta").clicked() {
                         state.subtab = GreenGamesSubTab::Sources;
                     }
                     if subtle_button(ui, "Copiar Exemplo JSON").clicked() {
@@ -912,10 +934,56 @@ fn render_sources_view(
     );
     ui.add_space(12.0);
 
+    card_accent(ui, STATUS_OK, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Catálogo Padrão (Supabase Cloud Secret)")
+                .size(14.5)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("A URL do catálogo fica oculta no servidor via secret GREEN_CATALOG_URL na Edge Function green-catalog — nunca aparece no código, no GitHub nem no .exe.")
+                .size(12.0)
+                .color(TEXT_SECONDARY),
+        );
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !snap.syncing,
+                    egui::Button::new(
+                        RichText::new(if snap.syncing {
+                            "Sincronizando Cloud..."
+                        } else {
+                            "Sincronizar Cloud"
+                        })
+                        .strong()
+                        .size(12.5)
+                        .color(Color32::from_rgb(9, 12, 16)),
+                    )
+                    .fill(STATUS_OK)
+                    .rounding(Rounding::same(8.0)),
+                )
+                .clicked()
+            {
+                state.cover_textures.clear();
+                service.sync_from_cloud();
+            }
+            if !snap.catalog_url.trim().is_empty() && subtle_button(ui, "Usar Catálogo Padrão").clicked() {
+                state.url_input.clear();
+                state.cover_textures.clear();
+                service.use_cloud_default();
+            }
+        });
+    });
+    ui.add_space(12.0);
+
     card(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
-            RichText::new("1. Catálogo Remoto (HTTPS JSON)")
+            RichText::new("1. URL Personalizada (Opcional)")
                 .size(14.5)
                 .strong()
                 .color(TEXT_PRIMARY),

@@ -1710,6 +1710,7 @@ mod win_http {
         extra_headers: &str,
         body: Option<&str>,
         recv_timeout_ms: i32,
+        user_agent: &str,
     ) -> Result<(u16, Vec<u8>), String> {
         let api = get_api().ok_or_else(|| "winhttp.dll indisponível".to_string())?;
         let (secure, host, port, path) = parse_url(full_url)?;
@@ -1720,7 +1721,7 @@ mod win_http {
         const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
         unsafe {
-            let ua = to_wide_null("GG-OPT/4.5");
+            let ua = to_wide_null(user_agent);
             let session = (api.open)(
                 ua.as_ptr(),
                 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -1849,7 +1850,7 @@ mod win_http {
         extra_headers: &str,
         body: Option<&str>,
     ) -> Result<(u16, String), String> {
-        let (code, bytes) = request_bytes(method, full_url, extra_headers, body, 4500)?;
+        let (code, bytes) = request_bytes(method, full_url, extra_headers, body, 4500, "GG-OPT/4.5")?;
         Ok((code, String::from_utf8_lossy(&bytes).into_owned()))
     }
 }
@@ -1886,7 +1887,8 @@ pub fn winhttp_download_bytes(
 ) -> Result<(u16, Vec<u8>), String> {
     #[cfg(windows)]
     {
-        win_http::request_bytes("GET", full_url, extra_headers, None, 45_000)
+        const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        win_http::request_bytes("GET", full_url, extra_headers, None, 45_000, BROWSER_UA)
     }
     #[cfg(not(windows))]
     {
@@ -2983,7 +2985,14 @@ impl SpeakeService {
                         "relay_addr": "",
                     })
                     .to_string();
-                    let _ = win_http::request_bytes("POST", &url, &headers, Some(&payload), 1200);
+                    let _ = win_http::request_bytes(
+                        "POST",
+                        &url,
+                        &headers,
+                        Some(&payload),
+                        1200,
+                        "GG-OPT/4.5",
+                    );
                 }
             }
         }

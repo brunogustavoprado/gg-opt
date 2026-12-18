@@ -10,6 +10,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
+pub const DEFAULT_GREEN_CLOUD_ENDPOINT: &str =
+    "https://gzpyombzlkmmzzxpfhgd.supabase.co/functions/v1/green-catalog";
+const DEFAULT_GREEN_CLOUD_APIKEY: &str = "sb_publishable_ryJeFYLb4XmA50UjdV8QrA_lbKSXgOZ";
+const DEFAULT_ACCEPT_LANGUAGE: &str = "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7";
+
 pub const SAMPLE_CATALOG_JSON: &str = r#"{
   "name": "Green",
   "downloads": [
@@ -532,14 +537,16 @@ impl GreenGamesService {
             wake_cb: wake_arc,
         };
 
-        // If a remote URL is saved, trigger an initial silent background refresh
-        let initial_url = svc
+        // If a remote URL is saved, refresh from it; else if no local JSON is set, refresh from Green Cloud.
+        let (initial_url, initial_local) = svc
             .shared
             .lock()
-            .map(|g| g.persist.catalog_url.clone())
+            .map(|g| (g.persist.catalog_url.clone(), g.persist.local_json_path.clone()))
             .unwrap_or_default();
         if initial_url.trim().starts_with("https://") {
             svc.sync_from_url(&initial_url);
+        } else if initial_local.trim().is_empty() {
+            svc.sync_from_cloud();
         }
 
         svc
@@ -589,6 +596,32 @@ impl GreenGamesService {
         (self.wake_cb)();
     }
 
+    pub fn sync_from_cloud(&self) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.syncing = true;
+            g.last_sync_status = Some("Sincronizando catálogo Green Cloud...".to_string());
+        }
+        (self.wake_cb)();
+
+        let headers = format!(
+            "apikey: {DEFAULT_GREEN_CLOUD_APIKEY}\r\nAccept: application/json, text/plain, */*\r\nAccept-Language: {DEFAULT_ACCEPT_LANGUAGE}\r\n"
+        );
+        self.fetch_and_apply_catalog(DEFAULT_GREEN_CLOUD_ENDPOINT.to_string(), headers);
+    }
+
+    pub fn use_cloud_default(&self) {
+        let persist_clone = if let Ok(mut g) = self.shared.lock() {
+            g.persist.catalog_url.clear();
+            Some(g.persist.clone())
+        } else {
+            None
+        };
+        if let Some(p) = persist_clone {
+            let _ = p.save();
+        }
+        self.sync_from_cloud();
+    }
+
     pub fn sync_from_url(&self, raw_url: &str) {
         let url = raw_url.trim().to_string();
         if !url.starts_with("https://") {
@@ -613,18 +646,30 @@ impl GreenGamesService {
         }
         (self.wake_cb)();
 
+        let headers = format!(
+            "Accept: application/json, text/plain, */*\r\nAccept-Language: {DEFAULT_ACCEPT_LANGUAGE}\r\n"
+        );
+        self.fetch_and_apply_catalog(url, headers);
+    }
+
+    fn fetch_and_apply_catalog(&self, url: String, headers: String) {
         let shared = Arc::clone(&self.shared);
         let wake = Arc::clone(&self.wake_cb);
         std::thread::spawn(move || {
-            let res = winhttp_download_bytes(&url, "Accept: application/json, text/plain, */*\r\n")
-                .and_then(|(status, bytes)| {
-                    if !(200..=299).contains(&status) {
-                        return Err(format!("HTTP {status} ao baixar catálogo JSON."));
+            let res = winhttp_download_bytes(&url, &headers).and_then(|(status, bytes)| {
+                if !(200..=299).contains(&status) {
+                    let snippet = String::from_utf8_lossy(&bytes);
+                    let trimmed = snippet.trim();
+                    if !trimmed.is_empty() {
+                        let short: String = trimmed.chars().take(180).collect();
+                        return Err(format!("HTTP {status} ao baixar catálogo JSON: {short}"));
                     }
-                    let text = String::from_utf8(bytes)
-                        .map_err(|_| "Catálogo baixado não está em UTF-8 válido.".to_string())?;
-                    parse_catalog_json(&text)
-                });
+                    return Err(format!("HTTP {status} ao baixar catálogo JSON."));
+                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| "Catálogo baixado não está em UTF-8 válido.".to_string())?;
+                parse_catalog_json(&text)
+            });
 
             let persist_after = if let Ok(mut g) = shared.lock() {
                 g.syncing = false;
