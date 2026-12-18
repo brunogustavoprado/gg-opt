@@ -155,7 +155,7 @@ impl Default for VoiceConfig {
             auto_gain_control: true,
             compressor_limiter: true,
             quality: VoiceQuality::Balanced24k,
-            jitter_buffer_ms: 40,
+            jitter_buffer_ms: 60,
             call_sounds: true,
             muted: false,
             deafened: false,
@@ -643,7 +643,10 @@ pub struct VoiceDspProcessor {
     prev_rms: f32,
     noise_floor_rms: f32,
     ns_gain: f32,
+    aec_gain: f32,
     agc_gain: f32,
+    prev_total_gain: f32,
+    was_transmitting: bool,
     gate_hold_frames: u32,
     ptt_hold_frames: u32,
 }
@@ -659,10 +662,13 @@ impl VoiceDspProcessor {
         Self {
             hp_prev_x: 0.0,
             hp_prev_y: 0.0,
-            prev_rms: 0.004,
-            noise_floor_rms: 0.004,
+            prev_rms: 0.0015,
+            noise_floor_rms: 0.0015,
             ns_gain: 1.0,
+            aec_gain: 1.0,
             agc_gain: 1.0,
+            prev_total_gain: 1.0,
+            was_transmitting: false,
             gate_hold_frames: 0,
             ptt_hold_frames: 0,
         }
@@ -713,16 +719,18 @@ impl VoiceDspProcessor {
 
         let pre_rms = ((sum_sq / work.len() as f64).sqrt() as f32).max(1e-5);
 
-        let stationary_hum = pre_rms < 0.015 && (pre_rms - self.prev_rms).abs() <= pre_rms * 0.18;
+        let stationary_hum =
+            pre_rms < 0.010 && (pre_rms - self.prev_rms).abs() <= pre_rms * 0.05;
         self.prev_rms = pre_rms;
         if pre_rms < self.noise_floor_rms {
             self.noise_floor_rms = self.noise_floor_rms * 0.85 + pre_rms * 0.15;
-        } else if stationary_hum {
+        } else if stationary_hum && (self.gate_hold_frames == 0 || cfg.vad_threshold_db <= -58.0)
+        {
             self.noise_floor_rms = self.noise_floor_rms * 0.90 + pre_rms * 0.10;
         } else if self.gate_hold_frames == 0 && pre_rms < self.noise_floor_rms * 1.45 {
             self.noise_floor_rms = self.noise_floor_rms * 0.992 + pre_rms * 0.008;
         }
-        self.noise_floor_rms = self.noise_floor_rms.clamp(0.0005, 0.025);
+        self.noise_floor_rms = self.noise_floor_rms.clamp(0.0004, 0.012);
 
         let target_ns_gain = match cfg.noise_suppression {
             NoiseSuppressionLevel::Off => 1.0,
@@ -745,26 +753,37 @@ impl VoiceDspProcessor {
                 }
             }
         };
-        let coeff = if target_ns_gain > self.ns_gain { 0.45 } else { 0.14 };
+        let coeff = if target_ns_gain > self.ns_gain { 0.75 } else { 0.10 };
         self.ns_gain = self.ns_gain * (1.0 - coeff) + target_ns_gain * coeff;
 
-        let aec_gain = if cfg.echo_cancellation && remote_rms > 0.05 && pre_rms <= remote_rms * 0.8 {
-            (1.0 - (remote_rms - 0.05) * 2.0).clamp(0.40, 1.0)
+        let target_aec = if cfg.echo_cancellation && remote_rms > 0.06 && pre_rms <= remote_rms * 0.55 {
+            (1.0 - (remote_rms - 0.06) * 1.8).clamp(0.45, 1.0)
         } else {
             1.0
         };
+        let aec_coeff = if target_aec < self.aec_gain { 0.35 } else { 0.12 };
+        self.aec_gain = self.aec_gain * (1.0 - aec_coeff) + target_aec * aec_coeff;
+        let aec_gain = self.aec_gain;
 
         let post_ns_rms = pre_rms * self.ns_gain * aec_gain;
         let vad_db = rms_to_db(pre_rms);
         let level_db = vad_db.max(rms_to_db(post_ns_rms));
         let noise_floor_db = rms_to_db(self.noise_floor_rms);
 
-        let vad_open = vad_db >= cfg.vad_threshold_db
-            && (cfg.noise_suppression == NoiseSuppressionLevel::Off
-                || pre_rms >= self.noise_floor_rms * 1.15
-                || vad_db >= cfg.vad_threshold_db + 6.0);
+        let open_thresh = cfg.vad_threshold_db;
+        let hold_thresh = (cfg.vad_threshold_db - 4.0).max(-60.0);
+        let eff_thresh = if self.gate_hold_frames > 0 {
+            hold_thresh
+        } else {
+            open_thresh
+        };
+        let above_noise = cfg.vad_threshold_db <= -58.0
+            || cfg.noise_suppression == NoiseSuppressionLevel::Off
+            || pre_rms >= self.noise_floor_rms * 1.15
+            || vad_db >= open_thresh + 6.0;
+        let vad_open = vad_db >= eff_thresh && above_noise;
         if vad_open {
-            self.gate_hold_frames = 11;
+            self.gate_hold_frames = 20;
         } else if self.gate_hold_frames > 0 {
             self.gate_hold_frames -= 1;
         }
@@ -798,8 +817,29 @@ impl VoiceDspProcessor {
         let total_gain = self.ns_gain * aec_gain * self.agc_gain;
 
         if want_tx {
-            for (dst, &s) in samples.iter_mut().zip(work.iter()) {
-                let mut v = s * total_gain;
+            let fade_len = ((sample_rate / 250) as usize).max(1).min(work.len());
+            let is_fade_in = !self.was_transmitting;
+            let is_fade_out = match cfg.input_mode {
+                VoiceInputMode::VoiceActivity => !vad_open && self.gate_hold_frames == 1,
+                VoiceInputMode::PushToTalk => !ptt_pressed && self.ptt_hold_frames == 1,
+            };
+            let n = work.len().max(1) as f32;
+            let start_gain = if is_fade_in {
+                total_gain
+            } else {
+                self.prev_total_gain
+            };
+            for (i, (dst, &s)) in samples.iter_mut().zip(work.iter()).enumerate() {
+                let g = start_gain + (total_gain - start_gain) * ((i + 1) as f32 / n);
+                let mut env = 1.0_f32;
+                if is_fade_in && i < fade_len {
+                    env *= (i + 1) as f32 / fade_len as f32;
+                }
+                if is_fade_out && i + fade_len >= work.len() {
+                    let rem = work.len() - i;
+                    env *= rem as f32 / fade_len as f32;
+                }
+                let mut v = s * g * env;
                 if cfg.compressor_limiter {
                     let av = v.abs();
                     if av > 0.70 {
@@ -810,9 +850,12 @@ impl VoiceDspProcessor {
                 }
                 *dst = (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
             }
+            self.prev_total_gain = if is_fade_out { 0.0 } else { total_gain };
         } else {
             samples.fill(0);
+            self.prev_total_gain = 0.0;
         }
+        self.was_transmitting = want_tx;
 
         DspFrameStats {
             level_db,
@@ -1856,6 +1899,54 @@ mod win_audio {
             }
         }
         (ins, outs)
+    }
+
+    pub fn elevate_audio_thread_priority() {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut c_void;
+            fn SetThreadPriority(hthread: *mut c_void, npriority: i32) -> i32;
+        }
+        const THREAD_PRIORITY_HIGHEST: i32 = 2;
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        }
+    }
+
+    pub struct HighResTimerGuard {
+        end_fn: unsafe extern "system" fn(u32) -> u32,
+    }
+
+    impl Drop for HighResTimerGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = (self.end_fn)(1);
+            }
+        }
+    }
+
+    pub fn acquire_high_res_timer() -> Option<HighResTimerGuard> {
+        type TimePeriodFn = unsafe extern "system" fn(u32) -> u32;
+        static TIMER_FNS: OnceLock<Option<(TimePeriodFn, TimePeriodFn)>> = OnceLock::new();
+        let (begin_fn, end_fn) = (*TIMER_FNS.get_or_init(|| unsafe {
+            let w = to_wide_null("winmm.dll");
+            let h = LoadLibraryW(w.as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            let b: TimePeriodFn =
+                std::mem::transmute_copy(&GetProcAddress(h, b"timeBeginPeriod\0".as_ptr())?);
+            let e: TimePeriodFn =
+                std::mem::transmute_copy(&GetProcAddress(h, b"timeEndPeriod\0".as_ptr())?);
+            Some((b, e))
+        }))?;
+        unsafe {
+            if begin_fn(1) == 0 {
+                Some(HighResTimerGuard { end_fn })
+            } else {
+                None
+            }
+        }
     }
 
     pub fn is_ptt_key_down(key: PttKey) -> bool {
@@ -3780,7 +3871,11 @@ fn next_tx_id(seq: &mut u64, tag: &[u8; 4]) -> [u8; 12] {
 }
 
 fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>) {
+    #[cfg(windows)]
+    win_audio::elevate_audio_thread_priority();
+
     let mut sock: Option<UdpSocket> = None;
+    let mut cfg = CloudConfig::default();
     let mut turn_sa: Option<SocketAddr> = None;
     let mut realm = String::new();
     let mut nonce = String::new();
@@ -3799,7 +3894,6 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
     let mut auth_fail_streak: u8 = 0;
     let mut auth_backoff_until: Option<Instant> = None;
     let mut last_resolve_try = Instant::now() - Duration::from_secs(10);
-    let mut last_mapped_addr: Option<SocketAddr> = None;
     let mut missed_pings: u8 = 0;
     let mut pending_alloc_tx: Option<[u8; 12]> = None;
     let mut pending_refresh_tx: Option<[u8; 12]> = None;
@@ -3816,17 +3910,24 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
     };
 
     while !stop_flag.load(Ordering::Relaxed) {
-        let (cfg, cur_gen, perm_target) = if let Ok(g) = shared.lock() {
+        let (cur_gen, perm_target, in_call, updated_cfg) = if let Ok(g) = shared.lock() {
+            let need_cfg = g.turn_reconnect_gen != prev_gen;
             (
-                g.persist.cloud_cfg.clone(),
                 g.turn_reconnect_gen,
                 g.turn_permission_target,
+                matches!(g.call_state, CallState::Active { .. }),
+                if need_cfg {
+                    Some(g.persist.cloud_cfg.clone())
+                } else {
+                    None
+                },
             )
         } else {
             break;
         };
 
-        if cur_gen != prev_gen {
+        if let Some(new_cfg) = updated_cfg {
+            cfg = new_cfg;
             prev_gen = cur_gen;
             last_resolve_try = Instant::now();
             turn_sa = if cfg.is_turn_configured() {
@@ -3848,7 +3949,6 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             perm_confirmed_for = None;
             last_ping_sent = Instant::now() - Duration::from_secs(10);
             pending_ping = None;
-            last_mapped_addr = None;
             missed_pings = 0;
             pending_alloc_tx = None;
             pending_refresh_tx = None;
@@ -3938,7 +4038,6 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         pending_perm_tx = None;
                         pending_alloc_tx = None;
                         pending_refresh_tx = None;
-                        last_mapped_addr = None;
                         missed_pings = 0;
                         pending_ping = None;
                         refresh_pending_since = None;
@@ -4043,22 +4142,46 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
 
         // 4. Drain outgoing ADPCM voice frames; send via TURN Send Indication once peer IP permission is confirmed
         if !need_rebind {
-            loop {
-                let next_payload = shared
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.outgoing_voice_turn.pop_front());
-                let Some(voice_payload) = next_payload else {
-                    break;
-                };
+            let pending_voice: Vec<Vec<u8>> = shared
+                .lock()
+                .ok()
+                .map(|mut g| g.outgoing_voice_turn.drain(..).collect())
+                .unwrap_or_default();
+            if !pending_voice.is_empty() {
                 if let (Some(_rel), Some(peer_sa)) = (relayed_addr, perm_target) {
                     if perm_confirmed_for.map(|p| p.ip()) == Some(peer_sa.ip()) {
-                        let tx = next_tx_id(&mut tx_seq, b"TRNS");
-                        if let Some(ind) = build_turn_send_indication(tx, peer_sa, &voice_payload) {
-                            if udp.send_to(&ind, srv_sa).is_ok() {
-                                did_io = true;
-                                if let Ok(mut g) = shared.lock() {
-                                    g.packets_sent = g.packets_sent.saturating_add(1);
+                        let mut sent_ok = 0u64;
+                        let mut requeue: Vec<Vec<u8>> = Vec::new();
+                        let mut hit_wouldblock = false;
+                        for voice_payload in pending_voice {
+                            if hit_wouldblock {
+                                requeue.push(voice_payload);
+                                continue;
+                            }
+                            let tx = next_tx_id(&mut tx_seq, b"TRNS");
+                            if let Some(ind) =
+                                build_turn_send_indication(tx, peer_sa, &voice_payload)
+                            {
+                                match udp.send_to(&ind, srv_sa) {
+                                    Ok(_) => {
+                                        did_io = true;
+                                        sent_ok += 1;
+                                    }
+                                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                        hit_wouldblock = true;
+                                        requeue.push(voice_payload);
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                        if sent_ok > 0 || !requeue.is_empty() {
+                            if let Ok(mut g) = shared.lock() {
+                                g.packets_sent = g.packets_sent.saturating_add(sent_ok);
+                                for pkt in requeue.into_iter().rev() {
+                                    if g.outgoing_voice_turn.len() < 48 {
+                                        g.outgoing_voice_turn.push_front(pkt);
+                                    }
                                 }
                             }
                         }
@@ -4294,7 +4417,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 }
                             }
                         }
-                        TurnMessage::BindingOk { tx_id, mapped_addr } => {
+                        TurnMessage::BindingOk { tx_id, mapped_addr: _ } => {
                             if let Some((expected_tx, sent_at)) = pending_ping {
                                 if expected_tx == tx_id {
                                     let rtt = sent_at.elapsed().as_millis().clamp(1, 9999) as u32;
@@ -4302,15 +4425,6 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                     missed_pings = 0;
                                     if let Ok(mut g) = shared.lock() {
                                         g.turn_latency_ms = Some(rtt);
-                                    }
-                                    if let (Some(prev), Some(curr)) = (last_mapped_addr, mapped_addr) {
-                                        if prev != curr && relayed_addr.is_some() {
-                                            need_rebind = true;
-                                            break;
-                                        }
-                                    }
-                                    if mapped_addr.is_some() {
-                                        last_mapped_addr = mapped_addr;
                                     }
                                 }
                             }
@@ -4321,56 +4435,64 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                                 .unwrap_or(false);
                             if peer_matches {
                                 missed_pings = 0;
-                                if let Some((seq, sr_khz, count, adpcm)) = decode_voice_payload(&data) {
+                                if let Some((seq, sr_khz, count, adpcm)) = decode_voice_payload(&data)
+                                {
+                                    let sr = (sr_khz as u32 * 1000).clamp(8_000, 48_000);
+                                    let samples = decode_adpcm(adpcm, count as usize);
                                     if let Ok(mut g) = shared.lock() {
                                         g.packets_recv = g.packets_recv.saturating_add(1);
-                                        if matches!(g.call_state, CallState::Active { .. }) {
+                                        if !samples.is_empty()
+                                            && matches!(g.call_state, CallState::Active { .. })
+                                        {
                                             let stale_or_dup = g
                                                 .last_played_seq
                                                 .map(|last| (seq.wrapping_sub(last) as i32) <= 0)
                                                 .unwrap_or(false)
-                                                || g.playback_queue
-                                                    .iter()
-                                                    .any(|f| f.kind == PlaybackKind::Remote && f.seq == Some(seq));
+                                                || g.playback_queue.iter().any(|f| {
+                                                    f.kind == PlaybackKind::Remote
+                                                        && f.seq == Some(seq)
+                                                });
                                             if !stale_or_dup {
-                                                let sr = (sr_khz as u32 * 1000).clamp(8_000, 48_000);
-                                                let samples = decode_adpcm(adpcm, count as usize);
-                                                if !samples.is_empty() {
-                                                    let max_q = ((g.persist.voice_cfg.jitter_buffer_ms / 20)
-                                                        .clamp(1, 6) as usize)
-                                                        .max(4)
-                                                        * 2;
-                                                    while g.playback_queue.len() >= max_q {
-                                                        if let Some(pos) = g
-                                                            .playback_queue
-                                                            .iter()
-                                                            .position(|f| f.kind != PlaybackKind::Chime)
-                                                        {
-                                                            g.playback_queue.remove(pos);
-                                                        } else {
-                                                            break;
-                                                        }
-                                                    }
-                                                    let insert_at = g
-                                                        .playback_queue
-                                                        .iter()
-                                                        .position(|f| match (f.kind, f.seq) {
-                                                            (PlaybackKind::Remote, Some(existing_seq)) => {
-                                                                (seq.wrapping_sub(existing_seq) as i32) < 0
-                                                            }
-                                                            _ => false,
+                                                let max_q = ((g.persist.voice_cfg.jitter_buffer_ms
+                                                    / 20)
+                                                    .clamp(1, 6)
+                                                    as usize)
+                                                    .max(4)
+                                                    * 2;
+                                                while g.playback_queue.len() >= max_q {
+                                                    if let Some(pos) =
+                                                        g.playback_queue.iter().position(|f| {
+                                                            f.kind != PlaybackKind::Chime
                                                         })
-                                                        .unwrap_or(g.playback_queue.len());
-                                                    g.playback_queue.insert(
-                                                        insert_at,
-                                                        PlaybackFrame {
-                                                            sample_rate: sr,
-                                                            samples,
-                                                            seq: Some(seq),
-                                                            kind: PlaybackKind::Remote,
-                                                        },
-                                                    );
+                                                    {
+                                                        g.playback_queue.remove(pos);
+                                                    } else {
+                                                        break;
+                                                    }
                                                 }
+                                                let insert_at = g
+                                                    .playback_queue
+                                                    .iter()
+                                                    .position(|f| match (f.kind, f.seq) {
+                                                        (
+                                                            PlaybackKind::Remote,
+                                                            Some(existing_seq),
+                                                        ) => {
+                                                            (seq.wrapping_sub(existing_seq) as i32)
+                                                                < 0
+                                                        }
+                                                        _ => false,
+                                                    })
+                                                    .unwrap_or(g.playback_queue.len());
+                                                g.playback_queue.insert(
+                                                    insert_at,
+                                                    PlaybackFrame {
+                                                        sample_rate: sr,
+                                                        samples,
+                                                        seq: Some(seq),
+                                                        kind: PlaybackKind::Remote,
+                                                    },
+                                                );
                                             }
                                         }
                                     }
@@ -4394,7 +4516,6 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             pending_perm_tx = None;
             pending_alloc_tx = None;
             pending_refresh_tx = None;
-            last_mapped_addr = None;
             missed_pings = 0;
             pending_ping = None;
             refresh_pending_since = None;
@@ -4410,7 +4531,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             continue;
         }
         if !did_io {
-            std::thread::sleep(Duration::from_millis(4));
+            std::thread::sleep(Duration::from_millis(if in_call { 2 } else { 8 }));
         }
     }
 }
@@ -4428,6 +4549,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
     let Some(m) = win_audio::api() else {
         return;
     };
+    win_audio::elevate_audio_thread_priority();
     let mut dsp = VoiceDspProcessor::new();
 
     struct OpenCapture {
@@ -4435,6 +4557,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
         hwi: *mut c_void,
         ev: *mut c_void,
         dev_id: Option<u32>,
+        requested_sr: u32,
         sample_rate: u32,
         next_idx: usize,
         last_data_at: Instant,
@@ -4471,6 +4594,9 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
     }
 
     let mut open_cap: Option<OpenCapture> = None;
+    let mut _timer_guard: Option<win_audio::HighResTimerGuard> = None;
+    let mut prev_silent_frame: Option<Vec<i16>> = None;
+    let mut was_tx_call = false;
 
     while !stop_flag.load(Ordering::Relaxed) {
         let (need_capture, cfg, is_active_call, mic_test, remote_rms) =
@@ -4497,9 +4623,19 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                 (false, VoiceConfig::default(), false, false, 0.0)
             };
 
+        if is_active_call || mic_test {
+            if _timer_guard.is_none() {
+                _timer_guard = win_audio::acquire_high_res_timer();
+            }
+        } else {
+            _timer_guard = None;
+        }
+
         if !need_capture {
             drop(open_cap.take());
             dsp.reset();
+            prev_silent_frame = None;
+            was_tx_call = false;
             if let Ok(mut g) = shared.lock() {
                 g.local_mic_db = -60.0;
                 g.local_speaking = false;
@@ -4513,9 +4649,11 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
         let desired_dev = cfg.input_device_id;
 
         if let Some(ref cap) = open_cap {
-            if cap.dev_id != desired_dev || cap.sample_rate != desired_sr {
+            if cap.dev_id != desired_dev || cap.requested_sr != desired_sr {
                 drop(open_cap.take());
                 dsp.reset();
+                prev_silent_frame = None;
+                was_tx_call = false;
             }
         }
 
@@ -4526,39 +4664,48 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
-                let wfx = win_audio::pcm_format(desired_sr);
-                let mut hwi: *mut c_void = std::ptr::null_mut();
-                let dev_arg = desired_dev.unwrap_or(win_audio::WAVE_MAPPER);
-                let mut rc = (m.wave_in_open)(
-                    &mut hwi,
-                    dev_arg,
-                    &wfx,
-                    ev as usize,
-                    0,
-                    win_audio::CALLBACK_EVENT,
-                );
-                if (rc != 0 || hwi.is_null()) && desired_dev.is_some() {
-                    hwi = std::ptr::null_mut();
-                    rc = (m.wave_in_open)(
-                        &mut hwi,
-                        win_audio::WAVE_MAPPER,
-                        &wfx,
-                        ev as usize,
-                        0,
-                        win_audio::CALLBACK_EVENT,
-                    );
+                let mut sr_candidates = vec![desired_sr];
+                for fallback in [48_000u32, 16_000u32] {
+                    if !sr_candidates.contains(&fallback) {
+                        sr_candidates.push(fallback);
+                    }
                 }
-                if rc != 0 || hwi.is_null() {
+                let mut hwi: *mut c_void = std::ptr::null_mut();
+                let mut actual_sr = desired_sr;
+                let mut dev_candidates = vec![desired_dev.unwrap_or(win_audio::WAVE_MAPPER)];
+                if desired_dev.is_some() {
+                    dev_candidates.push(win_audio::WAVE_MAPPER);
+                }
+                'open_loop: for dev_arg in dev_candidates {
+                    for &sr_try in &sr_candidates {
+                        let wfx = win_audio::pcm_format(sr_try);
+                        let mut h_try: *mut c_void = std::ptr::null_mut();
+                        let rc = (m.wave_in_open)(
+                            &mut h_try,
+                            dev_arg,
+                            &wfx,
+                            ev as usize,
+                            0,
+                            win_audio::CALLBACK_EVENT,
+                        );
+                        if rc == 0 && !h_try.is_null() {
+                            hwi = h_try;
+                            actual_sr = sr_try;
+                            break 'open_loop;
+                        }
+                    }
+                }
+                if hwi.is_null() {
                     let _ = CloseHandle(ev);
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
                 }
 
-                let frame_samples = (desired_sr / 50) as usize;
-                let mut buffers = Vec::with_capacity(4);
-                let mut headers = Vec::with_capacity(4);
+                let frame_samples = (actual_sr / 50) as usize;
+                let mut buffers = Vec::with_capacity(10);
+                let mut headers = Vec::with_capacity(10);
                 let mut setup_err = false;
-                for _ in 0..4 {
+                for _ in 0..10 {
                     let mut buf = vec![0i16; frame_samples];
                     let mut hdr = Box::new(WaveHdr {
                         lp_data: buf.as_mut_ptr() as *mut u8,
@@ -4594,7 +4741,8 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                     hwi,
                     ev,
                     dev_id: desired_dev,
-                    sample_rate: desired_sr,
+                    requested_sr: desired_sr,
+                    sample_rate: actual_sr,
                     next_idx: 0,
                     last_data_at: Instant::now(),
                     headers,
@@ -4630,8 +4778,27 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                     let rec_bytes =
                         std::ptr::read_volatile(std::ptr::addr_of!(cap.headers[idx].dw_bytes_recorded));
                     let rec_samples = ((rec_bytes as usize) / 2).min(cap.buffers[idx].len());
-                    if rec_samples > 0 {
-                        let mut frame = cap.buffers[idx][..rec_samples].to_vec();
+                    let frame_opt = if rec_samples > 0 {
+                        Some(cap.buffers[idx][..rec_samples].to_vec())
+                    } else {
+                        None
+                    };
+
+                    // Re-submit capture buffer to WinMM immediately before DSP/ADPCM/mutex work
+                    cap.headers[idx].dw_bytes_recorded = 0;
+                    cap.headers[idx].dw_flags = win_audio::WHDR_PREPARED;
+                    let readd_rc = (m.wave_in_add)(
+                        cap.hwi,
+                        cap.headers[idx].as_mut(),
+                        std::mem::size_of::<WaveHdr>() as u32,
+                    );
+
+                    if let Some(mut frame) = frame_opt {
+                        let raw_for_preroll = if !was_tx_call {
+                            Some(frame.clone())
+                        } else {
+                            None
+                        };
                         let stats = dsp.process_frame(
                             &mut frame,
                             &cfg,
@@ -4639,9 +4806,41 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                             ptt_down,
                             cap.sample_rate,
                         );
+                        let mut preroll_adpcm: Option<(usize, Vec<u8>)> = None;
                         let outgoing_payload = if is_active_call && stats.transmitting {
+                            if !was_tx_call {
+                                if let Some(mut pre) = prev_silent_frame.take() {
+                                    if pre.len() == rec_samples && !pre.is_empty() {
+                                        let in_gain = (cfg.input_gain_pct / 100.0).clamp(0.0, 2.5);
+                                        let fade_len =
+                                            ((cap.sample_rate / 250) as usize).max(1).min(pre.len());
+                                        for (i, s) in pre.iter_mut().enumerate() {
+                                            let env = if i < fade_len {
+                                                (i + 1) as f32 / fade_len as f32
+                                            } else {
+                                                1.0
+                                            };
+                                            *s = ((*s as f32) * in_gain * env)
+                                                .round()
+                                                .clamp(-32768.0, 32767.0)
+                                                as i16;
+                                        }
+                                        preroll_adpcm =
+                                            Some((pre.len(), encode_adpcm(&pre)));
+                                    }
+                                }
+                            }
+                            was_tx_call = true;
                             Some(encode_adpcm(&frame))
                         } else {
+                            if !stats.transmitting {
+                                if let Some(raw) = raw_for_preroll {
+                                    prev_silent_frame = Some(raw);
+                                }
+                            } else {
+                                prev_silent_frame = None;
+                            }
+                            was_tx_call = false;
                             None
                         };
 
@@ -4666,6 +4865,19 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                             }
 
                             if now_active {
+                                if let Some((pre_cnt, pre_adpcm)) = preroll_adpcm {
+                                    if g.outgoing_voice_turn.len() < 47 {
+                                        let seq = g.voice_seq;
+                                        g.voice_seq = g.voice_seq.wrapping_add(1);
+                                        let payload = encode_voice_payload(
+                                            seq,
+                                            (cap.sample_rate / 1000) as u8,
+                                            pre_cnt as u16,
+                                            &pre_adpcm,
+                                        );
+                                        g.outgoing_voice_turn.push_back(payload);
+                                    }
+                                }
                                 if let Some(adpcm) = outgoing_payload {
                                     if g.outgoing_voice_turn.len() < 48 {
                                         let seq = g.voice_seq;
@@ -4683,14 +4895,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                         }
                     }
 
-                    cap.headers[idx].dw_bytes_recorded = 0;
-                    cap.headers[idx].dw_flags = flags & !win_audio::WHDR_DONE;
-                    if (m.wave_in_add)(
-                        cap.hwi,
-                        cap.headers[idx].as_mut(),
-                        std::mem::size_of::<WaveHdr>() as u32,
-                    ) != 0
-                    {
+                    if readd_rc != 0 {
                         reset_cap = true;
                         break;
                     }
@@ -4703,6 +4908,8 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
         if reset_cap {
             drop(open_cap.take());
             dsp.reset();
+            prev_silent_frame = None;
+            was_tx_call = false;
             std::thread::sleep(Duration::from_millis(80));
         }
     }
@@ -4719,6 +4926,7 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
     let Some(m) = win_audio::api() else {
         return;
     };
+    win_audio::elevate_audio_thread_priority();
 
     struct OpenPlayback {
         m: &'static win_audio::WinmmApi,
@@ -4732,12 +4940,19 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
     }
 
     impl OpenPlayback {
-        fn has_inflight(&self) -> bool {
+        fn inflight_count(&self) -> usize {
             std::sync::atomic::fence(Ordering::Acquire);
-            self.headers.iter().any(|hdr| {
-                let fl = unsafe { std::ptr::read_volatile(std::ptr::addr_of!(hdr.dw_flags)) };
-                (fl & win_audio::WHDR_PREPARED) != 0 && (fl & win_audio::WHDR_DONE) == 0
-            })
+            self.headers
+                .iter()
+                .filter(|hdr| {
+                    let fl = unsafe { std::ptr::read_volatile(std::ptr::addr_of!(hdr.dw_flags)) };
+                    (fl & win_audio::WHDR_PREPARED) != 0 && (fl & win_audio::WHDR_DONE) == 0
+                })
+                .count()
+        }
+
+        fn has_inflight(&self) -> bool {
+            self.inflight_count() > 0
         }
     }
 
@@ -4839,7 +5054,12 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
             }
         }
 
-        if last_frame_at.elapsed() > Duration::from_millis(160) {
+        let underrun = queue_len == 0
+            && open_out
+                .as_ref()
+                .map(|o| o.inflight_count() == 0)
+                .unwrap_or(true);
+        if last_frame_at.elapsed() > Duration::from_millis(160) || underrun {
             jitter_primed = false;
         }
         let target_jitter_frames = if mic_test {
@@ -4857,7 +5077,7 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
             if !has_chime
                 && queued_since.elapsed() < Duration::from_millis(cfg.jitter_buffer_ms.max(20) as u64)
             {
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(6));
                 continue;
             }
         }
@@ -4866,6 +5086,16 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
             first_queued_at = None;
         } else {
             first_queued_at = None;
+        }
+
+        if !mic_test {
+            let inflight = open_out.as_ref().map(|o| o.inflight_count()).unwrap_or(0);
+            if inflight >= target_jitter_frames.max(2) && queue_len < target_jitter_frames * 2 {
+                if let Some(ref out) = open_out {
+                    unsafe { WaitForSingleObject(out.ev, 4) };
+                    continue;
+                }
+            }
         }
 
         let pop_frame = shared.lock().ok().and_then(|mut g| {
@@ -4879,9 +5109,9 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
         });
         let Some(frame) = pop_frame else {
             if let Some(ref out) = open_out {
-                unsafe { WaitForSingleObject(out.ev, 16) };
+                unsafe { WaitForSingleObject(out.ev, 4) };
             } else {
-                std::thread::sleep(Duration::from_millis(16));
+                std::thread::sleep(Duration::from_millis(4));
             }
             continue;
         };
@@ -5381,6 +5611,66 @@ mod tests {
         let stats = dsp.process_frame(&mut speech, &cfg, 0.0, false, 24_000);
         assert!(stats.gate_open, "Expected gate_open for normal speech, stats={stats:?}");
         assert!(stats.transmitting, "Expected transmitting for normal speech");
+    }
+
+    #[test]
+    fn voice_dsp_sustained_soft_speech_does_not_chop() {
+        let mut dsp = VoiceDspProcessor::new();
+        let cfg = VoiceConfig {
+            noise_suppression: NoiseSuppressionLevel::Medium,
+            high_pass_filter: true,
+            echo_cancellation: false,
+            auto_gain_control: true,
+            vad_threshold_db: -48.0,
+            ..Default::default()
+        };
+
+        // ~0.011 RMS (~ -39 dBFS) sustained soft speech should never be swallowed as stationary hum
+        for f in 0..40 {
+            let mut soft: Vec<i16> = (0..480)
+                .map(|i| {
+                    let p = 2.0 * std::f32::consts::PI * 220.0 * (i as f32 / 24_000.0);
+                    (p.sin() * 515.0) as i16
+                })
+                .collect();
+            let stats = dsp.process_frame(&mut soft, &cfg, 0.0, false, 24_000);
+            assert!(
+                stats.transmitting,
+                "Soft speech chopped on frame {f}: stats={stats:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn voice_dsp_hangover_survives_short_word_pauses() {
+        let mut dsp = VoiceDspProcessor::new();
+        let cfg = VoiceConfig {
+            noise_suppression: NoiseSuppressionLevel::Medium,
+            high_pass_filter: true,
+            echo_cancellation: false,
+            auto_gain_control: false,
+            vad_threshold_db: -48.0,
+            ..Default::default()
+        };
+
+        let mut speech: Vec<i16> = (0..480)
+            .map(|i| {
+                let p = 2.0 * std::f32::consts::PI * 300.0 * (i as f32 / 24_000.0);
+                (p.sin() * 1400.0) as i16
+            })
+            .collect();
+        let open_stats = dsp.process_frame(&mut speech, &cfg, 0.0, false, 24_000);
+        assert!(open_stats.gate_open && open_stats.transmitting);
+
+        // 12 frames = 240 ms short pause between words: hangover (400 ms / 20 frames) must hold open
+        for f in 0..12 {
+            let mut silence = vec![0i16; 480];
+            let stats = dsp.process_frame(&mut silence, &cfg, 0.0, false, 24_000);
+            assert!(
+                stats.gate_open && stats.transmitting,
+                "Hangover dropped too early at silence frame {f}: {stats:?}"
+            );
+        }
     }
 
     #[test]
