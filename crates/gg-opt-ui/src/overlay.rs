@@ -590,8 +590,15 @@ fn paint_frametime_wave(
 }
 
 #[cfg(windows)]
+static OVERLAY_WND_CACHE: std::sync::OnceLock<std::sync::Mutex<(isize, u16)>> =
+    std::sync::OnceLock::new();
+
+static OVERLAY_GEOM_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(Pos2, Vec2)>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(windows)]
 fn apply_overlay_win32_transparency(opacity: f32) {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
@@ -599,15 +606,22 @@ fn apply_overlay_win32_transparency(opacity: f32) {
     type GetWindowLongFn = unsafe extern "system" fn(HWND, i32) -> i32;
     type SetWindowLongFn = unsafe extern "system" fn(HWND, i32, i32) -> i32;
     type SetLayeredFn = unsafe extern "system" fn(HWND, u32, u8, u32) -> i32;
+    type SetWindowPosFn = unsafe extern "system" fn(HWND, HWND, i32, i32, i32, i32, u32) -> i32;
+    type SetDisplayAffinityFn = unsafe extern "system" fn(HWND, u32) -> i32;
 
-    static USER32_FNS: OnceLock<(Option<GetWindowLongFn>, Option<SetWindowLongFn>, Option<SetLayeredFn>)> =
-        OnceLock::new();
-    let (get_wl, set_wl, set_layered) = unsafe {
+    static USER32_FNS: OnceLock<(
+        Option<GetWindowLongFn>,
+        Option<SetWindowLongFn>,
+        Option<SetLayeredFn>,
+        Option<SetWindowPosFn>,
+        Option<SetDisplayAffinityFn>,
+    )> = OnceLock::new();
+    let (get_wl, set_wl, set_layered, set_pos, set_affinity) = unsafe {
         *USER32_FNS.get_or_init(|| {
             let dll: Vec<u16> = "user32.dll\0".encode_utf16().collect();
             let h = LoadLibraryW(dll.as_ptr());
             if h.is_null() {
-                (None, None, None)
+                (None, None, None, None, None)
             } else {
                 (
                     GetProcAddress(h, b"GetWindowLongW\0".as_ptr())
@@ -615,6 +629,10 @@ fn apply_overlay_win32_transparency(opacity: f32) {
                     GetProcAddress(h, b"SetWindowLongW\0".as_ptr())
                         .map(|p| std::mem::transmute_copy(&p)),
                     GetProcAddress(h, b"SetLayeredWindowAttributes\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"SetWindowPos\0".as_ptr())
+                        .map(|p| std::mem::transmute_copy(&p)),
+                    GetProcAddress(h, b"SetWindowDisplayAffinity\0".as_ptr())
                         .map(|p| std::mem::transmute_copy(&p)),
                 )
             }
@@ -631,21 +649,7 @@ fn apply_overlay_win32_transparency(opacity: f32) {
         return;
     }
 
-    let mode_key: u16 = if opacity <= 0.01 {
-        0
-    } else {
-        let a = ((opacity.clamp(0.05, 0.95) * 0.85 + 0.15) * 255.0).round() as u16;
-        a.max(1)
-    };
-
-    static CACHE: OnceLock<Mutex<(isize, u16)>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new((0, u16::MAX)));
-    if let Ok(mut guard) = cache.lock() {
-        if guard.0 == hwnd as isize && guard.1 == mode_key {
-            return;
-        }
-        *guard = (hwnd as isize, mode_key);
-    }
+    let mode_key: u16 = if opacity <= 0.01 { 0 } else { 1 };
 
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
@@ -654,17 +658,38 @@ fn apply_overlay_win32_transparency(opacity: f32) {
     const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
     const LWA_COLORKEY: u32 = 0x0000_0001;
     const LWA_ALPHA: u32 = 0x0000_0002;
+    const SWP_NOACTIVATE_FRAME: u32 = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020;
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+    let required_flags = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+
+    let cache = OVERLAY_WND_CACHE.get_or_init(|| std::sync::Mutex::new((0, u16::MAX)));
+    if let Ok(mut guard) = cache.lock() {
+        let cur_flags = unsafe { get_wl(hwnd, GWL_EXSTYLE) as u32 };
+        if guard.0 == hwnd as isize
+            && guard.1 == mode_key
+            && (cur_flags & required_flags) == required_flags
+        {
+            return;
+        }
+        *guard = (hwnd as isize, mode_key);
+    }
 
     unsafe {
         let cur = get_wl(hwnd, GWL_EXSTYLE) as u32;
-        let desired = cur | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let desired = cur | required_flags;
         if cur != desired {
             set_wl(hwnd, GWL_EXSTYLE, desired as i32);
+            if let Some(sp) = set_pos {
+                let _ = sp(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE_FRAME);
+            }
+        }
+        if let Some(sa) = set_affinity {
+            let _ = sa(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
         if mode_key == 0 {
             set_layered(hwnd, OVERLAY_CHROMA_COLORREF, 255, LWA_COLORKEY);
         } else {
-            set_layered(hwnd, 0, mode_key as u8, LWA_ALPHA);
+            set_layered(hwnd, 0, 255, LWA_ALPHA);
         }
     }
 }
@@ -679,7 +704,9 @@ pub fn show_mangohud_viewport(
         return;
     }
     let size = cfg.estimated_size();
-    let (screen_w, screen_h) = primary_screen_size();
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let (phys_w, phys_h) = primary_screen_size();
+    let (screen_w, screen_h) = (phys_w / ppp, phys_h / ppp);
     let mx = cfg.margin_x as f32;
     let my = cfg.margin_y as f32;
     let pos = match cfg.corner {
@@ -704,6 +731,19 @@ pub fn show_mangohud_viewport(
         .with_inner_size(size)
         .with_position(pos);
 
+    let geom_cache = OVERLAY_GEOM_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut g) = geom_cache.lock() {
+        let changed = match *g {
+            Some((prev_p, prev_s)) => (prev_p - pos).length_sq() > 0.5 || (prev_s - size).length_sq() > 0.5,
+            None => false,
+        };
+        if changed {
+            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::OuterPosition(pos));
+            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::InnerSize(size));
+        }
+        *g = Some((pos, size));
+    }
+
     let cfg_clone = cfg.clone();
     let snap_clone = snap.clone();
     let fps_clone = fps.clone();
@@ -715,7 +755,7 @@ pub fn show_mangohud_viewport(
         let panel_fill = if cfg_clone.opacity <= 0.01 {
             OVERLAY_CHROMA_KEY
         } else {
-            Color32::from_rgb(2, 2, 2)
+            Color32::TRANSPARENT
         };
         ov_ctx.style_mut(|st| {
             st.visuals.panel_fill = panel_fill;
@@ -735,6 +775,17 @@ pub fn show_mangohud_viewport(
 pub fn close_mangohud_viewport(ctx: &egui::Context) {
     let vp_id = egui::ViewportId::from_hash_of("gg_opt_mangohud_overlay");
     ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
+    #[cfg(windows)]
+    if let Some(c) = OVERLAY_WND_CACHE.get() {
+        if let Ok(mut g) = c.lock() {
+            *g = (0, u16::MAX);
+        }
+    }
+    if let Some(c) = OVERLAY_GEOM_CACHE.get() {
+        if let Ok(mut g) = c.lock() {
+            *g = None;
+        }
+    }
 }
 
 fn primary_screen_size() -> (f32, f32) {

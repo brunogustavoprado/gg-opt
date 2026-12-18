@@ -144,6 +144,10 @@ pub fn suspend_or_resume_process(pid: u32, suspend: bool) -> Result<()> {
             });
         }
         let ntdll = GetModuleHandleW(to_wide_null("ntdll.dll").as_ptr());
+        if ntdll.is_null() {
+            CloseHandle(h);
+            return Err(Win32Error::InvalidInput("ntdll.dll handle unavailable".into()));
+        }
         let name: &[u8] = if suspend {
             b"NtSuspendProcess\0"
         } else {

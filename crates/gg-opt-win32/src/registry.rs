@@ -39,7 +39,9 @@ pub enum RegValue {
     Qword(u64),
     Sz(String),
     ExpandSz(String),
+    MultiSz(Vec<String>),
     Binary(Vec<u8>),
+    Raw { reg_type: u32, data: Vec<u8> },
 }
 
 impl fmt::Display for RegValue {
@@ -49,7 +51,11 @@ impl fmt::Display for RegValue {
             RegValue::Qword(v) => write!(f, "QWORD(0x{v:X} / {v})"),
             RegValue::Sz(s) => write!(f, "\"{s}\""),
             RegValue::ExpandSz(s) => write!(f, "EXPAND(\"{s}\")"),
+            RegValue::MultiSz(list) => write!(f, "MULTI_SZ({})", list.join(", ")),
             RegValue::Binary(b) => write!(f, "BINARY({} bytes)", b.len()),
+            RegValue::Raw { reg_type, data } => {
+                write!(f, "RAW(type={reg_type}, {} bytes)", data.len())
+            }
         }
     }
 }
@@ -68,8 +74,15 @@ pub fn format_reg_export_line(name: &str, value: &RegValue) -> String {
             format!("{key_name}=hex(b):{}", hex.join(","))
         }
         RegValue::Sz(s) => {
-            let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("{key_name}=\"{esc}\"")
+            if s.contains('\r') || s.contains('\n') {
+                let mut bytes: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+                bytes.extend_from_slice(&[0, 0]);
+                let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                format!("{key_name}=hex(1):{}", hex.join(","))
+            } else {
+                let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("{key_name}=\"{esc}\"")
+            }
         }
         RegValue::ExpandSz(s) => {
             let mut bytes: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
@@ -77,9 +90,23 @@ pub fn format_reg_export_line(name: &str, value: &RegValue) -> String {
             let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
             format!("{key_name}=hex(2):{}", hex.join(","))
         }
+        RegValue::MultiSz(list) => {
+            let mut bytes: Vec<u8> = Vec::new();
+            for item in list {
+                bytes.extend(item.encode_utf16().flat_map(|u| u.to_le_bytes()));
+                bytes.extend_from_slice(&[0, 0]);
+            }
+            bytes.extend_from_slice(&[0, 0]);
+            let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            format!("{key_name}=hex(7):{}", hex.join(","))
+        }
         RegValue::Binary(b) => {
             let hex: Vec<String> = b.iter().map(|byte| format!("{byte:02x}")).collect();
             format!("{key_name}=hex:{}", hex.join(","))
+        }
+        RegValue::Raw { reg_type, data } => {
+            let hex: Vec<String> = data.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("{key_name}=hex({reg_type:x}):{}", hex.join(","))
         }
     }
 }
@@ -102,7 +129,7 @@ pub fn read_value(hive: RegHive, path: &str, name: &str) -> Result<Option<RegVal
         use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
         use windows_sys::Win32::System::Registry::{
             RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, KEY_WOW64_64KEY,
-            REG_DWORD, REG_EXPAND_SZ, REG_QWORD, REG_SZ,
+            REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_QWORD, REG_SZ,
         };
 
         let subkey_w = to_wide_null(path);
@@ -186,7 +213,24 @@ pub fn read_value(hive: RegHive, path: &str, name: &str) -> Result<Option<RegVal
                     .collect();
                 RegValue::ExpandSz(from_wide_slice(&u16s))
             }
-            _ => RegValue::Binary(buf),
+            REG_MULTI_SZ => {
+                let u16s: Vec<u16> = buf
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                let decoded = String::from_utf16_lossy(&u16s);
+                let items = decoded
+                    .split('\0')
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                RegValue::MultiSz(items)
+            }
+            REG_BINARY => RegValue::Binary(buf),
+            other => RegValue::Raw {
+                reg_type: other,
+                data: buf,
+            },
         };
         Ok(Some(parsed))
     }
@@ -203,7 +247,8 @@ pub fn write_value(hive: RegHive, path: &str, name: &str, value: &RegValue) -> R
         use windows_sys::Win32::Foundation::ERROR_SUCCESS;
         use windows_sys::Win32::System::Registry::{
             RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, KEY_WOW64_64KEY, KEY_WRITE,
-            REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_QWORD, REG_SZ,
+            REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_QWORD,
+            REG_SZ,
         };
 
         let subkey_w = to_wide_null(path);
@@ -245,7 +290,17 @@ pub fn write_value(hive: RegHive, path: &str, name: &str, value: &RegValue) -> R
                     .flat_map(|u| u.to_le_bytes())
                     .collect(),
             ),
+            RegValue::MultiSz(list) => {
+                let mut out: Vec<u8> = Vec::new();
+                for item in list {
+                    out.extend(item.encode_utf16().flat_map(|u| u.to_le_bytes()));
+                    out.extend_from_slice(&[0, 0]);
+                }
+                out.extend_from_slice(&[0, 0]);
+                (REG_MULTI_SZ, out)
+            }
             RegValue::Binary(b) => (REG_BINARY, b.clone()),
+            RegValue::Raw { reg_type, data } => (*reg_type, data.clone()),
         };
 
         let s_status = RegSetValueExW(
@@ -317,24 +372,58 @@ pub fn delete_value(hive: RegHive, path: &str, name: &str) -> Result<()> {
 }
 
 pub fn delete_key_tree(hive: RegHive, path: &str) -> Result<()> {
+    let trimmed = path.trim().trim_matches('\\');
+    if trimmed.is_empty() {
+        return Err(Win32Error::InvalidInput(
+            "Refusing to delete empty registry hive root path".into(),
+        ));
+    }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-        use windows_sys::Win32::System::Registry::RegDeleteTreeW;
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegDeleteKeyExW, RegDeleteTreeW, RegOpenKeyExW, HKEY, KEY_READ,
+            KEY_WOW64_64KEY, KEY_WRITE,
+        };
 
-        let subkey_w = to_wide_null(path);
-        let status = RegDeleteTreeW(hive_handle(hive), subkey_w.as_ptr());
-        if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+        let subkey_w = to_wide_null(trimmed);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let open_st = RegOpenKeyExW(
+            hive_handle(hive),
+            subkey_w.as_ptr(),
+            0,
+            KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+            &mut hkey,
+        );
+        if open_st == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if open_st != ERROR_SUCCESS {
             return Err(Win32Error::Registry {
-                path: format!("{hive}\\{path}"),
-                message: format!("RegDeleteTreeW failed with code {status}"),
+                path: format!("{hive}\\{trimmed}"),
+                message: format!("RegOpenKeyExW failed with code {open_st}"),
+            });
+        }
+        let tree_st = RegDeleteTreeW(hkey, std::ptr::null());
+        RegCloseKey(hkey);
+        if tree_st != ERROR_SUCCESS && tree_st != ERROR_FILE_NOT_FOUND {
+            return Err(Win32Error::Registry {
+                path: format!("{hive}\\{trimmed}"),
+                message: format!("RegDeleteTreeW failed with code {tree_st}"),
+            });
+        }
+        let key_st = RegDeleteKeyExW(hive_handle(hive), subkey_w.as_ptr(), KEY_WOW64_64KEY, 0);
+        if key_st != ERROR_SUCCESS && key_st != ERROR_FILE_NOT_FOUND {
+            return Err(Win32Error::Registry {
+                path: format!("{hive}\\{trimmed}"),
+                message: format!("RegDeleteKeyExW failed with code {key_st}"),
             });
         }
         Ok(())
     }
     #[cfg(not(windows))]
     {
-        let _ = (hive, path);
+        let _ = (hive, trimmed);
         Ok(())
     }
 }

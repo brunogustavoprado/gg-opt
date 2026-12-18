@@ -481,7 +481,7 @@ fn dwm_mpo_hags_fso_tweak() -> DeclarativeTweak {
         rules: vec![
             Rule::Reg {
                 hive: RegHive::Hklm,
-                path: r"SOFTWARE\Microsoft\Dwm",
+                path: r"SOFTWARE\Microsoft\Windows\Dwm",
                 name: "OverlayTestMode",
                 apply_value: RegValue::Dword(5),
                 revert_value: None,
@@ -557,7 +557,7 @@ impl FlipReadinessSnapshot {
             Ok(Some(RegValue::Sz(s))) if s.contains("SwapEffectUpgradeEnable=1")
         );
         let mpo_disabled = matches!(
-            registry::read_value(RegHive::Hklm, r"SOFTWARE\Microsoft\Dwm", "OverlayTestMode"),
+            registry::read_value(RegHive::Hklm, r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode"),
             Ok(Some(RegValue::Dword(5)))
         );
         let fso_forced = matches!(

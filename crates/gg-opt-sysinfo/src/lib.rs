@@ -114,7 +114,7 @@ fn detect_primary_gpu() -> (GpuVendor, Option<String>) {
         return (GpuVendor::Unknown, None);
     };
 
-    let mut fallback: Option<(GpuVendor, String)> = None;
+    let mut fallback: Option<(u8, GpuVendor, String)> = None;
     for sub in subkeys {
         if !sub.chars().all(|c| c.is_ascii_digit()) {
             continue;
@@ -124,16 +124,24 @@ fn detect_primary_gpu() -> (GpuVendor, Option<String>) {
             Ok(Some(RegValue::Sz(s))) => s.to_lowercase(),
             _ => continue,
         };
+        let is_amd_igpu = desc == "amd radeon graphics"
+            || desc == "amd radeon(tm) graphics"
+            || desc.contains("radeon(tm) vega")
+            || desc.contains("radeon(tm) graphics");
         if desc.contains("nvidia") {
             return (GpuVendor::Nvidia, Some(full));
-        } else if desc.contains("amd") || desc.contains("radeon") {
+        } else if (desc.contains("amd") || desc.contains("radeon")) && !is_amd_igpu {
             return (GpuVendor::Amd, Some(full));
+        } else if is_amd_igpu {
+            if fallback.as_ref().map(|(r, _, _)| *r < 2).unwrap_or(true) {
+                fallback = Some((2, GpuVendor::Amd, full));
+            }
         } else if desc.contains("intel") && fallback.is_none() {
-            fallback = Some((GpuVendor::Intel, full));
+            fallback = Some((1, GpuVendor::Intel, full));
         }
     }
     match fallback {
-        Some((v, p)) => (v, Some(p)),
+        Some((_, v, p)) => (v, Some(p)),
         None => (GpuVendor::Unknown, None),
     }
 }

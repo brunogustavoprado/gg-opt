@@ -121,9 +121,16 @@ pub fn remove_appx_package(full_name: &str) -> Result<()> {
             "Cannot remove protected AppX package: {trimmed}"
         )));
     }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~'))
+    {
+        return Err(Win32Error::InvalidInput(format!(
+            "Invalid AppX PackageFullName characters: {trimmed}"
+        )));
+    }
 
-    let escaped = trimmed.replace('\'', "''");
-    let script = format!("Remove-AppxPackage -Package '{escaped}' -ErrorAction Stop");
+    let script = format!("Remove-AppxPackage -Package '{trimmed}' -ErrorAction Stop");
     run_powershell(&script)?;
     Ok(())
 }
@@ -359,11 +366,20 @@ pub fn toggle_startup_quarantine(item: &StartupItem) -> Result<()> {
 
     let value = match registry::read_value(item.hive, &item.key_path, &item.name) {
         Ok(Some(existing)) => existing,
-        _ => RegValue::Sz(item.command.clone()),
+        Ok(None) => {
+            return Err(Win32Error::InvalidInput(format!(
+                "Startup value '{}' no longer exists at {}",
+                item.name, item.key_path
+            )));
+        }
+        Err(e) => return Err(e),
     };
 
     registry::write_value(item.hive, &target_path, &item.name, &value)?;
-    registry::delete_value(item.hive, &item.key_path, &item.name)?;
+    if let Err(e) = registry::delete_value(item.hive, &item.key_path, &item.name) {
+        let _ = registry::delete_value(item.hive, &target_path, &item.name);
+        return Err(e);
+    }
     Ok(())
 }
 

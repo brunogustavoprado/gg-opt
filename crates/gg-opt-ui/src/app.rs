@@ -29,13 +29,14 @@ use gg_opt_win32::ddcci::PhysicalMonitorControl;
 use gg_opt_win32::display_edid::{
     clear_edid_override, hot_restart_gpu_driver, read_active_monitors_edid, MonitorInfo,
 };
-use gg_opt_win32::exterminator::{bad_process_catalog, BadProcessTarget};
+use gg_opt_win32::exterminator::{bad_process_catalog, is_ifeo_blocked, BadProcessTarget};
 use gg_opt_win32::fps_tracker::{
-    foreground_any_app_pid, foreground_window_game_with_pid, poll_hotkey_edge, FpsTrackerService,
+    foreground_any_app_pid, foreground_window_game_with_pid, is_screen_capture_or_lock_foreground,
+    poll_hotkey_edge, FpsTrackerService,
 };
 use gg_opt_win32::game_scanner::{scan_installed_games, DetectedGame, GamePlatform};
 use gg_opt_win32::gpu_tuner::{
-    GpuCapabilities, GpuOcProfile, GpuProfilesStore, GpuTunerEngine,
+    FanControlMode, GpuCapabilities, GpuOcProfile, GpuProfilesStore, GpuTunerEngine,
 };
 use gg_opt_win32::managers::{AppxItem, ServiceItem, StartupItem};
 use gg_opt_win32::memory_timer::{
@@ -179,6 +180,8 @@ pub struct GgOptApp {
     pub telemetry: TelemetryService,
     pub tweaks: Vec<Box<dyn Tweak>>,
     pub states: HashMap<&'static str, TweakState>,
+    pub cached_diffs: HashMap<&'static str, Vec<DiffItem>>,
+    pub profile_counts: [usize; 4],
     pub selected: HashSet<&'static str>,
 
     pub active_tab: NavTab,
@@ -243,6 +246,7 @@ pub struct GgOptApp {
     pub exterminator_targets: Vec<BadProcessTarget>,
     pub exterminator_ifeo: bool,
     pub running_exe_names: HashSet<String>,
+    pub ifeo_blocked_exes: HashSet<String>,
     pub regedit_filter_cat: Option<TweakCategory>,
 
     // Snapshots
@@ -275,7 +279,8 @@ pub struct GgOptApp {
     pub hotkey_was_down: bool,
     pub overlay_viewport_open: bool,
     pub overlay_visible_flag: Arc<AtomicBool>,
-    pub last_fg_check: Instant,
+    pub background_active_flag: Arc<AtomicBool>,
+    pub last_fg_check: Option<Instant>,
     pub cached_fg_game: Option<String>,
     pub tray: SystemTrayService,
     pub speake: SpeakeService,
@@ -307,12 +312,20 @@ impl GgOptApp {
             shield_wake.request_repaint();
         }));
         let overlay_visible_flag = Arc::new(AtomicBool::new(false));
+        let background_active_flag = Arc::new(AtomicBool::new(false));
         let pacer_flag = Arc::clone(&overlay_visible_flag);
+        let pacer_bg_flag = Arc::clone(&background_active_flag);
         let pacer_ctx = ctx;
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(33));
-            if pacer_flag.load(Ordering::Relaxed) {
-                pacer_ctx.request_repaint();
+        std::thread::spawn(move || {
+            let mut tick = 0u32;
+            loop {
+                std::thread::sleep(Duration::from_millis(33));
+                tick = tick.wrapping_add(1);
+                if pacer_flag.load(Ordering::Relaxed) {
+                    pacer_ctx.request_repaint();
+                } else if pacer_bg_flag.load(Ordering::Relaxed) && tick % 3 == 0 {
+                    pacer_ctx.request_repaint();
+                }
             }
         });
         let sys = detect_system_context();
@@ -352,6 +365,12 @@ impl GgOptApp {
             let _ = games_tx.send(scan_installed_games());
         });
         let tweaks = all_tweaks();
+        let profile_counts = [
+            tweaks_for_profile(ProfileTier::Safe).len(),
+            tweaks_for_profile(ProfileTier::Gamer).len(),
+            tweaks_for_profile(ProfileTier::ProLinuxMinimal).len(),
+            tweaks_for_profile(ProfileTier::Extreme).len(),
+        ];
         let monitors = read_active_monitors_edid();
         let first_mon = monitors.first();
 
@@ -360,6 +379,8 @@ impl GgOptApp {
             telemetry,
             tweaks,
             states: HashMap::new(),
+            cached_diffs: HashMap::new(),
+            profile_counts,
             selected: HashSet::new(),
             active_tab: NavTab::Dashboard,
             catalog_cat: None,
@@ -408,6 +429,7 @@ impl GgOptApp {
             exterminator_targets: bad_process_catalog(),
             exterminator_ifeo: true,
             running_exe_names: HashSet::new(),
+            ifeo_blocked_exes: HashSet::new(),
             regedit_filter_cat: None,
             snapshots: SnapshotEngine::list_snapshots(),
             gpu_engine,
@@ -434,7 +456,8 @@ impl GgOptApp {
             hotkey_was_down: false,
             overlay_viewport_open: false,
             overlay_visible_flag,
-            last_fg_check: Instant::now() - Duration::from_secs(5),
+            background_active_flag,
+            last_fg_check: None,
             cached_fg_game: None,
             tray,
             speake,
@@ -462,6 +485,12 @@ impl GgOptApp {
             .iter()
             .map(|p| p.name.to_lowercase())
             .collect();
+        self.ifeo_blocked_exes = self
+            .exterminator_targets
+            .iter()
+            .filter(|t| is_ifeo_blocked(t.exe_name))
+            .map(|t| t.exe_name.to_lowercase())
+            .collect();
     }
 
     pub fn sync_selected_monitor_fields(&mut self) {
@@ -481,10 +510,19 @@ impl GgOptApp {
 
     pub fn refresh_states(&mut self) {
         self.states.clear();
+        self.cached_diffs.clear();
         for t in &self.tweaks {
-            let id = t.meta().id;
+            let m = t.meta();
             let st = t.detect(&self.sys);
-            self.states.insert(id, st);
+            self.states.insert(m.id, st);
+            if matches!(
+                m.category,
+                TweakCategory::RegeditKernelUi
+                    | TweakCategory::RegeditNetStorage
+                    | TweakCategory::LinuxLeanDeep
+            ) {
+                self.cached_diffs.insert(m.id, t.plan_apply(&self.sys));
+            }
         }
     }
 
@@ -663,42 +701,56 @@ impl GgOptApp {
     fn poll_background(&mut self) {
         let mut finished_now = false;
         let mut log_summary: Option<(usize, usize)> = None;
+        let mut disconnected_exec = false;
         if let Some(exec) = &mut self.active_execution {
-            while let Ok(ev) = exec.rx.try_recv() {
-                match ev {
-                    ApplyEvent::Stage(s) => exec.current_stage = s,
-                    ApplyEvent::MetaResult(r) => {
-                        if r.success {
-                            exec.ok_count += 1;
-                        } else {
-                            exec.fail_count += 1;
+            loop {
+                match exec.rx.try_recv() {
+                    Ok(ev) => match ev {
+                        ApplyEvent::Stage(s) => exec.current_stage = s,
+                        ApplyEvent::MetaResult(r) => {
+                            if r.success {
+                                exec.ok_count += 1;
+                            } else {
+                                exec.fail_count += 1;
+                            }
+                            exec.results.push(r);
                         }
-                        exec.results.push(r);
-                    }
-                    ApplyEvent::ItemDone {
-                        completed,
-                        total,
-                        result,
-                    } => {
-                        exec.completed = completed;
-                        exec.total = total;
-                        if result.success {
-                            exec.ok_count += 1;
-                        } else {
-                            exec.fail_count += 1;
+                        ApplyEvent::ItemDone {
+                            completed,
+                            total,
+                            result,
+                        } => {
+                            exec.completed = completed;
+                            exec.total = total;
+                            if result.success {
+                                exec.ok_count += 1;
+                            } else {
+                                exec.fail_count += 1;
+                            }
+                            exec.results.push(result);
                         }
-                        exec.results.push(result);
-                    }
-                    ApplyEvent::Finished => {
-                        exec.finished = true;
-                        exec.current_stage = "Execução concluída!".into();
-                        finished_now = true;
-                        log_summary = Some((exec.ok_count, exec.fail_count));
+                        ApplyEvent::Finished => {
+                            exec.finished = true;
+                            exec.current_stage = "Execução concluída!".into();
+                            finished_now = true;
+                            log_summary = Some((exec.ok_count, exec.fail_count));
+                        }
+                    },
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if !exec.finished {
+                            exec.finished = true;
+                            exec.current_stage = "Execução interrompida inesperadamente.".into();
+                            disconnected_exec = true;
+                            finished_now = true;
+                            log_summary = Some((exec.ok_count, exec.fail_count));
+                        }
+                        break;
                     }
                 }
             }
         }
-        if finished_now {
+        if finished_now || disconnected_exec {
             self.applying = false;
             if let Some((ok, fail)) = log_summary {
                 self.action_logs
@@ -709,59 +761,91 @@ impl GgOptApp {
         }
 
         if let Some(rx) = &self.junk_scan_rx {
-            if let Ok(cats) = rx.try_recv() {
-                self.selected_junk = cats
-                    .iter()
-                    .filter(|c| c.size_bytes > 0)
-                    .map(|c| c.id.clone())
-                    .collect();
-                self.junk_categories = cats;
-                self.junk_scan_rx = None;
-                self.action_logs.push("Scan de limpeza concluído.".into());
+            match rx.try_recv() {
+                Ok(cats) => {
+                    self.selected_junk = cats
+                        .iter()
+                        .filter(|c| c.size_bytes > 0)
+                        .map(|c| c.id.clone())
+                        .collect();
+                    self.junk_categories = cats;
+                    self.junk_scan_rx = None;
+                    self.action_logs.push("Scan de limpeza concluído.".into());
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.junk_scan_rx = None;
+                    self.action_logs.push("Scan de limpeza falhou.".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
         if let Some(rx) = &self.junk_clean_rx {
-            if let Ok(res) = rx.try_recv() {
-                self.last_clean_result = Some(res);
-                self.junk_clean_rx = None;
-                self.action_logs.push(format!(
-                    "Limpeza concluída: {} liberados.",
-                    gg_opt_win32::cleaner::format_bytes(res.freed_bytes)
-                ));
-                let (tx, rx_scan) = mpsc::channel();
-                self.junk_scan_rx = Some(rx_scan);
-                std::thread::spawn(move || {
-                    let _ = tx.send(gg_opt_win32::cleaner::scan_junk_categories());
-                });
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.last_clean_result = Some(res);
+                    self.junk_clean_rx = None;
+                    self.action_logs.push(format!(
+                        "Limpeza concluída: {} liberados.",
+                        gg_opt_win32::cleaner::format_bytes(res.freed_bytes)
+                    ));
+                    let (tx, rx_scan) = mpsc::channel();
+                    self.junk_scan_rx = Some(rx_scan);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(gg_opt_win32::cleaner::scan_junk_categories());
+                    });
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.junk_clean_rx = None;
+                    self.action_logs.push("Limpeza falhou.".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
         if let Some(rx) = &self.appx_rx {
-            if let Ok(items) = rx.try_recv() {
-                self.appx_items = items;
-                self.appx_rx = None;
+            match rx.try_recv() {
+                Ok(items) => {
+                    self.appx_items = items;
+                    self.appx_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.appx_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
         if let Some(rx) = &self.dns_rx {
-            if let Ok(entries) = rx.try_recv() {
-                self.dns_results = entries;
-                self.dns_rx = None;
-                self.action_logs.push("Benchmark DNS concluído.".into());
+            match rx.try_recv() {
+                Ok(entries) => {
+                    self.dns_results = entries;
+                    self.dns_rx = None;
+                    self.action_logs.push("Benchmark DNS concluído.".into());
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.dns_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
         if let Some(rx) = &self.games_scan_rx {
-            if let Ok(found) = rx.try_recv() {
-                let cnt = found.len();
-                if self.selected_game_id.is_none() {
-                    self.selected_game_id = found.first().map(|g| g.id.clone());
+            match rx.try_recv() {
+                Ok(found) => {
+                    let cnt = found.len();
+                    if self.selected_game_id.is_none() {
+                        self.selected_game_id = found.first().map(|g| g.id.clone());
+                    }
+                    self.games = found;
+                    self.games_scan_rx = None;
+                    self.action_logs
+                        .push(format!("Biblioteca Gaming: {cnt} jogos detectados."));
                 }
-                self.games = found;
-                self.games_scan_rx = None;
-                self.action_logs
-                    .push(format!("Biblioteca Gaming: {cnt} jogos detectados."));
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.games_scan_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
@@ -783,6 +867,14 @@ impl GgOptApp {
                 let prev = gwd.previous_profile.clone();
                 self.gpu_watchdog = None;
                 let _ = self.gpu_engine.apply_profile(idx, &prev).or_else(|_| self.gpu_engine.reset_stock(idx));
+                self.telemetry
+                    .controls
+                    .set_gpu_fan_curve(prev.fan_curve.clone());
+                self.telemetry.controls.gpu_fan_daemon_enabled.store(
+                    prev.fan_curve.mode != FanControlMode::AutoDriver,
+                    Ordering::Relaxed,
+                );
+                self.gpu_draft = prev;
                 GpuProfilesStore::clear_oc_pending();
                 self.action_logs
                     .push("Watchdog GPU 15s expirou — perfil revertido para segurança.".into());
@@ -823,24 +915,33 @@ impl GgOptApp {
             }
         }
 
-        let upd_res = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok());
-        if let Some(res) = upd_res {
-            let log_msg = match &res {
-                UpdateCheckResult::UpToDate { remote_version, .. } => {
-                    format!("GG-OPT atualizado ({remote_version} no GitHub).")
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(res) => {
+                    let log_msg = match &res {
+                        UpdateCheckResult::UpToDate { remote_version, .. } => {
+                            format!("GG-OPT atualizado ({remote_version} no GitHub).")
+                        }
+                        UpdateCheckResult::UpdateAvailable {
+                            local_version,
+                            remote_version,
+                            ..
+                        } => format!(
+                            "Nova versão no GitHub: {remote_version} (local: {local_version})."
+                        ),
+                        UpdateCheckResult::Error(e) => format!("Verificação GitHub: {e}"),
+                    };
+                    self.action_logs.push(log_msg);
+                    self.update_status = UpdateUiStatus::Result(res);
+                    self.update_rx = None;
                 }
-                UpdateCheckResult::UpdateAvailable {
-                    local_version,
-                    remote_version,
-                    ..
-                } => format!(
-                    "Nova versão no GitHub: {remote_version} (local: {local_version})."
-                ),
-                UpdateCheckResult::Error(e) => format!("Verificação GitHub: {e}"),
-            };
-            self.action_logs.push(log_msg);
-            self.update_status = UpdateUiStatus::Result(res);
-            self.update_rx = None;
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_status =
+                        UpdateUiStatus::Result(UpdateCheckResult::Error("Thread interrompida".into()));
+                    self.update_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
         }
     }
 
@@ -881,12 +982,12 @@ impl eframe::App for GgOptApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
 
-        // Poll 1-click self-updater result so app exits cleanly before .cmd swaps the exe
-        if let Some(res) = self.update_apply_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.updating_now = false;
-            self.update_apply_rx = None;
-            match res {
-                Ok(()) => {
+        // Poll 1-click self-updater result so app exits cleanly before updater swaps the exe
+        if let Some(rx) = &self.update_apply_rx {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.updating_now = false;
+                    self.update_apply_rx = None;
                     self.force_quit = true;
                     self.speake.hangup_and_flush();
                     if self.overlay_viewport_open {
@@ -894,12 +995,20 @@ impl eframe::App for GgOptApp {
                         self.overlay_viewport_open = false;
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    std::process::exit(0);
+                    return;
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
+                    self.updating_now = false;
+                    self.update_apply_rx = None;
                     self.action_logs.push(format!("Erro no auto-update: {err}"));
                     self.update_apply_error = Some(err);
                 }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.updating_now = false;
+                    self.update_apply_rx = None;
+                    self.update_apply_error = Some("Thread de atualização interrompida.".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
@@ -924,7 +1033,7 @@ impl eframe::App for GgOptApp {
                         self.overlay_viewport_open = false;
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    std::process::exit(0);
+                    return;
                 }
             }
         }
@@ -956,8 +1065,12 @@ impl eframe::App for GgOptApp {
         }
 
         // Foreground game check (~350ms cadence) + per-game ETW PID binding
-        if self.overlay_cfg.enabled && self.last_fg_check.elapsed() >= Duration::from_millis(350) {
-            self.last_fg_check = Instant::now();
+        let fg_due = self
+            .last_fg_check
+            .map(|t| t.elapsed() >= Duration::from_millis(350))
+            .unwrap_or(true);
+        if self.overlay_cfg.enabled && fg_due {
+            self.last_fg_check = Some(Instant::now());
             let mut known_exes = self.telemetry.controls.get_watchlist();
             for g in &self.games {
                 if let Some(ref exe) = g.exe_name {
@@ -982,19 +1095,24 @@ impl eframe::App for GgOptApp {
         }
 
         let should_show_hud = self.overlay_cfg.enabled
+            && !is_screen_capture_or_lock_foreground()
             && (!self.overlay_cfg.only_in_games || self.cached_fg_game.is_some());
         self.overlay_visible_flag
             .store(should_show_hud, Ordering::Relaxed);
+        self.background_active_flag
+            .store(self.window_hidden || self.overlay_cfg.enabled, Ordering::Relaxed);
 
         let speake_snap = self.speake.snapshot();
         let speake_live = self.app_mode == AppMode::Speake
             || speake_snap.mic_test_active
             || !matches!(speake_snap.call_state, CallState::Idle);
-        self.speake.set_meter_active(
-            !self.window_hidden
-                && self.app_mode == AppMode::Speake
-                && self.speake_ui.show_voice_settings,
-        );
+        let voice_studio_visible = !self.window_hidden
+            && self.app_mode == AppMode::Speake
+            && self.speake_ui.show_voice_settings;
+        self.speake.set_meter_active(voice_studio_visible);
+        if !voice_studio_visible && speake_snap.mic_test_active {
+            self.speake.set_mic_test_active(false);
+        }
 
         let shield_scanning = self.app_mode == AppMode::Shield
             && self.shield.snapshot().scan_progress.running;
@@ -1104,6 +1222,10 @@ impl eframe::App for GgOptApp {
         } else if self.overlay_viewport_open {
             close_mangohud_viewport(ctx);
             self.overlay_viewport_open = false;
+        }
+
+        if self.window_hidden {
+            return;
         }
 
         // Compact Bottom Status Bar + Collapsible Activity Drawer
@@ -1590,6 +1712,13 @@ impl eframe::App for GgOptApp {
                                 .gpu_engine
                                 .apply_profile(gpu_idx, &prev_prof)
                                 .or_else(|_| self.gpu_engine.reset_stock(gpu_idx));
+                            self.telemetry
+                                .controls
+                                .set_gpu_fan_curve(prev_prof.fan_curve.clone());
+                            self.telemetry.controls.gpu_fan_daemon_enabled.store(
+                                prev_prof.fan_curve.mode != FanControlMode::AutoDriver,
+                                Ordering::Relaxed,
+                            );
                             GpuProfilesStore::clear_oc_pending();
                             self.gpu_draft = prev_prof;
                             self.action_logs
@@ -1916,7 +2045,7 @@ impl GgOptApp {
                     (ProfileTier::Extreme, "Extremo", "Máxima redução + VBS/mitigações.", STATUS_DANGER),
                 ];
                 for (i, (tier, title, desc, col)) in specs.into_iter().enumerate() {
-                    let count = tweaks_for_profile(tier).len();
+                    let count = self.profile_counts[i];
                     card_accent(&mut cols[i], col, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(title).size(14.0).strong().color(TEXT_PRIMARY));
@@ -2119,9 +2248,24 @@ impl GgOptApp {
                 ],
             );
             if subtle_button(ui, "Selecionar Visíveis").clicked() {
+                let q_sel = self.search_query.to_lowercase();
                 for t in &self.tweaks {
                     let m = t.meta();
-                    if self.catalog_cat.is_none() || self.catalog_cat == Some(m.category) {
+                    if let Some(c) = self.catalog_cat {
+                        if m.category != c {
+                            continue;
+                        }
+                    }
+                    let risk_ok = match self.risk_filter {
+                        RiskFilter::All => true,
+                        RiskFilter::Safe => m.risk == RiskLevel::Safe,
+                        RiskFilter::Advanced => m.risk == RiskLevel::Advanced,
+                        RiskFilter::Extreme => m.risk == RiskLevel::Extreme,
+                    };
+                    let search_ok = q_sel.is_empty()
+                        || m.name.to_lowercase().contains(&q_sel)
+                        || m.summary.to_lowercase().contains(&q_sel);
+                    if risk_ok && search_ok {
                         self.selected.insert(m.id);
                     }
                 }

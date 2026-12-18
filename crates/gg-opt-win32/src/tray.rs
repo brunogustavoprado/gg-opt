@@ -105,10 +105,10 @@ mod win_tray {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW,
-        PostQuitMessage, RegisterClassExW, SetForegroundWindow, ShowWindow, TrackPopupMenu,
-        TranslateMessage, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SW_RESTORE, SW_SHOW,
-        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW,
+        PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, ShowWindow,
+        TrackPopupMenu, TranslateMessage, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG,
+        SW_RESTORE, SW_SHOW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
+        WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
     };
 
     const WM_TRAY_CALLBACK: u32 = WM_APP + 101;
@@ -130,6 +130,9 @@ mod win_tray {
         tx: Sender<TrayAction>,
         wake: Arc<dyn Fn() + Send + Sync>,
         force_quit: Arc<std::sync::atomic::AtomicBool>,
+        wm_taskbar_created: u32,
+        shell_notify: ShellNotifyFn,
+        nid: NotifyIconDataW,
     }
 
     pub fn run_tray_loop(
@@ -206,18 +209,6 @@ mod win_tray {
                 FreeLibrary(h_user32);
             }
 
-            let tray_ctx = Box::new(TrayCtx {
-                tx,
-                wake,
-                force_quit,
-            });
-            let ctx_ptr = Box::into_raw(tray_ctx);
-            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
-                hwnd,
-                -21, // GWLP_USERDATA
-                ctx_ptr as isize,
-            );
-
             // Load embedded executable icon (resource ID 1) or fallback to standard app icon
             let mut h_icon = LoadIconW(hinst, 1usize as *const u16);
             if h_icon.is_null() {
@@ -238,14 +229,33 @@ mod win_tray {
             nid.sz_tip[..copy_len].copy_from_slice(&tip[..copy_len]);
             shell_notify(NIM_ADD, &mut nid);
 
+            let taskbar_w = to_wide_null("TaskbarCreated");
+            let wm_taskbar_created = RegisterWindowMessageW(taskbar_w.as_ptr());
+
+            let tray_ctx = Box::new(TrayCtx {
+                tx,
+                wake,
+                force_quit,
+                wm_taskbar_created,
+                shell_notify,
+                nid,
+            });
+            let ctx_ptr = Box::into_raw(tray_ctx);
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+                hwnd,
+                -21, // GWLP_USERDATA
+                ctx_ptr as isize,
+            );
+
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
 
-            shell_notify(NIM_DELETE, &mut nid);
-            let _ = Box::from_raw(ctx_ptr);
+            let mut ctx_box = Box::from_raw(ctx_ptr);
+            shell_notify(NIM_DELETE, &mut ctx_box.nid);
+            drop(ctx_box);
             FreeLibrary(h_shell);
         }
     }
@@ -256,6 +266,16 @@ mod win_tray {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        let ctx_ptr =
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, -21) as *mut TrayCtx;
+        if !ctx_ptr.is_null() {
+            let wm_tc = (*ctx_ptr).wm_taskbar_created;
+            if wm_tc != 0 && msg == wm_tc {
+                let f = (*ctx_ptr).shell_notify;
+                f(NIM_ADD, &mut (*ctx_ptr).nid);
+                return 0;
+            }
+        }
         if msg == WM_TRAY_CALLBACK {
             let event = (lparam as u32) & 0xFFFF;
             let ctx_ptr = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, -21)
@@ -363,6 +383,7 @@ mod win_tray {
             hwnd,
             std::ptr::null(),
         );
+        PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
 
         match cmd as u32 {
@@ -393,7 +414,7 @@ mod win_tray {
                 // Fallback watchdog: if eframe/winit does not pump WM_CLOSE while hidden,
                 // stop the ETW trace session and terminate the process cleanly.
                 std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
                     stop_etw_fps_trace();
                     std::process::exit(0);
                 });

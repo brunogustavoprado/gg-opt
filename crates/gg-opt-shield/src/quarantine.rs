@@ -40,13 +40,6 @@ fn derive_xor_key() -> [u8; KEY_LEN] {
     key
 }
 
-fn xor_transform(data: &[u8], key: &[u8; KEY_LEN]) -> Vec<u8> {
-    data.iter()
-        .enumerate()
-        .map(|(i, &b)| b ^ key[i % KEY_LEN])
-        .collect()
-}
-
 fn next_quarantine_id(sha256: &str) -> String {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -69,10 +62,54 @@ fn save_manifest_unlocked(dir: &Path, entries: &[QuarantineEntry]) -> Result<(),
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("Falha ao criar diretório da quarentena: {e}"))?;
     let path = manifest_path(dir);
+    let tmp = dir.join("manifest.json.tmp");
     let json = serde_json::to_string_pretty(entries)
         .map_err(|e| format!("Falha ao serializar manifest da quarentena: {e}"))?;
-    std::fs::write(&path, json.as_bytes())
-        .map_err(|e| format!("Falha ao gravar manifest da quarentena: {e}"))
+    {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| format!("Falha ao abrir manifest temporário: {e}"))?;
+        f.write_all(json.as_bytes())
+            .and_then(|_| f.sync_all())
+            .map_err(|e| format!("Falha ao gravar manifest temporário: {e}"))?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Falha ao substituir manifest da quarentena: {e}")
+    })
+}
+
+fn is_safe_entry_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_protected_os_binary(path: &Path) -> bool {
+    let lower = normalize_lower_win(path);
+    let sys_root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| String::from(r"C:\Windows"))
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let protected_dirs = [
+        format!("{sys_root}\\system32\\"),
+        format!("{sys_root}\\syswow64\\"),
+        format!("{sys_root}\\winsxs\\"),
+    ];
+    protected_dirs.iter().any(|p| lower.starts_with(p))
+}
+
+fn xor_transform_offset(data: &mut [u8], key: &[u8; KEY_LEN], offset: usize) {
+    for (i, b) in data.iter_mut().enumerate() {
+        *b ^= key[(offset + i) % KEY_LEN];
+    }
 }
 
 #[cfg(windows)]
@@ -139,41 +176,75 @@ pub fn quarantine_to_dir(
     threat_name: &str,
     score: u8,
 ) -> Result<QuarantineEntry, String> {
+    if is_protected_os_binary(path) {
+        return Err(format!(
+            "Bloqueado por segurança: arquivo protegido do sistema Windows ({}).",
+            path.display()
+        ));
+    }
     if !path.exists() {
         return Err(format!("Arquivo não encontrado: {}", path.display()));
     }
 
-    let plain_bytes = std::fs::read(path)
-        .map_err(|e| format!("Falha ao ler arquivo para quarentena '{}': {e}", path.display()))?;
-    let sha256 = crate::analyzer::sha256_file(path)
-        .map_err(|e| format!("Falha ao calcular SHA-256 de '{}': {e}", path.display()))?;
-
+    let id = next_quarantine_id("pending");
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("Falha ao criar cofre de quarentena: {e}"))?;
 
-    let id = next_quarantine_id(&sha256);
-    let vault_path = dir.join(format!("{id}.ggq"));
+    let mut src_file = OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|e| format!("Falha ao ler arquivo para quarentena '{}': {e}", path.display()))?;
+
+    let tmp_vault = dir.join(format!("{id}.tmp.ggq"));
     let key = derive_xor_key();
-    let encrypted = xor_transform(&plain_bytes, &key);
+    let mut hasher = crate::analyzer::Sha256::new();
+    let mut original_size: u64 = 0;
 
     {
-        let mut file = OpenOptions::new()
+        let mut dst_file = OpenOptions::new()
             .create_new(true)
             .write(true)
-            .open(&vault_path)
-            .map_err(|e| format!("Falha ao criar arquivo de quarentena '{}': {e}", vault_path.display()))?;
-        file.write_all(QUARANTINE_MAGIC)
-            .and_then(|_| file.write_all(&encrypted))
-            .and_then(|_| file.sync_all())
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&vault_path);
-                format!("Falha ao gravar payload criptografado na quarentena: {e}")
-            })?;
+            .open(&tmp_vault)
+            .map_err(|e| format!("Falha ao criar arquivo de quarentena '{}': {e}", tmp_vault.display()))?;
+        if let Err(e) = dst_file.write_all(QUARANTINE_MAGIC) {
+            let _ = std::fs::remove_file(&tmp_vault);
+            return Err(format!("Falha ao gravar cabeçalho na quarentena: {e}"));
+        }
+        let mut chunk = vec![0u8; SHRED_CHUNK_SIZE];
+        let mut offset = 0usize;
+        loop {
+            let n = match src_file.read(&mut chunk) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp_vault);
+                    return Err(format!("Falha ao ler '{}' durante quarentena: {e}", path.display()));
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            hasher.update(&chunk[..n]);
+            xor_transform_offset(&mut chunk[..n], &key, offset);
+            if let Err(e) = dst_file.write_all(&chunk[..n]) {
+                let _ = std::fs::remove_file(&tmp_vault);
+                return Err(format!("Falha ao gravar payload criptografado na quarentena: {e}"));
+            }
+            offset = offset.wrapping_add(n);
+            original_size += n as u64;
+        }
+        if let Err(e) = dst_file.sync_all() {
+            let _ = std::fs::remove_file(&tmp_vault);
+            return Err(format!("Falha ao sincronizar quarentena: {e}"));
+        }
     }
+    drop(src_file);
 
-    if let Err(err) = remove_or_schedule_delete(path) {
-        let _ = std::fs::remove_file(&vault_path);
-        return Err(err);
+    let sha256 = crate::analyzer::digest_to_hex(&hasher.finalize());
+    let final_id = next_quarantine_id(&sha256);
+    let vault_path = dir.join(format!("{final_id}.ggq"));
+    if let Err(e) = std::fs::rename(&tmp_vault, &vault_path) {
+        let _ = std::fs::remove_file(&tmp_vault);
+        return Err(format!("Falha ao finalizar arquivo na quarentena: {e}"));
     }
 
     let file_name = path
@@ -182,21 +253,35 @@ pub fn quarantine_to_dir(
         .unwrap_or_else(|| String::from("unknown"));
 
     let entry = QuarantineEntry {
-        id,
+        id: final_id,
         original_path: path.to_string_lossy().into_owned(),
         file_name,
         sha256,
         threat_name: threat_name.to_string(),
         score,
-        original_size: plain_bytes.len() as u64,
+        original_size,
         quarantined_at: crate::analyzer::current_timestamp_str(),
         vault_file: vault_path.to_string_lossy().into_owned(),
     };
 
-    let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_manifest_unlocked(dir);
-    entries.push(entry.clone());
-    save_manifest_unlocked(dir, &entries)?;
+    {
+        let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = load_manifest_unlocked(dir);
+        entries.push(entry.clone());
+        if let Err(e) = save_manifest_unlocked(dir, &entries) {
+            let _ = std::fs::remove_file(&vault_path);
+            return Err(e);
+        }
+    }
+
+    if let Err(err) = remove_or_schedule_delete(path) {
+        let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = load_manifest_unlocked(dir);
+        entries.retain(|e| e.id != entry.id);
+        let _ = save_manifest_unlocked(dir, &entries);
+        let _ = std::fs::remove_file(&vault_path);
+        return Err(err);
+    }
 
     Ok(entry)
 }
@@ -210,6 +295,9 @@ pub fn quarantine_file(
 }
 
 pub fn restore_from_dir(dir: &Path, entry_id: &str) -> Result<PathBuf, String> {
+    if !is_safe_entry_id(entry_id) {
+        return Err("ID de quarentena inválido.".into());
+    }
     let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = load_manifest_unlocked(dir);
     let pos = entries
@@ -218,39 +306,81 @@ pub fn restore_from_dir(dir: &Path, entry_id: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Entrada de quarentena '{entry_id}' não encontrada."))?;
     let entry = entries[pos].clone();
 
-    let vault_path = {
-        let p = PathBuf::from(&entry.vault_file);
-        if p.exists() {
-            p
-        } else {
-            dir.join(format!("{}.ggq", entry.id))
-        }
-    };
+    let vault_path = dir.join(format!("{}.ggq", entry.id));
+    let vmeta = std::fs::symlink_metadata(&vault_path)
+        .map_err(|e| format!("Falha ao acessar arquivo em quarentena '{}': {e}", vault_path.display()))?;
+    if !vmeta.is_file() || vmeta.file_type().is_symlink() {
+        return Err("Entrada do cofre não é um arquivo regular seguro.".into());
+    }
 
     let mut file = OpenOptions::new()
         .read(true)
         .open(&vault_path)
         .map_err(|e| format!("Falha ao abrir arquivo em quarentena '{}': {e}", vault_path.display()))?;
-    let mut blob = Vec::new();
-    file.read_to_end(&mut blob)
-        .map_err(|e| format!("Falha ao ler arquivo em quarentena: {e}"))?;
-
-    if blob.len() < QUARANTINE_MAGIC.len() || &blob[..QUARANTINE_MAGIC.len()] != QUARANTINE_MAGIC {
+    let mut magic = [0u8; 10];
+    file.read_exact(&mut magic)
+        .map_err(|_| "Cabeçalho GGSHIELDQ1 inválido ou arquivo corrompido.".to_string())?;
+    if &magic != QUARANTINE_MAGIC {
         return Err("Cabeçalho GGSHIELDQ1 inválido ou arquivo corrompido.".into());
     }
 
-    let key = derive_xor_key();
-    let plain = xor_transform(&blob[QUARANTINE_MAGIC.len()..], &key);
-
     let dest = PathBuf::from(&entry.original_path);
+    if let Ok(dmeta) = std::fs::symlink_metadata(&dest) {
+        if dmeta.file_type().is_symlink() {
+            return Err("Destino de restauração é um symlink/reparse point inseguro.".into());
+        }
+    }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Falha ao criar diretório de destino '{}': {e}", parent.display()))?;
     }
-    std::fs::write(&dest, &plain)
-        .map_err(|e| format!("Falha ao restaurar arquivo para '{}': {e}", dest.display()))?;
 
-    let _ = std::fs::remove_file(&vault_path);
+    let key = derive_xor_key();
+    let mut hasher = crate::analyzer::Sha256::new();
+    let tmp_dest = dest.with_file_name(format!("{}.ggrestore.tmp", entry.file_name));
+    {
+        let mut out_f = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp_dest)
+            .map_err(|e| format!("Falha ao abrir arquivo temporário de restauração '{}': {e}", tmp_dest.display()))?;
+        let mut chunk = vec![0u8; SHRED_CHUNK_SIZE];
+        let mut offset = 0usize;
+        loop {
+            let n = file
+                .read(&mut chunk)
+                .map_err(|e| format!("Falha ao ler payload em quarentena: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            xor_transform_offset(&mut chunk[..n], &key, offset);
+            hasher.update(&chunk[..n]);
+            if let Err(e) = out_f.write_all(&chunk[..n]) {
+                let _ = std::fs::remove_file(&tmp_dest);
+                return Err(format!("Falha ao restaurar arquivo para '{}': {e}", dest.display()));
+            }
+            offset = offset.wrapping_add(n);
+        }
+        let _ = out_f.sync_all();
+    }
+
+    let actual_sha = crate::analyzer::digest_to_hex(&hasher.finalize());
+    if !entry.sha256.is_empty() && actual_sha != entry.sha256 {
+        let _ = std::fs::remove_file(&tmp_dest);
+        return Err("Falha de integridade SHA-256 ao restaurar arquivo da quarentena.".into());
+    }
+
+    std::fs::rename(&tmp_dest, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_dest);
+        format!("Falha ao restaurar arquivo para '{}': {e}", dest.display())
+    })?;
+
+    if let Err(e) = remove_or_schedule_delete(&vault_path) {
+        entries.remove(pos);
+        let _ = save_manifest_unlocked(dir, &entries);
+        return Err(e);
+    }
     entries.remove(pos);
     save_manifest_unlocked(dir, &entries)?;
 
@@ -262,27 +392,27 @@ pub fn restore_file(entry_id: &str) -> Result<PathBuf, String> {
 }
 
 pub fn shred_in_dir(dir: &Path, entry_id: &str) -> Result<(), String> {
+    if !is_safe_entry_id(entry_id) {
+        return Err("ID de quarentena inválido.".into());
+    }
     let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = load_manifest_unlocked(dir);
     let pos = entries
         .iter()
         .position(|e| e.id == entry_id)
         .ok_or_else(|| format!("Entrada de quarentena '{entry_id}' não encontrada."))?;
-    let entry = entries[pos].clone();
 
-    let vault_path = {
-        let p = PathBuf::from(&entry.vault_file);
-        if p.exists() {
-            p
-        } else {
-            dir.join(format!("{}.ggq", entry.id))
+    let vault_path = dir.join(format!("{entry_id}.ggq"));
+    if let Ok(meta) = std::fs::symlink_metadata(&vault_path) {
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err("Entrada do cofre não é um arquivo regular seguro.".into());
         }
-    };
-
-    if vault_path.exists() {
-        let len = std::fs::metadata(&vault_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(&vault_path, perms);
+        }
+        let len = meta.len();
         if len > 0 {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -320,7 +450,8 @@ fn suspend_and_terminate_pids(pids: &[u32]) -> usize {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, TerminateProcess, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SUSPEND_RESUME,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
 
     type NtSuspendProcessFn = unsafe extern "system" fn(HANDLE) -> i32;
@@ -340,11 +471,15 @@ fn suspend_and_terminate_pids(pids: &[u32]) -> usize {
 
         let mut handles: Vec<(HANDLE, bool)> = Vec::with_capacity(pids.len());
         for &pid in pids {
-            let h = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, 0, pid);
+            let h = OpenProcess(
+                PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            );
             if !h.is_null() {
                 handles.push((h, true));
             } else {
-                let h_term = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                let h_term = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
                 if !h_term.is_null() {
                     handles.push((h_term, false));
                 }
@@ -360,10 +495,11 @@ fn suspend_and_terminate_pids(pids: &[u32]) -> usize {
             }
         }
 
-        // Phase 2: terminate all frozen handles and close them.
+        // Phase 2: terminate all frozen handles, wait for image teardown, and close them.
         let mut terminated = 0usize;
         for &(h, _) in &handles {
             if TerminateProcess(h, 1) != 0 {
+                let _ = WaitForSingleObject(h, 3000);
                 terminated += 1;
             }
             CloseHandle(h);

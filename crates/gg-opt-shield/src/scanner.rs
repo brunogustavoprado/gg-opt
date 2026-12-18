@@ -25,10 +25,10 @@ const GAME_FOLDER_PATTERNS: &[&str] = &[
 ];
 
 const SYSTEM_SKIP_DIR_PATTERNS: &[&str] = &[
-    "\\windows\\winsxs",
-    "\\windows\\installer",
-    "\\$recycle.bin",
-    "\\system volume information",
+    ":\\windows\\winsxs",
+    ":\\windows\\installer",
+    ":\\$recycle.bin",
+    ":\\system volume information",
 ];
 
 pub(crate) fn normalize_lower_win(path: &Path) -> String {
@@ -218,14 +218,22 @@ pub fn collect_scan_roots(mode: ScanMode, custom_path: Option<&Path>) -> Vec<Pat
 
 pub fn is_excluded(path: &Path, config: &ShieldConfig) -> bool {
     let lower = normalize_lower_win(path);
+    let lower_trimmed = lower.trim_end_matches('\\');
 
     for excl in &config.exclusions {
         let trimmed = excl.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let excl_lower = trimmed.replace('/', "\\").to_ascii_lowercase();
-        if lower.contains(&excl_lower) {
+        let excl_raw = trimmed.replace('/', "\\");
+        let excl_stripped = excl_raw.strip_prefix("\\\\?\\").unwrap_or(&excl_raw);
+        let excl_lower = excl_stripped.trim_end_matches('\\').to_ascii_lowercase();
+        if excl_lower.is_empty() {
+            continue;
+        }
+        if lower_trimmed == excl_lower
+            || lower_trimmed.starts_with(&format!("{excl_lower}\\"))
+        {
             return true;
         }
     }
@@ -246,18 +254,6 @@ fn should_skip_system_dir(path: &Path) -> bool {
     SYSTEM_SKIP_DIR_PATTERNS.iter().any(|p| lower.contains(p))
 }
 
-#[cfg(windows)]
-fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
-    false
-}
-
 fn collect_files_recursive(
     dir: &Path,
     depth: usize,
@@ -266,8 +262,13 @@ fn collect_files_recursive(
     cancel: &AtomicBool,
     out: &mut Vec<PathBuf>,
     seen: &mut HashSet<String>,
+    visited_dirs: &mut HashSet<String>,
 ) {
     if cancel.load(Ordering::Relaxed) || depth > max_depth {
+        return;
+    }
+    let dir_key = normalize_lower_win(dir).trim_end_matches('\\').to_string();
+    if !visited_dirs.insert(dir_key) {
         return;
     }
     if should_skip_system_dir(dir) || is_excluded(dir, config) {
@@ -286,12 +287,21 @@ fn collect_files_recursive(
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+        if meta.file_type().is_symlink() {
             continue;
         }
 
         if meta.is_dir() {
-            collect_files_recursive(&path, depth + 1, max_depth, config, cancel, out, seen);
+            collect_files_recursive(
+                &path,
+                depth + 1,
+                max_depth,
+                config,
+                cancel,
+                out,
+                seen,
+                visited_dirs,
+            );
         } else if meta.is_file() {
             if meta.len() > MAX_SCAN_FILE_BYTES {
                 continue;
@@ -321,6 +331,7 @@ fn gather_scan_targets(
 
     let mut files = Vec::new();
     let mut seen = HashSet::new();
+    let mut visited_dirs = HashSet::new();
 
     for root in roots {
         if cancel.load(Ordering::Relaxed) {
@@ -337,7 +348,16 @@ fn gather_scan_targets(
                 push_unique_path(&mut files, &mut seen, root);
             }
         } else if meta.is_dir() {
-            collect_files_recursive(&root, 0, max_depth, config, cancel, &mut files, &mut seen);
+            collect_files_recursive(
+                &root,
+                0,
+                max_depth,
+                config,
+                cancel,
+                &mut files,
+                &mut seen,
+                &mut visited_dirs,
+            );
         }
     }
 
@@ -449,7 +469,6 @@ pub fn run_scan(
     });
 
     if let Ok(mut p) = progress.lock() {
-        p.running = false;
         p.current_path.clear();
         p.last_completed_summary = Some(if cancel.load(Ordering::Relaxed) {
             format!(

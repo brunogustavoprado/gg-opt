@@ -103,13 +103,14 @@ pub fn add_custom_game(title: &str, exe_path: &str) -> std::io::Result<Vec<Detec
         .unwrap_or_default();
 
     let mut list = load_custom_games();
+    let resolved_title = if clean_title.is_empty() {
+        exe_name.clone().unwrap_or_else(|| "Custom Game".into())
+    } else {
+        clean_title.to_string()
+    };
     let entry = DetectedGame {
-        id: format!("custom:{}", clean_title.to_lowercase()),
-        title: if clean_title.is_empty() {
-            exe_name.clone().unwrap_or_else(|| "Custom Game".into())
-        } else {
-            clean_title.to_string()
-        },
+        id: format!("custom:{}", resolved_title.to_lowercase()),
+        title: resolved_title,
         platform: GamePlatform::Custom,
         install_dir,
         exe_name,
@@ -294,6 +295,13 @@ fn scan_steam_games() -> Vec<DetectedGame> {
 
 pub fn parse_epic_item(json_str: &str) -> Option<DetectedGame> {
     let val: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    if val
+        .get("bIsIncompleteInstall")
+        .and_then(|v| v.as_bool())
+        == Some(true)
+    {
+        return None;
+    }
     let title = val.get("DisplayName")?.as_str()?.trim().to_string();
     let install_dir = val
         .get("InstallLocation")
@@ -304,6 +312,19 @@ pub fn parse_epic_item(json_str: &str) -> Option<DetectedGame> {
         .get("AppName")
         .and_then(|v| v.as_str())
         .unwrap_or(&title);
+    if let Some(main_app) = val.get("MainGameAppName").and_then(|v| v.as_str()) {
+        if !main_app.trim().is_empty() && !main_app.eq_ignore_ascii_case(app_name) {
+            return None;
+        }
+    }
+    let raw_launch = val
+        .get("LaunchExecutable")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw_launch.is_empty() {
+        return None;
+    }
     let ns = val
         .get("CatalogNamespace")
         .and_then(|v| v.as_str())
@@ -312,10 +333,8 @@ pub fn parse_epic_item(json_str: &str) -> Option<DetectedGame> {
         .get("CatalogItemId")
         .and_then(|v| v.as_str())
         .unwrap_or_default();
-    let launch_exe = val
-        .get("LaunchExecutable")
-        .and_then(|v| v.as_str())
-        .and_then(|p| Path::new(p).file_name())
+    let launch_exe = Path::new(raw_launch)
+        .file_name()
         .and_then(|n| n.to_str())
         .map(String::from);
     let size_bytes = val.get("InstallSize").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -543,24 +562,62 @@ fn scan_ubisoft_games() -> Vec<DetectedGame> {
 pub fn launch_game(game: &DetectedGame) -> Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         use std::process::Command;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let uri = game.launch_uri.trim();
         if uri.starts_with("steam://")
             || uri.starts_with("com.epicgames.launcher://")
             || uri.starts_with("uplay://")
         {
-            Command::new("cmd")
-                .args(["/C", "start", "", uri])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| Win32Error::Command {
-                    program: "cmd start".into(),
-                    message: e.to_string(),
-                })?;
-            return Ok(());
+            use std::ffi::c_void;
+            use std::sync::OnceLock;
+            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+            type ShellExecFn = unsafe extern "system" fn(
+                *mut c_void,
+                *const u16,
+                *const u16,
+                *const u16,
+                *const u16,
+                i32,
+            ) -> isize;
+            static SHELL_EXEC: OnceLock<Option<ShellExecFn>> = OnceLock::new();
+            let exec_fn = unsafe {
+                *SHELL_EXEC.get_or_init(|| {
+                    let dll = crate::to_wide_null("shell32.dll");
+                    let h = LoadLibraryW(dll.as_ptr());
+                    if h.is_null() {
+                        None
+                    } else {
+                        GetProcAddress(h, b"ShellExecuteW\0".as_ptr())
+                            .map(|p| std::mem::transmute_copy(&p))
+                    }
+                })
+            };
+            if let Some(shell_exec) = exec_fn {
+                let verb = crate::to_wide_null("open");
+                let file = crate::to_wide_null(uri);
+                let rc = unsafe {
+                    shell_exec(
+                        std::ptr::null_mut(),
+                        verb.as_ptr(),
+                        file.as_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        1,
+                    )
+                };
+                if rc <= 32 {
+                    return Err(Win32Error::Command {
+                        program: "ShellExecuteW".into(),
+                        message: format!("Falha ao abrir URI do launcher (código {rc})."),
+                    });
+                }
+                return Ok(());
+            }
+            return Err(Win32Error::Command {
+                program: "ShellExecuteW".into(),
+                message: "shell32.dll!ShellExecuteW indisponível".into(),
+            });
         }
 
         if uri.starts_with('"') && uri.contains("--launch-product=") {

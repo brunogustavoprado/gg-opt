@@ -201,11 +201,15 @@ pub fn lookup_hash(sha256: &str, vt_api_key: &str) -> CloudVerdict {
         };
     }
 
+    let trimmed_key = vt_api_key.trim();
     if let Some(cached) = load_cache().get(&hash).cloned() {
-        return cached;
+        let should_upgrade_to_vt =
+            !cached.malicious && !trimmed_key.is_empty() && cached.provider != "VirusTotal";
+        if !should_upgrade_to_vt {
+            return cached;
+        }
     }
 
-    let trimmed_key = vt_api_key.trim();
     let vt_verdict = if !trimmed_key.is_empty() {
         query_virustotal(&hash, trimmed_key)
     } else {

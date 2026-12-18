@@ -25,15 +25,14 @@ const PROFILES_LEAN: &[ProfileTier] = &[ProfileTier::ProLinuxMinimal, ProfileTie
 
 const SUB_PROCESSOR_GUID: &str = "54533251-82be-4824-96c1-47b60b740d00";
 const HETERO_POLICY_GUID: &str = "93b8b6dc-0698-4d1c-9ee4-0644e900c85d";
-const SHORT_THREAD_POLICY_GUID: &str = "7f2f5cfa-f10c-4823-b5e1-e93ae85f46b5";
+const SHORT_THREAD_POLICY_GUID: &str = "bae08b81-2d5e-4688-ad6a-13243356654b";
 const CPMINCORES_GUID: &str = "0cc5b647-c1df-4637-891a-dec35c318583";
-const CPMAXCORES_GUID: &str = "0cc5b647-c1df-4637-891a-dec35c318584";
+const CPMAXCORES_GUID: &str = "ea062031-0e34-4ff1-9b6d-eb1059334028";
 const ULTIMATE_PERF_SCHEME_GUID: &str = "e9a42b02-d5df-448d-aa00-03f14749eb61";
 const BALANCED_SCHEME_GUID: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 
 const KERNEL_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
 const MEM_MGMT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
-const POWER_THROTTLING_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling";
 const POWER_SCHEMES_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
 const PRIORITY_CONTROL_KEY: &str = r"SYSTEM\CurrentControlSet\Control\PriorityControl";
 const SYSTEM_PROFILE_KEY: &str =
@@ -513,14 +512,14 @@ impl Tweak for HybridCpuHeteroTweak {
     fn plan_revert(&self, _ctx: &SystemContext) -> Vec<DiffItem> {
         vec![
             powercfg_diff(
-                "Restore HeteroPolicy default (4 = Automatic)",
+                "Restore HeteroPolicy default (5 = Automatic)",
                 "2 (Prefer Performant)",
                 &[
                     "-setacvalueindex",
                     "SCHEME_CURRENT",
                     "SUB_PROCESSOR",
                     HETERO_POLICY_GUID,
-                    "4",
+                    "5",
                 ],
             ),
             powercfg_diff(
@@ -553,7 +552,7 @@ fn tweak_19_ecoqos_io_priority() -> Box<dyn Tweak> {
             id: "kernel_ecoqos_io_priority",
             number: 19,
             name: "Background I/O, Page Priority & EcoQoS Throttling Policies",
-            summary: "Enables EcoQoS PowerThrottling for background tasks (PowerThrottlingOff=0) and lowers SystemResponsiveness reservation to 10%.",
+            summary: "Lowers Multimedia SystemResponsiveness reservation from 20% to 10% for better foreground scheduling latency.",
             category: TweakCategory::KernelRam,
             risk: RiskLevel::Safe,
             profiles: PROFILES_ALL,
@@ -561,13 +560,6 @@ fn tweak_19_ecoqos_io_priority() -> Box<dyn Tweak> {
             warning: None,
         },
         rules: vec![
-            Rule::Reg {
-                hive: RegHive::Hklm,
-                path: POWER_THROTTLING_KEY,
-                name: "PowerThrottlingOff",
-                apply_value: RegValue::Dword(0),
-                revert_value: None,
-            },
             Rule::Reg {
                 hive: RegHive::Hklm,
                 path: SYSTEM_PROFILE_KEY,

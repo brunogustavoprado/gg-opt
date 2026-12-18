@@ -78,11 +78,13 @@ pub fn query_service_start_type(service_name: &str) -> Result<Option<ServiceStar
 
         let mut needed = 0u32;
         QueryServiceConfigW(svc, std::ptr::null_mut(), 0, &mut needed);
-        let mut buf = vec![0u8; needed.max(512) as usize];
+        let byte_len = needed.max(512) as usize;
+        let words = byte_len.div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
         let ok = QueryServiceConfigW(
             svc,
             buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW,
-            buf.len() as u32,
+            (buf.len() * std::mem::size_of::<usize>()) as u32,
             &mut needed,
         );
         let err = GetLastError();
@@ -168,10 +170,14 @@ pub fn set_service_start_type(service_name: &str, start_type: ServiceStartType) 
 pub fn stop_service(service_name: &str) -> Result<()> {
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::Foundation::{
+            GetLastError, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_DOES_NOT_EXIST,
+            ERROR_SERVICE_NOT_ACTIVE,
+        };
         use windows_sys::Win32::System::Services::{
-            CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT,
-            SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS, SERVICE_STATUS, SERVICE_STOP,
+            CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+            SC_MANAGER_CONNECT, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS, SERVICE_STATUS,
+            SERVICE_STOP, SERVICE_STOPPED,
         };
 
         let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
@@ -184,11 +190,42 @@ pub fn stop_service(service_name: &str) -> Result<()> {
         let svc_w = to_wide_null(service_name);
         let svc = OpenServiceW(scm, svc_w.as_ptr(), SERVICE_STOP | SERVICE_QUERY_STATUS);
         if svc.is_null() {
+            let err = GetLastError();
+            CloseServiceHandle(scm);
+            if err == ERROR_SERVICE_DOES_NOT_EXIST {
+                return Ok(());
+            }
+            return Err(Win32Error::Service {
+                service: service_name.to_string(),
+                message: format!("OpenServiceW failed ({err})"),
+            });
+        }
+        let mut status: SERVICE_STATUS = std::mem::zeroed();
+        if QueryServiceStatus(svc, &mut status) != 0 && status.dwCurrentState == SERVICE_STOPPED {
+            CloseServiceHandle(svc);
             CloseServiceHandle(scm);
             return Ok(());
         }
-        let mut status: SERVICE_STATUS = std::mem::zeroed();
-        let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
+        let ctrl_ok = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
+        if ctrl_ok == 0 {
+            let err = GetLastError();
+            if err != ERROR_SERVICE_NOT_ACTIVE && err != ERROR_SERVICE_CANNOT_ACCEPT_CTRL {
+                CloseServiceHandle(svc);
+                CloseServiceHandle(scm);
+                return Err(Win32Error::Service {
+                    service: service_name.to_string(),
+                    message: format!("ControlService(STOP) failed ({err})"),
+                });
+            }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if QueryServiceStatus(svc, &mut status) != 0 && status.dwCurrentState == SERVICE_STOPPED
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
         CloseServiceHandle(svc);
         CloseServiceHandle(scm);
         Ok(())
@@ -203,7 +240,9 @@ pub fn stop_service(service_name: &str) -> Result<()> {
 pub fn start_service(service_name: &str) -> Result<()> {
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::Foundation::{
+            GetLastError, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+        };
         use windows_sys::Win32::System::Services::{
             CloseServiceHandle, OpenSCManagerW, OpenServiceW, StartServiceW, SC_MANAGER_CONNECT,
             SERVICE_START,
@@ -219,12 +258,26 @@ pub fn start_service(service_name: &str) -> Result<()> {
         let svc_w = to_wide_null(service_name);
         let svc = OpenServiceW(scm, svc_w.as_ptr(), SERVICE_START);
         if svc.is_null() {
+            let err = GetLastError();
             CloseServiceHandle(scm);
-            return Ok(());
+            if err == ERROR_SERVICE_DOES_NOT_EXIST {
+                return Ok(());
+            }
+            return Err(Win32Error::Service {
+                service: service_name.to_string(),
+                message: format!("OpenServiceW failed ({err})"),
+            });
         }
-        let _ = StartServiceW(svc, 0, std::ptr::null());
+        let start_ok = StartServiceW(svc, 0, std::ptr::null());
+        let err = GetLastError();
         CloseServiceHandle(svc);
         CloseServiceHandle(scm);
+        if start_ok == 0 && err != ERROR_SERVICE_ALREADY_RUNNING {
+            return Err(Win32Error::Service {
+                service: service_name.to_string(),
+                message: format!("StartServiceW failed ({err})"),
+            });
+        }
         Ok(())
     }
     #[cfg(not(windows))]

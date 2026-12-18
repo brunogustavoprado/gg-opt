@@ -273,7 +273,10 @@ impl Tweak for DeclarativeTweak {
         self.guard.and_then(|g| g(ctx))
     }
 
-    fn detect(&self, _ctx: &SystemContext) -> TweakState {
+    fn detect(&self, ctx: &SystemContext) -> TweakState {
+        if let Some(reason) = self.check_hardware_guard(ctx) {
+            return TweakState::Unsupported(reason);
+        }
         let mut total_checks = 0usize;
         let mut matched = 0usize;
 
@@ -318,7 +321,10 @@ impl Tweak for DeclarativeTweak {
         }
     }
 
-    fn plan_apply(&self, _ctx: &SystemContext) -> Vec<DiffItem> {
+    fn plan_apply(&self, ctx: &SystemContext) -> Vec<DiffItem> {
+        if self.check_hardware_guard(ctx).is_some() {
+            return vec![];
+        }
         let mut items = Vec::new();
         for rule in &self.rules {
             match rule {
@@ -450,7 +456,10 @@ impl Tweak for DeclarativeTweak {
         items
     }
 
-    fn plan_revert(&self, _ctx: &SystemContext) -> Vec<DiffItem> {
+    fn plan_revert(&self, ctx: &SystemContext) -> Vec<DiffItem> {
+        if self.check_hardware_guard(ctx).is_some() {
+            return vec![];
+        }
         let mut items = Vec::new();
         for rule in &self.rules {
             match rule {

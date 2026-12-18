@@ -58,6 +58,7 @@ pub fn poll_hotkey_edge(hotkey: OverlayHotkey, was_down: &mut bool) -> bool {
             return false;
         };
         let is_down = |vk: i32| -> bool { (get_key(vk) as u16 & 0x8000) != 0 };
+        let was_tapped = |vk: i32| -> bool { (get_key(vk) as u16 & 0x8001) != 0 };
 
         const VK_SHIFT: i32 = 0x10;
         const VK_CONTROL: i32 = 0x11;
@@ -68,11 +69,11 @@ pub fn poll_hotkey_edge(hotkey: OverlayHotkey, was_down: &mut bool) -> bool {
         const VK_O: i32 = 0x4F;
 
         let combo_down = match hotkey {
-            OverlayHotkey::ShiftF12 => is_down(VK_SHIFT) && is_down(VK_F12),
-            OverlayHotkey::AltF12 => is_down(VK_MENU) && is_down(VK_F12),
-            OverlayHotkey::F11 => is_down(VK_F11),
-            OverlayHotkey::F10 => is_down(VK_F10),
-            OverlayHotkey::CtrlShiftO => is_down(VK_CONTROL) && is_down(VK_SHIFT) && is_down(VK_O),
+            OverlayHotkey::ShiftF12 => is_down(VK_SHIFT) && was_tapped(VK_F12),
+            OverlayHotkey::AltF12 => is_down(VK_MENU) && was_tapped(VK_F12),
+            OverlayHotkey::F11 => was_tapped(VK_F11),
+            OverlayHotkey::F10 => was_tapped(VK_F10),
+            OverlayHotkey::CtrlShiftO => is_down(VK_CONTROL) && is_down(VK_SHIFT) && was_tapped(VK_O),
         };
         let rising = combo_down && !*was_down;
         *was_down = combo_down;
@@ -95,8 +96,11 @@ pub fn foreground_window_game_with_pid(known_game_exes: &[String]) -> Option<(St
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, GetWindowRect, SM_CXSCREEN, SM_CYSCREEN,
+            GetWindowLongW, GetWindowRect, GWL_STYLE, WS_CAPTION,
         };
 
         let (hwnd, exe_name, pid) = foreground_exe_and_pid()?;
@@ -152,13 +156,27 @@ pub fn foreground_window_game_with_pid(known_game_exes: &[String]) -> Option<(St
             return Some((exe_name, pid));
         }
 
-        // Heuristic: fullscreen exclusive/borderless non-shell app
+        // Heuristic: fullscreen exclusive/borderless non-shell app on its actual monitor
         let mut wr: RECT = std::mem::zeroed();
         if GetWindowRect(hwnd, &mut wr) != 0 {
-            let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
-            let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
-            if (wr.right - wr.left) >= sw - 8 && (wr.bottom - wr.top) >= sh - 8 {
-                return Some((exe_name, pid));
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            if (style & WS_CAPTION) != 0 {
+                return None;
+            }
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0 {
+                let mr = mi.rcMonitor;
+                let mw = (mr.right - mr.left).max(800);
+                let mh = (mr.bottom - mr.top).max(600);
+                if wr.left <= mr.left + 4
+                    && wr.top <= mr.top + 4
+                    && (wr.right - wr.left) >= mw - 8
+                    && (wr.bottom - wr.top) >= mh - 8
+                {
+                    return Some((exe_name, pid));
+                }
             }
         }
         None
@@ -167,6 +185,31 @@ pub fn foreground_window_game_with_pid(known_game_exes: &[String]) -> Option<(St
     {
         let _ = known_game_exes;
         None
+    }
+}
+
+pub fn is_screen_capture_or_lock_foreground() -> bool {
+    #[cfg(windows)]
+    {
+        if let Some((_hwnd, exe_name, _pid)) = foreground_exe_and_pid() {
+            let low = exe_name.to_lowercase();
+            return matches!(
+                low.as_str(),
+                "screenclippinghost.exe"
+                    | "snippingtool.exe"
+                    | "screensketch.exe"
+                    | "lockapp.exe"
+                    | "sharex.exe"
+                    | "lightshot.exe"
+                    | "greenshot.exe"
+                    | "gyazo.exe"
+            );
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
@@ -608,11 +651,15 @@ fn flush_etw_session(sess_handle: u64) {
     unsafe {
         use windows_sys::Win32::System::Diagnostics::Etw::{
             ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_PROPERTIES,
+            WNODE_FLAG_TRACED_GUID,
         };
-        let prop_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 128;
-        let mut buf = vec![0u8; prop_size];
+        let prop_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 512;
+        let words = prop_size.div_ceil(std::mem::size_of::<u64>());
+        let mut buf = vec![0u64; words];
         let props = &mut *(buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
-        props.Wnode.BufferSize = prop_size as u32;
+        props.Wnode.BufferSize = (words * std::mem::size_of::<u64>()) as u32;
+        props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
         let _ = ControlTraceW(
             CONTROLTRACE_HANDLE { Value: sess_handle },
             std::ptr::null(),
@@ -718,8 +765,29 @@ fn run_dxgi_etw_consumer(
         props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
 
         let mut sess_handle = CONTROLTRACE_HANDLE { Value: 0 };
-        let rc = StartTraceW(&mut sess_handle, name_w.as_ptr(), props);
-        if rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS {
+        let mut rc = StartTraceW(&mut sess_handle, name_w.as_ptr(), props);
+        if rc == ERROR_ALREADY_EXISTS {
+            let _ = ControlTraceW(
+                CONTROLTRACE_HANDLE { Value: 0 },
+                name_w.as_ptr(),
+                props,
+                EVENT_TRACE_CONTROL_STOP,
+            );
+            std::ptr::write_bytes(prop_buf.as_mut_ptr(), 0, prop_size);
+            let props_reset = &mut *(prop_buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
+            props_reset.Wnode.BufferSize = prop_size as u32;
+            props_reset.Wnode.ClientContext = 1;
+            props_reset.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+            props_reset.BufferSize = 8;
+            props_reset.MinimumBuffers = 2;
+            props_reset.MaximumBuffers = 16;
+            props_reset.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+            props_reset.FlushTimer = 1;
+            props_reset.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+            sess_handle = CONTROLTRACE_HANDLE { Value: 0 };
+            rc = StartTraceW(&mut sess_handle, name_w.as_ptr(), props_reset);
+        }
+        if rc != ERROR_SUCCESS || sess_handle.Value == 0 {
             return;
         }
         etw_state
@@ -822,12 +890,20 @@ fn run_fps_loop(
         let mut cached_metrics: (f32, f32, f32, FpsSource) =
             (0.0, 0.0, 0.0, FpsSource::DwmCompositor);
         let mut prev_pid = 0u32;
+        let mut pid_bound_at = Instant::now();
+        let mut etw_seen_for_pid = false;
 
         while !stop_bg.load(Ordering::Relaxed) {
             let pid = target_pid.load(Ordering::Relaxed);
             etw_state.target_pid.store(pid, Ordering::Relaxed);
             if pid != prev_pid {
                 prev_pid = pid;
+                pid_bound_at = Instant::now();
+                etw_seen_for_pid = false;
+                prev_c_refresh = 0;
+                prev_vblank_qpc = 0;
+                dwm_deltas.clear();
+                last_dwm_present = Instant::now();
                 cached_metrics = (0.0, 0.0, 0.0, FpsSource::DxgiEtw);
                 last_metrics_tick = Instant::now() - Duration::from_millis(300);
             }
@@ -843,8 +919,11 @@ fn run_fps_loop(
                 }
             }
 
-            // DWM composition fallback ONLY when ETW is inactive or no foreground PID is bound
-            if (!etw_active || pid == 0) && get_timing.is_some() {
+            let etw_fallback_to_dwm =
+                pid != 0 && etw_active && !etw_seen_for_pid && pid_bound_at.elapsed() >= Duration::from_millis(1500);
+
+            // DWM composition fallback when ETW is inactive, no PID is bound, or OpenGL/launcher PID produces no ETW frames
+            if (!etw_active || pid == 0 || etw_fallback_to_dwm) && get_timing.is_some() {
                 if let Some(timing_fn) = get_timing {
                     let mut info: DwmTimingInfo = std::mem::zeroed();
                     info.cb_size = std::mem::size_of::<DwmTimingInfo>() as u32;
@@ -920,6 +999,7 @@ fn run_fps_loop(
                         };
 
                         if let Some((stream, last_seq)) = chosen {
+                            etw_seen_for_pid = true;
                             let avail = (stream.seq.wrapping_sub(*last_seq) as usize)
                                 .min(stream.deltas.len());
                             if avail > 0 {
@@ -983,8 +1063,13 @@ fn run_fps_loop(
                                 }
                                 cached_metrics = (fps, low1, avg_ms, active_source);
                             }
-                        } else if due_metrics {
+                        } else if due_metrics && !etw_fallback_to_dwm {
                             cached_metrics = (0.0, 0.0, 0.0, active_source);
+                        } else if due_metrics && etw_fallback_to_dwm {
+                            let slice: Vec<f32> = dwm_deltas.iter().copied().collect();
+                            let stall_ms = last_dwm_present.elapsed().as_secs_f32() * 1000.0;
+                            let (f, l1, cm) = compute_fps_with_stall_decay(&slice, stall_ms);
+                            cached_metrics = (f, l1, cm, FpsSource::DwmCompositor);
                         }
                     }
                 } else if due_metrics {
@@ -999,7 +1084,7 @@ fn run_fps_loop(
                     g.fps_1pct_low = cached_metrics.1;
                     g.frametime_ms = cached_metrics.2;
                     g.source = cached_metrics.3;
-                    if pid != 0 && etw_active {
+                    if pid != 0 && etw_active && !etw_fallback_to_dwm {
                         if let Some(ms) = graph_bucket_sample {
                             if g.history_ms.len() >= 96 {
                                 g.history_ms.pop_front();

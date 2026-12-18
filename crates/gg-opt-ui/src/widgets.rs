@@ -162,7 +162,27 @@ pub fn sidebar_nav_item(
             icon_col,
         );
 
-        ui.painter().text(
+        let (label_max_x, badge_layout) = if let Some(btxt) = badge_text {
+            let b_galley = ui.painter().layout_no_wrap(
+                btxt.to_string(),
+                FontId::proportional(10.5),
+                if active { TEXT_PRIMARY } else { TEXT_MUTED },
+            );
+            let pill_w = (b_galley.size().x + 12.0).max(24.0);
+            let pill_rect = Rect::from_min_max(
+                Pos2::new(rect.right() - 8.0 - pill_w, rect.center().y - 9.5),
+                Pos2::new(rect.right() - 8.0, rect.center().y + 9.5),
+            );
+            (pill_rect.left() - 6.0, Some((pill_rect, b_galley)))
+        } else {
+            (rect.right() - 8.0, None)
+        };
+
+        let label_clip = Rect::from_min_max(
+            Pos2::new(rect.left() + 34.0, rect.top()),
+            Pos2::new(label_max_x.max(rect.left() + 40.0), rect.bottom()),
+        );
+        ui.painter().with_clip_rect(label_clip).text(
             Pos2::new(rect.left() + 36.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
@@ -170,11 +190,7 @@ pub fn sidebar_nav_item(
             text_col,
         );
 
-        if let Some(btxt) = badge_text {
-            let pill_rect = Rect::from_center_size(
-                Pos2::new(rect.right() - 22.0, rect.center().y),
-                Vec2::new(30.0, 19.0),
-            );
+        if let Some((pill_rect, b_galley)) = badge_layout {
             ui.painter().rect_filled(
                 pill_rect,
                 Rounding::same(99.0),
@@ -189,13 +205,11 @@ pub fn sidebar_nav_item(
                     BG_SURFACE_ALT
                 },
             );
-            ui.painter().text(
-                pill_rect.center(),
-                Align2::CENTER_CENTER,
-                btxt,
-                FontId::proportional(10.5),
-                if active { TEXT_PRIMARY } else { TEXT_MUTED },
+            let b_pos = Pos2::new(
+                pill_rect.center().x - b_galley.size().x * 0.5,
+                pill_rect.center().y - b_galley.size().y * 0.5,
             );
+            ui.painter().galley(b_pos, b_galley, TEXT_PRIMARY);
         }
     }
 
@@ -1429,21 +1443,10 @@ pub fn fan_curve_editor(
         FanControlMode::AutoDriver | FanControlMode::CustomCurve => {
             let mut pts = Vec::with_capacity(curve.points.len() + 2);
             if let Some(first) = curve.points.first() {
-                let first_y = curve.evaluate_raw(min_t) as f32;
-                pts.push(to_screen(min_t, first_y));
-                let _ = first;
+                pts.push(to_screen(min_t, first.fan_pct));
             }
             for pt in &curve.points {
-                let y = if let Some(zero_below) = curve.zero_rpm_below_c {
-                    if pt.temp_c < zero_below {
-                        0.0_f32
-                    } else {
-                        pt.fan_pct
-                    }
-                } else {
-                    pt.fan_pct
-                };
-                pts.push(to_screen(pt.temp_c, y));
+                pts.push(to_screen(pt.temp_c, pt.fan_pct));
             }
             if let Some(last) = curve.points.last() {
                 pts.push(to_screen(max_t, last.fan_pct));
@@ -1451,6 +1454,25 @@ pub fn fan_curve_editor(
             pts
         }
     };
+
+    if curve.mode == FanControlMode::CustomCurve {
+        if let Some(zero_below) = curve.zero_rpm_below_c {
+            let zx = to_screen(zero_below.clamp(min_t, max_t), 0.0).x;
+            let zero_rect = Rect::from_min_max(plot.min, Pos2::new(zx, plot.bottom()));
+            painter.rect_filled(
+                zero_rect,
+                Rounding::ZERO,
+                Color32::from_rgba_unmultiplied(STATUS_WARN.r(), STATUS_WARN.g(), STATUS_WARN.b(), 14),
+            );
+            painter.line_segment(
+                [Pos2::new(zx, plot.top()), Pos2::new(zx, plot.bottom())],
+                Stroke::new(
+                    1.2_f32,
+                    Color32::from_rgba_unmultiplied(STATUS_WARN.r(), STATUS_WARN.g(), STATUS_WARN.b(), 140),
+                ),
+            );
+        }
+    }
 
     // Vertical gradient mesh fill under curve
     if curve_pts.len() >= 2 {

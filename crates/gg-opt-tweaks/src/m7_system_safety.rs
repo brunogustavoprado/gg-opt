@@ -19,7 +19,8 @@ const EXTREME_ONLY: &[ProfileTier] = &[ProfileTier::Extreme];
 const WU_POLICY_PATH: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
 const WU_AU_POLICY_PATH: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU";
 const DO_POLICY_PATH: &str = r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization";
-const DRIVER_SEARCHING_POLICY_PATH: &str = r"SOFTWARE\Policies\Microsoft\Windows\DriverSearching";
+const DRIVER_SEARCHING_POLICY_PATH: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching";
 const SR_STATE_PATH: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
 const SR_POLICY_PATH: &str = r"SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore";
 
@@ -439,11 +440,12 @@ impl Tweak for PreflightDriverGuardTweak {
             DiffItem {
                 target: format!(r"HKLM\{DRIVER_SEARCHING_POLICY_PATH}\SearchOrderConfig"),
                 before: current_search_order,
-                after: "<deleted>".into(),
-                op: TweakOp::RegDeleteValue {
+                after: RegValue::Dword(1).to_string(),
+                op: TweakOp::RegSet {
                     hive: RegHive::Hklm,
                     path: DRIVER_SEARCHING_POLICY_PATH.to_string(),
                     name: "SearchOrderConfig".to_string(),
+                    value: RegValue::Dword(1),
                 },
             },
             DiffItem {
@@ -544,6 +546,12 @@ mod tests {
 
         let revert_items = preflight.plan_revert(&ctx);
         assert_eq!(revert_items.len(), 2);
-        assert!(matches!(revert_items[0].op, TweakOp::RegDeleteValue { .. }));
+        assert!(matches!(
+            revert_items[0].op,
+            TweakOp::RegSet {
+                value: RegValue::Dword(1),
+                ..
+            }
+        ));
     }
 }

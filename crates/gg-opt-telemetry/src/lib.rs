@@ -242,10 +242,13 @@ impl TelemetryService {
             let mut prev_idle = 0u64;
             let mut prev_kernel = 0u64;
             let mut prev_user = 0u64;
-            let mut last_islc = Instant::now() - Duration::from_secs(60);
+            let mut last_islc: Option<Instant> = None;
             let mut timer_locked = false;
             let mut game_timer_active = false;
             let mut prev_boost_game: Option<String> = None;
+            let mut pre_game_fan_curve: Option<FanCurveConfig> = None;
+            let mut pre_game_fan_enabled: Option<bool> = None;
+            let mut pre_game_oc_gpu_idx: Option<u32> = None;
             let mut last_fan_temp = 0.0_f32;
             let mut last_fan_eval_pct = u32::MAX;
             let mut last_sent_fan_pct = u32::MAX;
@@ -293,11 +296,18 @@ impl TelemetryService {
                             boost_inc = 1;
                             if ctrl_bg.auto_game_oc_enabled.load(Ordering::Relaxed) {
                                 if let Some(prof) = ctrl_bg.get_auto_game_oc_profile() {
+                                    let saved_curve = ctrl_bg.get_gpu_fan_curve();
+                                    let saved_enabled = ctrl_bg.gpu_fan_daemon_enabled.load(Ordering::Relaxed);
                                     if gpu_bg.apply_profile(gpu_idx, &prof).is_ok() {
+                                        pre_game_fan_curve = Some(saved_curve);
+                                        pre_game_fan_enabled = Some(saved_enabled);
+                                        pre_game_oc_gpu_idx = Some(gpu_idx);
                                         ctrl_bg.stock_restore_needed.store(true, Ordering::Relaxed);
                                         ctrl_bg.set_gpu_fan_curve(prof.fan_curve);
                                         ctrl_bg.gpu_fan_daemon_enabled.store(true, Ordering::Relaxed);
                                         last_sent_fan_pct = u32::MAX;
+                                        last_fan_eval_pct = u32::MAX;
+                                        last_fan_temp = 0.0;
                                     }
                                 }
                             }
@@ -311,9 +321,20 @@ impl TelemetryService {
                             game_timer_active = false;
                         }
                         if ctrl_bg.stock_restore_needed.swap(false, Ordering::Relaxed) {
-                            let _ = gpu_bg.reset_stock(gpu_idx);
+                            let restore_idx = pre_game_oc_gpu_idx.take().unwrap_or(gpu_idx);
+                            let _ = gpu_bg.reset_stock(restore_idx);
+                            if let Some(prev_curve) = pre_game_fan_curve.take() {
+                                ctrl_bg.set_gpu_fan_curve(prev_curve);
+                            }
+                            if let Some(prev_enabled) = pre_game_fan_enabled.take() {
+                                ctrl_bg.gpu_fan_daemon_enabled.store(prev_enabled, Ordering::Relaxed);
+                            } else {
+                                ctrl_bg.gpu_fan_daemon_enabled.store(false, Ordering::Relaxed);
+                            }
                             last_sent_fan_pct = u32::MAX;
                             last_sent_fan_mode = None;
+                            last_fan_eval_pct = u32::MAX;
+                            last_fan_temp = 0.0;
                         }
                         prev_boost_game = None;
                     }
@@ -325,9 +346,20 @@ impl TelemetryService {
                         game_timer_active = false;
                     }
                     if ctrl_bg.stock_restore_needed.swap(false, Ordering::Relaxed) {
-                        let _ = gpu_bg.reset_stock(gpu_idx);
+                        let restore_idx = pre_game_oc_gpu_idx.take().unwrap_or(gpu_idx);
+                        let _ = gpu_bg.reset_stock(restore_idx);
+                        if let Some(prev_curve) = pre_game_fan_curve.take() {
+                            ctrl_bg.set_gpu_fan_curve(prev_curve);
+                        }
+                        if let Some(prev_enabled) = pre_game_fan_enabled.take() {
+                            ctrl_bg.gpu_fan_daemon_enabled.store(prev_enabled, Ordering::Relaxed);
+                        } else {
+                            ctrl_bg.gpu_fan_daemon_enabled.store(false, Ordering::Relaxed);
+                        }
                         last_sent_fan_pct = u32::MAX;
                         last_sent_fan_mode = None;
+                        last_fan_eval_pct = u32::MAX;
+                        last_fan_temp = 0.0;
                     }
                     prev_boost_game = None;
                 }
@@ -343,6 +375,8 @@ impl TelemetryService {
                                     let _ = gpu_bg.apply_fan_target(gpu_idx, FanControlMode::AutoDriver, 0);
                                     last_sent_fan_mode = Some(FanControlMode::AutoDriver);
                                     last_sent_fan_pct = u32::MAX;
+                                    last_fan_eval_pct = u32::MAX;
+                                    last_fan_temp = 0.0;
                                 }
                             }
                             FanControlMode::CustomCurve | FanControlMode::FixedManual => {
@@ -367,6 +401,8 @@ impl TelemetryService {
                 } else {
                     last_sent_fan_mode = None;
                     last_sent_fan_pct = u32::MAX;
+                    last_fan_eval_pct = u32::MAX;
+                    last_fan_temp = 0.0;
                 }
 
                 // Timer resolution lock daemon
@@ -387,14 +423,16 @@ impl TelemetryService {
 
                 let mut islc_inc = 0u64;
                 if ctrl_bg.islc_enabled.load(Ordering::Relaxed)
-                    && last_islc.elapsed() >= Duration::from_secs(5)
+                    && last_islc
+                        .map(|t| t.elapsed() >= Duration::from_secs(5))
+                        .unwrap_or(true)
                 {
                     let thresh = ctrl_bg.islc_free_threshold_mb.load(Ordering::Relaxed) as u64;
                     if ram_avail_mb < thresh
                         && purge_memory_list(MemoryCleanCommand::PurgeStandbyList).is_ok()
                     {
                         islc_inc = 1;
-                        last_islc = Instant::now();
+                        last_islc = Some(Instant::now());
                     }
                 }
 

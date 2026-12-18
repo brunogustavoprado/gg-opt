@@ -170,7 +170,7 @@ fn parse_powercfg_ac_index(output: &str) -> Option<u32> {
 }
 
 fn query_power_setting_ac(sub_guid: &str, setting_guid: &str) -> Option<u32> {
-    let output = run_hidden("powercfg.exe", &["/q", "SCHEME_CURRENT", sub_guid, setting_guid]).ok()?;
+    let output = run_hidden("powercfg.exe", &["/qh", "SCHEME_CURRENT", sub_guid, setting_guid]).ok()?;
     parse_powercfg_ac_index(&output)
 }
 

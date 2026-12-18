@@ -19,9 +19,7 @@ use gg_opt_win32::display_edid::{
     build_edid_override_block, calculate_cvt_rb2, calculate_qft_lvt, clear_edid_override,
     hot_restart_gpu_driver, patch_edid_vrr_range, read_active_monitors_edid, write_edid_override,
 };
-use gg_opt_win32::exterminator::{
-    exterminate_target, is_ifeo_blocked, restore_target, ExterminateSafety,
-};
+use gg_opt_win32::exterminator::{exterminate_target, restore_target, ExterminateSafety};
 use gg_opt_win32::gpu_tuner::{
     FanControlMode, FanCurveConfig, GpuBackend, GpuCapabilities, GpuOcProfile, GpuProfilesStore,
 };
@@ -95,7 +93,10 @@ impl GgOptApp {
             ProcSortBy::NameAsc => list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
         }
 
-        let max_ram = list.first().map(|p| p.working_set_mb).unwrap_or(512.0).max(64.0);
+        let max_ram = list
+            .iter()
+            .map(|p| p.working_set_mb)
+            .fold(64.0_f64, f64::max);
         let logical_cores = self.sys.cpu_logical_cores.min(64).max(1);
         let all_mask: usize = if logical_cores >= usize::BITS as usize {
             usize::MAX
@@ -650,7 +651,7 @@ impl GgOptApp {
                         ui.label("Mín (Hz):");
                         ui.add(egui::DragValue::new(&mut self.vrr_min_hz).range(20..=120));
                         ui.label("Máx (Hz):");
-                        ui.add(egui::DragValue::new(&mut self.vrr_max_hz).range(48..=540));
+                        ui.add(egui::DragValue::new(&mut self.vrr_max_hz).range(48..=255));
                     });
                     ui.add_space(6.0);
                     if primary_button(ui, "Gravar Faixa VRR (Watchdog 15s)").clicked() {
@@ -995,7 +996,7 @@ impl GgOptApp {
         let blocked_count = self
             .exterminator_targets
             .iter()
-            .filter(|t| is_ifeo_blocked(t.exe_name))
+            .filter(|t| self.ifeo_blocked_exes.contains(&t.exe_name.to_lowercase()))
             .count();
         let blocked_pct = if self.exterminator_targets.is_empty() {
             0.0_f32
@@ -1030,7 +1031,7 @@ impl GgOptApp {
         ScrollArea::vertical().show(ui, |ui| {
             for t in &targets {
                 let running = self.running_exe_names.contains(&t.exe_name.to_lowercase());
-                let blocked = is_ifeo_blocked(t.exe_name);
+                let blocked = self.ifeo_blocked_exes.contains(&t.exe_name.to_lowercase());
                 let s_col = match t.safety {
                     ExterminateSafety::Safe => STATUS_OK,
                     ExterminateSafety::Advanced => STATUS_WARN,
@@ -1166,11 +1167,9 @@ impl GgOptApp {
                         return None;
                     }
                 }
-                Some((
-                    m,
-                    t.check_hardware_guard(&self.sys),
-                    t.plan_apply(&self.sys),
-                ))
+                let guard = t.check_hardware_guard(&self.sys);
+                let diffs = self.cached_diffs.get(m.id).cloned().unwrap_or_default();
+                Some((m, guard, diffs))
             })
             .collect();
 
@@ -1821,23 +1820,40 @@ impl GgOptApp {
                         FanControlMode::FixedManual => {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Velocidade Fixa:").size(12.0).color(TEXT_SECONDARY));
-                                ui.add(
-                                    egui::Slider::new(&mut self.gpu_draft.fan_curve.fixed_pct, 0..=100)
-                                        .suffix("%"),
-                                );
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut self.gpu_draft.fan_curve.fixed_pct, 0..=100)
+                                            .suffix("%"),
+                                    )
+                                    .changed()
+                                {
+                                    self.telemetry
+                                        .controls
+                                        .set_gpu_fan_curve(self.gpu_draft.fan_curve.clone());
+                                }
                             });
                         }
                         FanControlMode::CustomCurve => {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new("Histerese:").size(12.0).color(TEXT_SECONDARY));
-                                ui.add(
-                                    egui::Slider::new(&mut self.gpu_draft.fan_curve.hysteresis_c, 1.0..=8.0)
-                                        .suffix("°C"),
-                                );
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut self.gpu_draft.fan_curve.hysteresis_c, 1.0..=8.0)
+                                            .suffix("°C"),
+                                    )
+                                    .changed()
+                                {
+                                    self.telemetry
+                                        .controls
+                                        .set_gpu_fan_curve(self.gpu_draft.fan_curve.clone());
+                                }
                                 let mut zero_on = self.gpu_draft.fan_curve.zero_rpm_below_c.is_some();
                                 if pill_toggle(ui, &mut zero_on).changed() {
                                     self.gpu_draft.fan_curve.zero_rpm_below_c =
                                         if zero_on { Some(45.0) } else { None };
+                                    self.telemetry
+                                        .controls
+                                        .set_gpu_fan_curve(self.gpu_draft.fan_curve.clone());
                                 }
                                 ui.label(RichText::new("Zero-RPM (<45°C)").size(11.5).color(TEXT_SECONDARY));
                             });

@@ -119,11 +119,34 @@ pub fn build_edid_override_block(base_edid: &[u8], timing: &CvtTiming) -> Result
             "Base EDID must be at least 128 bytes".into(),
         ));
     }
+    let raw_pclk = (timing.pixel_clock_mhz * 100.0).round();
+    if !raw_pclk.is_finite() || raw_pclk < 1.0 || raw_pclk > 65535.0 {
+        return Err(Win32Error::InvalidInput(format!(
+            "Pixel clock {:.2} MHz fora do limite EDID 1.4 DTD (0.01..=655.35 MHz)",
+            timing.pixel_clock_mhz
+        )));
+    }
+    if timing.width == 0
+        || timing.width > 4095
+        || timing.height == 0
+        || timing.height > 4095
+        || timing.h_blank == 0
+        || timing.h_blank > 4095
+        || timing.v_blank == 0
+        || timing.v_blank > 4095
+        || timing.h_front_porch > 1023
+        || timing.h_sync > 1023
+        || timing.v_front_porch > 63
+        || timing.v_sync > 63
+    {
+        return Err(Win32Error::InvalidInput(
+            "Parâmetros de timing fora dos limites de 12/10/6 bits do descritor EDID DTD".into(),
+        ));
+    }
     let mut block = [0u8; 128];
     block.copy_from_slice(&base_edid[..128]);
 
-    // Pixel clock in 10 kHz units (capped at 655.35 MHz for standard 18-byte EDID DTD)
-    let pclk_10khz = ((timing.pixel_clock_mhz * 100.0).round() as u32).min(0xFFFF) as u16;
+    let pclk_10khz = raw_pclk as u16;
     let mut dtd = [0u8; 18];
     dtd[0..2].copy_from_slice(&pclk_10khz.to_le_bytes());
 
@@ -226,6 +249,8 @@ pub fn patch_edid_vrr_range(base_edid: &[u8], min_hz: u8, max_hz: u8) -> Result<
     let mut patched = false;
     for slot in [54usize, 72, 90, 108] {
         if block[slot..slot + 4] == [0x00, 0x00, 0x00, 0xFD] {
+            // Clear vertical rate +255 Hz offset bits (bits 1:0 of byte 4)
+            block[slot + 4] &= !0x03;
             block[slot + 5] = min_hz;
             block[slot + 6] = max_hz;
             patched = true;
@@ -340,6 +365,7 @@ pub fn hot_restart_gpu_driver() -> Result<usize> {
             if SetupDiEnumDeviceInfo(dev_info, idx, &mut dev_data) == 0 {
                 break;
             }
+            let mut adapter_ok = true;
             for state in [DICS_DISABLE, DICS_ENABLE] {
                 let mut params = SP_PROPCHANGE_PARAMS {
                     ClassInstallHeader: SP_CLASSINSTALL_HEADER {
@@ -355,22 +381,33 @@ pub fn hot_restart_gpu_driver() -> Result<usize> {
                     &mut dev_data,
                     &mut params.ClassInstallHeader,
                     std::mem::size_of::<SP_PROPCHANGE_PARAMS>() as u32,
-                ) != 0
+                ) == 0
                 {
-                    let _ = SetupDiCallClassInstaller(
-                        DIF_PROPERTYCHANGE,
-                        dev_info,
-                        &mut dev_data,
-                    );
+                    adapter_ok = false;
+                } else if SetupDiCallClassInstaller(
+                    DIF_PROPERTYCHANGE,
+                    dev_info,
+                    &mut dev_data,
+                ) == 0
+                {
+                    adapter_ok = false;
                 }
                 if state == DICS_DISABLE {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                 }
             }
-            restarted += 1;
+            if adapter_ok {
+                restarted += 1;
+            }
             idx += 1;
         }
         SetupDiDestroyDeviceInfoList(dev_info);
+        if restarted == 0 {
+            return Err(Win32Error::Api {
+                api: "SetupDiCallClassInstaller(DIF_PROPERTYCHANGE)".into(),
+                code: GetLastError(),
+            });
+        }
         Ok(restarted)
     }
     #[cfg(not(windows))]

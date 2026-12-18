@@ -271,6 +271,12 @@ impl Tweak for NicAdvancedTunerTweak {
     fn plan_apply(&self, _ctx: &SystemContext) -> Vec<DiffItem> {
         let mut items = Vec::new();
 
+        for (path, desc) in Self::physical_nic_subkeys() {
+            let mut item = reg_set_diff(RegHive::Hklm, &path, "PnPCapabilities", RegValue::Dword(0x18));
+            item.target = format!(r"{} ({desc})", item.target);
+            items.push(item);
+        }
+
         let apply_script = concat!(
             "$adapters = Get-NetAdapter -Physical -ErrorAction SilentlyContinue; ",
             "foreach ($a in $adapters) { ",
@@ -291,22 +297,23 @@ impl Tweak for NicAdvancedTunerTweak {
             "Tune physical NIC advanced properties & disable power saving",
         ));
 
-        for (path, desc) in Self::physical_nic_subkeys() {
-            let mut item = reg_set_diff(RegHive::Hklm, &path, "PnPCapabilities", RegValue::Dword(0x18));
-            item.target = format!(r"{} ({desc})", item.target);
-            items.push(item);
-        }
-
         items
     }
 
     fn plan_revert(&self, _ctx: &SystemContext) -> Vec<DiffItem> {
         let mut items = Vec::new();
 
+        for (path, desc) in Self::physical_nic_subkeys() {
+            let mut item = reg_set_diff(RegHive::Hklm, &path, "PnPCapabilities", RegValue::Dword(0));
+            item.target = format!(r"{} ({desc})", item.target);
+            items.push(item);
+        }
+
         let revert_script = concat!(
             "$adapters = Get-NetAdapter -Physical -ErrorAction SilentlyContinue; ",
             "foreach ($a in $adapters) { ",
             "Reset-NetAdapterAdvancedProperty -Name $a.Name -RegistryKeyword '*EEE','*FlowControl','*InterruptModeration','*RSS' -NoRestart -ErrorAction SilentlyContinue; ",
+            "Set-NetAdapterPowerManagement -Name $a.Name -WakeOnMagicPacket Enabled -WakeOnPattern Enabled -NoRestart -ErrorAction SilentlyContinue; ",
             "Restart-NetAdapter -Name $a.Name -Confirm:$false -ErrorAction SilentlyContinue ",
             "}"
         );
@@ -314,16 +321,10 @@ impl Tweak for NicAdvancedTunerTweak {
         items.push(ps_diff(
             "Physical NIC Advanced Properties",
             "Low-latency tuned",
-            "Reset *EEE, *FlowControl, *InterruptModeration, *RSS to INF defaults",
+            "Reset *EEE, *FlowControl, *InterruptModeration, *RSS & wake power settings",
             revert_script,
             "Restore physical NIC advanced properties",
         ));
-
-        for (path, desc) in Self::physical_nic_subkeys() {
-            let mut item = reg_set_diff(RegHive::Hklm, &path, "PnPCapabilities", RegValue::Dword(0));
-            item.target = format!(r"{} ({desc})", item.target);
-            items.push(item);
-        }
 
         items
     }
@@ -454,17 +455,34 @@ impl DnsDohSwitcherTweak {
                 any_cf_fallback = true;
             }
 
-            let dhcp_ip = match registry::read_value(RegHive::Hklm, &full_path, "DhcpIPAddress") {
-                Ok(Some(RegValue::Sz(s))) => s,
-                _ => String::new(),
-            };
-            let static_ip = match registry::read_value(RegHive::Hklm, &full_path, "IPAddress") {
-                Ok(Some(RegValue::Sz(s))) => s,
-                _ => String::new(),
+            let has_valid_ip = |val: Option<RegValue>| match val {
+                Some(RegValue::Sz(s) | RegValue::ExpandSz(s)) => {
+                    let t = s.trim();
+                    !t.is_empty() && t != "0.0.0.0"
+                }
+                Some(RegValue::MultiSz(list)) => list.iter().any(|s| {
+                    let t = s.trim();
+                    !t.is_empty() && t != "0.0.0.0"
+                }),
+                Some(RegValue::Binary(bytes)) => {
+                    let units: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect();
+                    String::from_utf16_lossy(&units).split('\0').any(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && t != "0.0.0.0"
+                    })
+                }
+                _ => false,
             };
 
-            let is_active = (!dhcp_ip.trim().is_empty() && dhcp_ip.trim() != "0.0.0.0")
-                || (!static_ip.trim().is_empty() && static_ip.trim() != "0.0.0.0");
+            let dhcp_active =
+                has_valid_ip(registry::read_value(RegHive::Hklm, &full_path, "DhcpIPAddress").ok().flatten());
+            let static_active =
+                has_valid_ip(registry::read_value(RegHive::Hklm, &full_path, "IPAddress").ok().flatten());
+
+            let is_active = dhcp_active || static_active;
 
             if is_active {
                 active_count += 1;

@@ -562,6 +562,11 @@ impl GgOptApp {
     }
 
     fn launch_with_boost(&mut self, game: &DetectedGame) {
+        if let Err(e) = launch_game(game) {
+            self.action_logs
+                .push(format!("Erro ao iniciar {}: {e}", game.title));
+            return;
+        }
         let _ = purge_memory_list(MemoryCleanCommand::PurgeStandbyList);
         let _ = set_timer_resolution(5000, true);
         self.telemetry
@@ -574,6 +579,7 @@ impl GgOptApp {
                 wl.push(exe.clone());
                 self.watchlist_input = wl.join(", ");
                 self.telemetry.controls.set_watchlist(wl);
+                let _ = self.telemetry.controls.export_config().save();
             }
         }
         if self.gpu_profiles.auto_game_oc_enabled {
@@ -587,16 +593,11 @@ impl GgOptApp {
                 let _ = self.gpu_engine.apply_profile(gpu_idx, &prof);
             }
         }
-        match launch_game(game) {
-            Ok(()) => self.action_logs.push(format!(
-                "Iniciado com Game Boost: {} ({})",
-                game.title,
-                game.platform.label()
-            )),
-            Err(e) => self
-                .action_logs
-                .push(format!("Erro ao iniciar {}: {e}", game.title)),
-        }
+        self.action_logs.push(format!(
+            "Iniciado com Game Boost: {} ({})",
+            game.title,
+            game.platform.label()
+        ));
     }
 
     fn render_gaming_overlay_studio(&mut self, ui: &mut Ui) {

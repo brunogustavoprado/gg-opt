@@ -407,7 +407,22 @@ fn render_active_alert_strip(
                     if subtle_button(ui, "Dispensar").clicked() {
                         shield.dismiss_alert(&alert.id);
                     }
-                    if let Some(fid) = &matching_finding_id {
+                    if alert.is_ransomware_canary {
+                        if let Some(pid) = alert.pid {
+                            if danger_button(ui, &format!("Matar PID {pid}")).clicked() {
+                                match shield.kill_pid(pid) {
+                                    Ok(()) => {
+                                        shield.dismiss_alert(&alert.id);
+                                        ui_state.action_feedback =
+                                            Some((true, format!("Processo PID {pid} encerrado.")));
+                                    }
+                                    Err(e) => {
+                                        ui_state.action_feedback = Some((false, e));
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(fid) = &matching_finding_id {
                         if danger_button(ui, "Quarentenar").clicked() {
                             match shield.quarantine_threat(fid) {
                                 Ok(entry) => {

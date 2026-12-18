@@ -104,9 +104,14 @@ pub fn format_bytes(bytes: u64) -> String {
 
 fn resolve_env_var(name: &str) -> Option<String> {
     if let Ok(val) = std::env::var(name) {
-        let trimmed = val.trim().trim_end_matches(['\\', '/']);
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+        let trimmed = val.trim();
+        let normalized = if trimmed.len() > 3 {
+            trimmed.trim_end_matches(['\\', '/'])
+        } else {
+            trimmed
+        };
+        if !normalized.is_empty() {
+            return Some(normalized.to_string());
         }
     }
     if name.eq_ignore_ascii_case("SystemRoot") {
@@ -149,11 +154,44 @@ fn resolve_category_paths(spec: &CategorySpec) -> Vec<String> {
         .collect()
 }
 
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn is_unsafe_clean_root(root: &Path) -> bool {
+    if root.parent().is_none() {
+        return true;
+    }
+    let norm = root.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    if norm.len() <= 3 || matches!(norm.as_str(), r"c:\windows" | r"c:\users" | r"c:\program files" | r"c:\program files (x86)") {
+        return true;
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let prof_norm = profile.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        if !prof_norm.is_empty() && norm == prof_norm {
+            return true;
+        }
+    }
+    false
+}
+
 fn dir_stats(root: &Path) -> (u64, usize) {
+    if is_unsafe_clean_root(root) {
+        return (0, 0);
+    }
     let Ok(root_meta) = fs::symlink_metadata(root) else {
         return (0, 0);
     };
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+    if is_reparse_point(&root_meta) || !root_meta.is_dir() {
         return (0, 0);
     }
 
@@ -166,18 +204,16 @@ fn dir_stats(root: &Path) -> (u64, usize) {
             continue;
         };
         for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if ft.is_symlink() {
+            if is_reparse_point(&meta) {
                 continue;
             }
-            if ft.is_dir() {
+            if meta.is_dir() {
                 stack.push(entry.path());
-            } else if ft.is_file() {
-                if let Ok(meta) = entry.metadata() {
-                    total_bytes = total_bytes.saturating_add(meta.len());
-                }
+            } else if meta.is_file() {
+                total_bytes = total_bytes.saturating_add(meta.len());
                 total_files = total_files.saturating_add(1);
             }
         }
@@ -221,18 +257,18 @@ fn clean_dir_recursive(dir: &Path, depth: usize, result: &mut CleanResult) {
     };
 
     for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if ft.is_symlink() {
+        if is_reparse_point(&meta) {
             continue;
         }
-        let path = entry.path();
-        if ft.is_dir() {
+        if meta.is_dir() {
             clean_dir_recursive(&path, depth + 1, result);
             let _ = fs::remove_dir(&path);
-        } else if ft.is_file() {
-            let file_size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        } else if meta.is_file() {
+            let file_size = meta.len();
             match fs::remove_file(&path) {
                 Ok(()) => {
                     result.freed_bytes = result.freed_bytes.saturating_add(file_size);
@@ -247,10 +283,13 @@ fn clean_dir_recursive(dir: &Path, depth: usize, result: &mut CleanResult) {
 }
 
 fn clean_root_directory(root: &Path, result: &mut CleanResult) {
+    if is_unsafe_clean_root(root) {
+        return;
+    }
     let Ok(meta) = fs::symlink_metadata(root) else {
         return;
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if is_reparse_point(&meta) || !meta.is_dir() {
         return;
     }
     clean_dir_recursive(root, 0, result);

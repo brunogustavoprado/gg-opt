@@ -35,7 +35,7 @@ const PACKER_SECTION_NAMES: &[&str] = &[".upx", "upx0", "upx1", ".aspack", ".vmp
 // Pure-Rust SHA-256 (FIPS 180-4)
 // ============================================================================
 
-struct Sha256 {
+pub(crate) struct Sha256 {
     state: [u32; 8],
     total_bytes: u64,
     buffer: [u8; 64],
@@ -59,7 +59,7 @@ impl Sha256 {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ];
 
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: Self::INIT_STATE,
             total_bytes: 0,
@@ -68,7 +68,7 @@ impl Sha256 {
         }
     }
 
-    fn update(&mut self, mut input: &[u8]) {
+    pub(crate) fn update(&mut self, mut input: &[u8]) {
         self.total_bytes = self.total_bytes.wrapping_add(input.len() as u64);
 
         if self.buf_len > 0 {
@@ -96,7 +96,7 @@ impl Sha256 {
         }
     }
 
-    fn finalize(mut self) -> [u8; 32] {
+    pub(crate) fn finalize(mut self) -> [u8; 32] {
         let total_bits = self.total_bytes.wrapping_mul(8);
         self.buffer[self.buf_len] = 0x80;
         self.buf_len += 1;
@@ -170,7 +170,7 @@ impl Sha256 {
     }
 }
 
-fn digest_to_hex(digest: &[u8; 32]) -> String {
+pub(crate) fn digest_to_hex(digest: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
     for &byte in digest {
@@ -403,6 +403,8 @@ pub fn inspect_pe(data: &[u8]) -> PeAnalysis {
 
     let sec_table_off = opt_off.saturating_add(size_of_opt);
     let capped_sections = num_sections.min(96);
+    let mut seen_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut total_scanned_bytes: usize = 0;
 
     for idx in 0..capped_sections {
         let Some(sec_off) = sec_table_off.checked_add(idx * 40) else {
@@ -421,19 +423,29 @@ pub fn inspect_pe(data: &[u8]) -> PeAnalysis {
 
         let size_of_raw = read_u32_le(data, sec_off + 16).unwrap_or(0) as usize;
         let ptr_to_raw = read_u32_le(data, sec_off + 20).unwrap_or(0) as usize;
+        let sec_chars = read_u32_le(data, sec_off + 36).unwrap_or(0);
+        const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 
-        if size_of_raw > 0 && ptr_to_raw < data.len() {
+        if size_of_raw > 0 && ptr_to_raw < data.len() && total_scanned_bytes < MAX_ANALYZE_BYTES {
             let end = ptr_to_raw.saturating_add(size_of_raw).min(data.len());
-            if ptr_to_raw < end {
-                let sec_bytes = &data[ptr_to_raw..end];
-                let ent = shannon_entropy(sec_bytes);
-                if ent > result.max_entropy {
-                    result.max_entropy = ent;
+            if ptr_to_raw < end && !seen_ranges.iter().any(|&(s, e)| ptr_to_raw >= s && end <= e) {
+                seen_ranges.push((ptr_to_raw, end));
+                let capped_end = end.min(ptr_to_raw.saturating_add(MAX_PE_SCAN_BYTES));
+                let sec_bytes = &data[ptr_to_raw..capped_end];
+                total_scanned_bytes = total_scanned_bytes.saturating_add(sec_bytes.len());
+
+                let is_resource_or_reloc = sec_name.eq_ignore_ascii_case(".rsrc")
+                    || sec_name.eq_ignore_ascii_case(".reloc");
+                let is_exec = (sec_chars & IMAGE_SCN_MEM_EXECUTE) != 0;
+                if is_exec && !is_resource_or_reloc {
+                    let ent = shannon_entropy(sec_bytes);
+                    if ent > result.max_entropy {
+                        result.max_entropy = ent;
+                    }
                 }
                 if sec_name.eq_ignore_ascii_case(".rdata") || sec_name.eq_ignore_ascii_case(".idata")
                 {
-                    let scan_len = sec_bytes.len().min(MAX_PE_SCAN_BYTES);
-                    scan_apis_in_slice(&sec_bytes[..scan_len], &mut result.suspicious_imports);
+                    scan_apis_in_slice(sec_bytes, &mut result.suspicious_imports);
                 }
             }
         }
@@ -615,10 +627,11 @@ mod win_authenticode {
                     || hr == TRUST_E_EXPLICIT_DISTRUST
                     || hr == TRUST_E_SUBJECT_NOT_TRUSTED
                     || hr == CERT_E_REVOKED
-                    || hr == CERT_E_EXPIRED
                     || hr == CERT_E_UNTRUSTEDROOT
                 {
                     AuthenticodeStatus::InvalidOrTampered
+                } else if hr == CERT_E_EXPIRED {
+                    AuthenticodeStatus::Unsigned
                 } else if hr == TRUST_E_NOSIGNATURE {
                     AuthenticodeStatus::Unsigned
                 } else {
@@ -957,7 +970,8 @@ fn has_double_extension_camouflage(file_name: &str) -> bool {
 fn is_suspicious_folder(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
     normalized.contains("\\temp\\")
-        || normalized.contains("\\appdata\\")
+        || normalized.contains("\\appdata\\local\\temp\\")
+        || normalized.contains("\\startup\\")
         || normalized.contains("\\users\\public\\")
 }
 
@@ -1135,8 +1149,9 @@ pub fn analyze_buffer(
         let has_ps_context =
             is_ps1_extension(path) || contains_split_ci(scan_slice, b"power", b"shell");
         if has_ps_context {
-            if contains_ascii_ci(scan_slice, b"-enc")
-                || contains_split_ci(scan_slice, b"-encoded", b"command")
+            if contains_ascii_ci(scan_slice, b"-enc ")
+                || contains_ascii_ci(scan_slice, b"-enc\t")
+                || contains_split_ci(scan_slice, b"-encoded", b"command ")
                 || contains_split_ci(scan_slice, b"-w ", b"hidden")
             {
                 matched_dropper = true;

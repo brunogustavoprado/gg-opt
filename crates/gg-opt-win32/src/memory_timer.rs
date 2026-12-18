@@ -155,6 +155,9 @@ pub fn query_timer_resolution() -> Result<TimerResolutionInfo> {
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         let ntdll_w = to_wide_null("ntdll.dll");
         let hmod = GetModuleHandleW(ntdll_w.as_ptr());
+        if hmod.is_null() {
+            return Err(Win32Error::InvalidInput("ntdll.dll handle unavailable".into()));
+        }
         let proc = GetProcAddress(hmod, b"NtQueryTimerResolution\0".as_ptr());
         let Some(func) = proc else {
             return Err(Win32Error::InvalidInput(
@@ -187,29 +190,57 @@ pub fn query_timer_resolution() -> Result<TimerResolutionInfo> {
     }
 }
 
+#[cfg(windows)]
+static TIMER_REFCOUNT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
 pub fn set_timer_resolution(desired_100ns: u32, enable: bool) -> Result<f32> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         let ntdll_w = to_wide_null("ntdll.dll");
         let hmod = GetModuleHandleW(ntdll_w.as_ptr());
+        if hmod.is_null() {
+            return Err(Win32Error::InvalidInput("ntdll.dll handle unavailable".into()));
+        }
         let proc = GetProcAddress(hmod, b"NtSetTimerResolution\0".as_ptr());
         let Some(func) = proc else {
             return Err(Win32Error::InvalidInput(
                 "NtSetTimerResolution missing".into(),
             ));
         };
+        let mut refs = TIMER_REFCOUNT.lock().unwrap_or_else(|e| e.into_inner());
+        let should_call_enable = if enable {
+            *refs = refs.saturating_add(1);
+            Some(1u8)
+        } else if *refs > 0 {
+            *refs -= 1;
+            if *refs == 0 {
+                Some(0u8)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         type NtSetTimerFn = unsafe extern "system" fn(u32, u8, *mut u32) -> i32;
-        let f: NtSetTimerFn = std::mem::transmute(func);
-        let mut cur_r = 0u32;
-        let st = f(desired_100ns, if enable { 1 } else { 0 }, &mut cur_r);
-        if st < 0 {
-            return Err(Win32Error::NtStatus {
-                api: "NtSetTimerResolution".into(),
-                status: st,
-            });
+        if let Some(flag) = should_call_enable {
+            let f: NtSetTimerFn = std::mem::transmute(func);
+            let mut cur_r = 0u32;
+            let st = f(desired_100ns, flag, &mut cur_r);
+            if st < 0 {
+                if enable {
+                    *refs = refs.saturating_sub(1);
+                }
+                return Err(Win32Error::NtStatus {
+                    api: "NtSetTimerResolution".into(),
+                    status: st,
+                });
+            }
+            Ok(cur_r as f32 / 10_000.0)
+        } else {
+            drop(refs);
+            Ok(query_timer_resolution().map(|q| q.current_ms).unwrap_or(1.0))
         }
-        Ok(cur_r as f32 / 10_000.0)
     }
     #[cfg(not(windows))]
     {

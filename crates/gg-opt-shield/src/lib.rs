@@ -74,15 +74,61 @@ impl ShieldService {
             let hpath_w = Arc::clone(&honeypot_path);
             let stop_w = Arc::clone(&stop_flag);
             let wake_w = Arc::clone(&wake_arc);
+            let shared_w = Arc::clone(&shared);
+            let on_finding: Arc<dyn Fn(ThreatFinding, bool) -> Option<String> + Send + Sync> =
+                Arc::new(move |finding, auto_quarantine| {
+                    if auto_quarantine && finding.severity == ThreatSeverity::Critical {
+                        match quarantine::quarantine_file(
+                            &finding.path,
+                            &finding.threat_name,
+                            finding.score,
+                        ) {
+                            Ok(entry) => {
+                                if let Ok(mut g) = shared_w.lock() {
+                                    g.quarantine = quarantine::list_quarantine();
+                                    g.status_log.push(format!(
+                                        "Auto-quarentena (.ggq): {}",
+                                        entry.file_name
+                                    ));
+                                }
+                                if let Ok(mut c) = cfg_w.lock() {
+                                    c.total_threats_neutralized =
+                                        c.total_threats_neutralized.saturating_add(1);
+                                    let _ = c.save();
+                                }
+                                return Some(format!(
+                                    "Movido automaticamente para quarentena (ID: {})",
+                                    entry.id
+                                ));
+                            }
+                            Err(e) => {
+                                if let Ok(mut g) = shared_w.lock() {
+                                    g.findings.retain(|f| f.id != finding.id);
+                                    g.findings.push(finding);
+                                    g.status_log
+                                        .push(format!("Auto-quarentena falhou: {e}"));
+                                }
+                                return Some(format!("Auto-quarentena falhou: {e}"));
+                            }
+                        }
+                    }
+                    if let Ok(mut g) = shared_w.lock() {
+                        g.findings.retain(|f| f.id != finding.id);
+                        g.findings.push(finding);
+                    }
+                    None
+                });
+            let cfg_loop = Arc::clone(&config);
             std::thread::spawn(move || {
                 realtime::start_realtime_loop(
-                    cfg_w,
+                    cfg_loop,
                     alerts_w,
                     wa_w,
                     hp_w,
                     hpath_w,
                     stop_w,
                     wake_w,
+                    on_finding,
                 );
             });
         }
@@ -198,6 +244,9 @@ impl ShieldService {
                     .filter(|f| f.severity == ThreatSeverity::Critical || f.score >= 45)
                     .take(12)
                 {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let verdict = cloud::lookup_hash(&f.sha256, &cfg.virustotal_api_key);
                     if verdict.malicious {
                         f.score = 100;

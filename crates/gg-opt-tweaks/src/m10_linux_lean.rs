@@ -37,7 +37,7 @@ foreach ($f in @('Printing-XPSServices-Features','WorkFolders-Client','SMB1Proto
 }";
 
 const DISM_OPTIONAL_FEATURES_REVERT_PS: &str = "\
-foreach ($f in @('Printing-XPSServices-Features','WorkFolders-Client','SMB1Protocol','MicrosoftWindowsPowerShellV2Root','MSRDC-Infrastructure')) { \
+foreach ($f in @('Printing-XPSServices-Features','WorkFolders-Client','MSRDC-Infrastructure')) { \
     $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue; \
     if ($feat -and $feat.State -eq 'Disabled') { \
         Enable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -ErrorAction SilentlyContinue | Out-Null \
@@ -156,7 +156,7 @@ fn parse_powercfg_ac_index(output: &str) -> Option<u32> {
 fn query_power_setting_ac(sub_guid: &str, setting_guid: &str) -> Option<u32> {
     let output = run_hidden(
         "powercfg.exe",
-        &["/q", "SCHEME_CURRENT", sub_guid, setting_guid],
+        &["/qh", "SCHEME_CURRENT", sub_guid, setting_guid],
     )
     .ok()?;
     parse_powercfg_ac_index(&output)

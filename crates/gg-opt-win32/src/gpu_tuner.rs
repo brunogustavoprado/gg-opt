@@ -1020,20 +1020,26 @@ mod win_ffi {
             if rc != PDH_MORE_DATA || buf_size == 0 {
                 return None;
             }
-            let mut buf = vec![0u8; buf_size as usize];
+            let mut buf = vec![
+                0u64;
+                (buf_size as usize).div_ceil(std::mem::size_of::<u64>())
+            ];
             if (self.get_array_fn)(
                 counter,
                 PDH_FMT_DOUBLE,
                 &mut buf_size,
                 &mut item_count,
-                buf.as_mut_ptr(),
+                buf.as_mut_ptr() as *mut u8,
             ) != 0
             {
                 return None;
             }
+            let item_size = std::mem::size_of::<PdhFmtCounterValueItemW>();
+            let max_items = (buf_size as usize) / item_size;
+            let count = (item_count as usize).min(max_items);
             let items = std::slice::from_raw_parts(
                 buf.as_ptr() as *const PdhFmtCounterValueItemW,
-                item_count as usize,
+                count,
             );
             let mut sum = 0.0_f64;
             let mut valid = false;
@@ -1095,11 +1101,13 @@ mod win_ffi {
             if lib.is_null() {
                 return None;
             }
-            let init: unsafe extern "C" fn() -> i32 = sym(lib, b"nvmlInit_v2\0")?;
-            if init() != 0 {
-                FreeLibrary(lib as _);
-                return None;
-            }
+            let init: unsafe extern "C" fn() -> i32 = match sym(lib, b"nvmlInit_v2\0") {
+                Some(f) => f,
+                None => {
+                    FreeLibrary(lib as _);
+                    return None;
+                }
+            };
             let device_get_count = match sym(lib, b"nvmlDeviceGetCount_v2\0") {
                 Some(f) => f,
                 None => {
@@ -1121,6 +1129,10 @@ mod win_ffi {
                     return None;
                 }
             };
+            if init() != 0 {
+                FreeLibrary(lib as _);
+                return None;
+            }
             Some(NvmlApi {
                 lib,
                 shutdown: sym(lib, b"nvmlShutdown\0"),
@@ -1791,7 +1803,7 @@ impl GpuTunerEngine {
                                 any_applied = true;
                             }
                         }
-                    } else if slot.nvapi_handle != 0 && p.voltage_offset_mv != 0 {
+                    } else if slot.nvapi_handle != 0 {
                         if let Some(ref api) = self.inner.nvapi {
                             if apply_nvapi_voltage_only(
                                 api,
@@ -1828,6 +1840,7 @@ impl GpuTunerEngine {
         // 2. AMD ADL2 (Overdrive 8 + OverdriveN fallback)
         if let (Some(adl), Some(adp_idx)) = (&self.inner.adl, slot.adl_adapter_idx) {
             unsafe {
+                let mut od8_applied = false;
                 if let (Some(get8), Some(set8)) = (adl.od8_cur_get, adl.od8_set) {
                     let mut cur: AdlOd8CurrentSetting = std::mem::zeroed();
                     cur.count = OD8_BUF_COUNT as i32;
@@ -1870,18 +1883,21 @@ impl GpuTunerEngine {
                                 p.core_offset_mhz, p.mem_offset_mhz, p.power_limit_pct
                             ));
                             any_applied = true;
+                            od8_applied = true;
                         }
                     }
                 }
-                if let Some(pset) = adl.odn_power_set {
-                    let mut pw = AdlOdnPowerLimitSetting {
-                        mode: if p.power_limit_pct == 100 { 0 } else { 1 },
-                        tdp_limit: (p.power_limit_pct as i32) - 100,
-                        max_operating_temp: p.temp_limit_c.unwrap_or(85) as i32,
-                    };
-                    if pset(adl.context, adp_idx, &mut pw) == 0 {
-                        notes.push(format!("ODN Power {}%", p.power_limit_pct));
-                        any_applied = true;
+                if !od8_applied {
+                    if let Some(pset) = adl.odn_power_set {
+                        let mut pw = AdlOdnPowerLimitSetting {
+                            mode: if p.power_limit_pct == 100 { 0 } else { 1 },
+                            tdp_limit: (p.power_limit_pct as i32) - 100,
+                            max_operating_temp: p.temp_limit_c.unwrap_or(85) as i32,
+                        };
+                        if pset(adl.context, adp_idx, &mut pw) == 0 {
+                            notes.push(format!("ODN Power {}%", p.power_limit_pct));
+                            any_applied = true;
+                        }
                     }
                 }
             }

@@ -1,4 +1,6 @@
 use crate::Result;
+#[cfg(not(windows))]
+use crate::Win32Error;
 use serde::{Deserialize, Serialize};
 
 const VCP_BRIGHTNESS: u8 = 0x10;

@@ -230,11 +230,45 @@ pub fn check_github_update() -> UpdateCheckResult {
     }
 }
 
+#[cfg(windows)]
+fn base64_encode_utf16le(text: &str) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut raw = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        raw.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity((raw.len() + 2) / 3 * 4);
+    for chunk in raw.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 pub fn download_and_apply_update(download_url: &str) -> Result<(), String> {
+    if !download_url.starts_with("https://") {
+        return Err("URL de atualização inválida (HTTPS obrigatório).".into());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
         let (code, bytes) = crate::speake::winhttp_download_bytes(
             download_url,
@@ -257,33 +291,29 @@ pub fn download_and_apply_update(download_url: &str) -> Result<(), String> {
         std::fs::write(&new_exe, &bytes)
             .map_err(|e| format!("Falha ao salvar gg-opt.new.exe (sem permissão?): {e}"))?;
 
-        let script_path = std::env::temp_dir().join("gg-opt-updater.cmd");
-        let new_str = new_exe.to_string_lossy();
-        let cur_str = cur_exe.to_string_lossy();
+        let new_esc = new_exe.to_string_lossy().replace('\'', "''");
+        let cur_esc = cur_exe.to_string_lossy().replace('\'', "''");
         let pid = std::process::id();
-        let cmd_body = format!(
-            "@echo off\r\n\
-             for /L %%I in (1,1,25) do (\r\n\
-               tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
-               if errorlevel 1 goto try_move\r\n\
-               ping 127.0.0.1 -n 2 >nul\r\n\
-             )\r\n\
-             :try_move\r\n\
-             for /L %%I in (1,1,15) do (\r\n\
-               move /Y \"{new_str}\" \"{cur_str}\" >nul 2>&1\r\n\
-               if not errorlevel 1 goto launch\r\n\
-               ping 127.0.0.1 -n 2 >nul\r\n\
-             )\r\n\
-             :launch\r\n\
-             start \"\" \"{cur_str}\"\r\n\
-             del \"%~f0\" >nul 2>&1\r\n"
+        let ps_script = format!(
+            "$ErrorActionPreference='SilentlyContinue'; \
+             Wait-Process -Id {pid} -Timeout 25; \
+             Start-Sleep -Milliseconds 350; \
+             for ($i=0; $i -lt 15; $i++) {{ \
+               try {{ Move-Item -LiteralPath '{new_esc}' -Destination '{cur_esc}' -Force -ErrorAction Stop; break }} catch {{ Start-Sleep -Milliseconds 400 }} \
+             }}; \
+             if (Test-Path -LiteralPath '{cur_esc}') {{ Start-Process -FilePath '{cur_esc}' }}"
         );
-        std::fs::write(&script_path, cmd_body)
-            .map_err(|e| format!("Falha ao preparar script de atualização: {e}"))?;
+        let encoded = base64_encode_utf16le(&ps_script);
 
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        std::process::Command::new("cmd")
-            .args(["/C", &script_path.to_string_lossy()])
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                &encoded,
+            ])
             .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
             .spawn()
             .map_err(|e| format!("Falha ao iniciar atualizador: {e}"))?;
@@ -298,18 +328,41 @@ pub fn download_and_apply_update(download_url: &str) -> Result<(), String> {
 }
 
 pub fn open_url_in_browser(url: &str) {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return;
+    }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        const SW_SHOWNORMAL: i32 = 1;
+
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
+        let _ = trimmed;
     }
 }
 

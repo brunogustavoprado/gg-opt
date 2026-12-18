@@ -303,7 +303,7 @@ pub fn scan_active_tcp_connections() -> Vec<NetConnectionEntry> {
             let mut suspicious = false;
             let mut reason: Option<String> = None;
 
-            if is_stratum_mining_port(remote_port) {
+            if !is_private_or_local_ipv4(remote_ip) && is_stratum_mining_port(remote_port) {
                 suspicious = true;
                 reason = Some(String::from("Porta de Mineração Crypto (Stratum)"));
             } else if !is_private_or_local_ipv4(remote_ip)
@@ -373,21 +373,30 @@ pub fn remove_c2_block_from_hosts_text(existing: &str) -> String {
     let had_trailing_newline = existing.ends_with('\n');
 
     let mut kept: Vec<&str> = Vec::new();
+    let mut candidate_block: Vec<&str> = Vec::new();
     let mut inside_block = false;
 
     for raw_line in existing.lines() {
         let trimmed = raw_line.trim();
-        if trimmed == BEGIN_C2_BLOCK_MARKER {
+        if trimmed == BEGIN_C2_BLOCK_MARKER && !inside_block {
             inside_block = true;
+            candidate_block.clear();
+            candidate_block.push(raw_line);
             continue;
         }
-        if trimmed == END_C2_BLOCK_MARKER {
+        if trimmed == END_C2_BLOCK_MARKER && inside_block {
             inside_block = false;
+            candidate_block.clear();
             continue;
         }
-        if !inside_block {
+        if inside_block {
+            candidate_block.push(raw_line);
+        } else {
             kept.push(raw_line);
         }
+    }
+    if inside_block {
+        kept.extend(candidate_block);
     }
 
     while kept.last().is_some_and(|l| l.trim().is_empty()) {
@@ -489,7 +498,13 @@ pub fn is_c2_hosts_shield_active() -> bool {
     let path = hosts_file_path();
     std::fs::read_to_string(path)
         .map(|content| {
-            content.contains(BEGIN_C2_BLOCK_MARKER) && content.contains(END_C2_BLOCK_MARKER)
+            match (
+                content.find(BEGIN_C2_BLOCK_MARKER),
+                content.rfind(END_C2_BLOCK_MARKER),
+            ) {
+                (Some(b), Some(e)) => b < e,
+                _ => false,
+            }
         })
         .unwrap_or(false)
 }

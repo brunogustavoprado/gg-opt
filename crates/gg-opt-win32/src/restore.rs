@@ -16,10 +16,19 @@ pub fn create_restore_point(description: &str) -> Result<()> {
         &RegValue::Dword(0),
     );
 
-    let safe_desc = description.replace('\'', "");
+    let safe_desc: String = description
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\r' | '\n'))
+        .collect();
+    let safe_desc = if safe_desc.trim().is_empty() {
+        "GG-OPT Snapshot".to_string()
+    } else {
+        safe_desc
+    };
     let script = format!(
-        "Enable-ComputerRestore -Drive \"$env:SystemDrive\\\" -ErrorAction SilentlyContinue; \
-         Checkpoint-Computer -Description '{safe_desc}' -RestorePointType 'MODIFY_SETTINGS'"
+        "$ErrorActionPreference = 'Stop'; \
+         Enable-ComputerRestore -Drive \"$env:SystemDrive\\\" -ErrorAction SilentlyContinue; \
+         Checkpoint-Computer -Description '{safe_desc}' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop"
     );
     let res = run_powershell(&script);
 

@@ -75,6 +75,7 @@ impl SnapshotEngine {
                 let key = (hive.as_reg_header().to_string(), path.clone());
                 let line = match previous {
                     Some(v) => format_reg_export_line(name, v),
+                    None if name.is_empty() => "@=-".to_string(),
                     None => format!("\"{}\"=-", name.replace('\\', "\\\\").replace('"', "\\\"")),
                 };
                 grouped.entry(key).or_default().push(line);
@@ -94,15 +95,16 @@ impl SnapshotEngine {
 
     pub fn create_snapshot(name: &str, items: &[DiffItem]) -> std::io::Result<SnapshotManifest> {
         let root = Self::snapshots_root();
-        let ts = SystemTime::now()
+        let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let ts = now.as_secs();
+        let ts_ms = now.as_millis();
         let safe_name: String = name
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
             .collect();
-        let id = format!("{ts}_{safe_name}");
+        let id = format!("{ts_ms}_{safe_name}");
         let dir = root.join(&id);
         fs::create_dir_all(&dir)?;
 
@@ -156,7 +158,13 @@ impl SnapshotEngine {
         let cmd_path = dir.join("emergency_rollback.cmd");
 
         fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).unwrap_or_default())?;
-        fs::write(&reg_path, Self::build_emergency_reg(&entries))?;
+        let reg_text = Self::build_emergency_reg(&entries);
+        let mut reg_utf16le = Vec::with_capacity(2 + reg_text.len() * 2);
+        reg_utf16le.extend_from_slice(&[0xFF, 0xFE]);
+        for unit in reg_text.encode_utf16() {
+            reg_utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(&reg_path, reg_utf16le)?;
         fs::write(
             &cmd_path,
             "@echo off\r\nreg import \"%~dp0emergency_rollback.reg\"\r\npause\r\n",
@@ -279,6 +287,20 @@ impl SnapshotEngine {
                 message: "Invalid manifest.json".into(),
             }];
         };
+
+        if !manifest.sha256.is_empty() {
+            let entries_json = serde_json::to_string(&manifest.entries).unwrap_or_default();
+            let mut hasher = Sha256::new();
+            hasher.update(entries_json.as_bytes());
+            let expected = format!("{:x}", hasher.finalize());
+            if expected != manifest.sha256 {
+                return vec![ApplyResult {
+                    target: manifest_path.display().to_string(),
+                    success: false,
+                    message: "Snapshot integrity check failed (SHA-256 mismatch)".into(),
+                }];
+            }
+        }
 
         let mut results = Vec::new();
         for entry in manifest.entries.iter().rev() {

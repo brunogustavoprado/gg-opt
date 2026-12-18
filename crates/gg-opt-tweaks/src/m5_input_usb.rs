@@ -286,23 +286,21 @@ impl Tweak for PcieMsiModeTweak {
     }
 
     fn plan_revert(&self, _ctx: &SystemContext) -> Vec<DiffItem> {
-        Self::target_devices()
+        let count = Self::target_devices()
             .into_iter()
             .filter(|d| d.msi_supported == Some(true))
-            .map(|dev| {
-                let msi_path = format!(r"{}\{MSI_PROPS_SUBPATH}", dev.device_path);
-                DiffItem {
-                    target: format!(r"HKLM\{msi_path}\MSISupported ({})", dev.description),
-                    before: "DWORD(0x1 / MSI Enabled)".to_string(),
-                    after: "<deleted / INF Default>".to_string(),
-                    op: TweakOp::RegDeleteValue {
-                        hive: RegHive::Hklm,
-                        path: msi_path,
-                        name: "MSISupported".to_string(),
-                    },
-                }
-            })
-            .collect()
+            .count();
+        if count == 0 {
+            return vec![];
+        }
+        vec![DiffItem {
+            target: format!("PCIe MSI-Mode ({count} device(s))"),
+            before: "MSISupported=1".to_string(),
+            after: "Preserve native INF / Snapshot Rollback".to_string(),
+            op: TweakOp::Note {
+                text: "Use GG-OPT Snapshot Rollback to restore prior MSISupported values rather than deleting native INF MSI settings.".to_string(),
+            },
+        }]
     }
 }
 

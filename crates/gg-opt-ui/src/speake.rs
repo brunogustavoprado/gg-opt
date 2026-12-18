@@ -231,10 +231,13 @@ fn render_speake_sidebar(
                                 .text_color(TEXT_PRIMARY)
                                 .frame(false);
                             let resp = ui.add(te);
-                            if (resp.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)))
-                                && ui_state.display_name_draft.trim() != snap.display_name
-                            {
-                                speake.set_display_name(&ui_state.display_name_draft);
+                            if resp.lost_focus() {
+                                let trimmed = ui_state.display_name_draft.trim();
+                                if trimmed.is_empty() {
+                                    ui_state.display_name_draft = snap.display_name.clone();
+                                } else if trimmed != snap.display_name {
+                                    speake.set_display_name(trimmed);
+                                }
                             }
 
                             let (status_lbl, status_col) = if in_call {
@@ -521,47 +524,58 @@ fn render_friend_row(
         BORDER_HAIRLINE
     };
 
-    let resp = egui::Frame::none()
+    egui::Frame::none()
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, border))
         .rounding(Rounding::same(8.0))
         .inner_margin(Margin::symmetric(8.0, 7.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                draw_avatar(ui, &friend.name, 30.0, friend.online, in_call_with);
                 let text_max_w = (ui.available_width() - 72.0).max(60.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(text_max_w);
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&friend.name)
-                                .size(12.5)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        )
-                        .truncate(),
-                    );
-                    let sub = if in_call_with {
-                        "Em chamada"
-                    } else if friend.online {
-                        "Online"
-                    } else {
-                        "Offline"
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("{sub} · {}", friend.tag))
-                                .size(10.0)
-                                .color(if in_call_with || friend.online {
-                                    STATUS_OK
-                                } else {
-                                    TEXT_MUTED
-                                }),
-                        )
-                        .truncate(),
-                    );
-                });
+                let info_resp = ui
+                    .horizontal(|ui| {
+                        draw_avatar(ui, &friend.name, 30.0, friend.online, in_call_with);
+                        ui.vertical(|ui| {
+                            ui.set_max_width(text_max_w);
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&friend.name)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                )
+                                .truncate(),
+                            );
+                            let sub = if in_call_with {
+                                "Em chamada"
+                            } else if friend.online {
+                                "Online"
+                            } else {
+                                "Offline"
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{sub} · {}", friend.tag))
+                                        .size(10.0)
+                                        .color(if in_call_with || friend.online {
+                                            STATUS_OK
+                                        } else {
+                                            TEXT_MUTED
+                                        }),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    })
+                    .response;
+
+                if info_resp.interact(Sense::click()).clicked() {
+                    ui_state.selected_friend_id = Some(friend.id.clone());
+                    ui_state.show_voice_settings = false;
+                    ui_state.show_friend_requests = false;
+                    speake.mark_read(&friend.id);
+                }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
@@ -601,15 +615,7 @@ fn render_friend_row(
                     }
                 });
             });
-        })
-        .response;
-
-    if resp.interact(Sense::click()).clicked() {
-        ui_state.selected_friend_id = Some(friend.id.clone());
-        ui_state.show_voice_settings = false;
-        ui_state.show_friend_requests = false;
-        speake.mark_read(&friend.id);
-    }
+        });
 }
 
 // ============================================================================
@@ -935,8 +941,8 @@ fn render_friend_chat_view(
     }
 
     // Chat Messages Area
-    let input_reserve = 74.0;
-    let chat_h = (ui.available_height() - input_reserve).max(80.0);
+    let input_reserve = 72.0;
+    let chat_h = (ui.available_height() - input_reserve).max(32.0);
     egui::Frame::none()
         .fill(BG_INSET)
         .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
@@ -945,7 +951,8 @@ fn render_friend_chat_view(
         .show(ui, |ui| {
             ui.set_min_height(chat_h);
             ScrollArea::vertical()
-                .max_height(chat_h - 16.0)
+                .id_salt(("speake_chat_scroll", &friend.id))
+                .max_height((chat_h - 16.0).max(16.0))
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {

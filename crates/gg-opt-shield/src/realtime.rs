@@ -129,10 +129,18 @@ pub fn check_honeypot_tampered(canary: &Path) -> bool {
         return false;
     }
 
-    match std::fs::read(canary) {
-        Ok(bytes) => bytes != CANARY_PAYLOAD,
-        Err(_) => true,
+    for attempt in 0..3 {
+        match std::fs::read(canary) {
+            Ok(bytes) => return bytes != CANARY_PAYLOAD,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => {
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            }
+        }
     }
+    false
 }
 
 fn set_windows_file_attributes(path: &Path, attrs: u32) {
@@ -342,6 +350,7 @@ pub fn start_realtime_loop(
     honeypot_path_out: Arc<Mutex<String>>,
     stop_flag: Arc<AtomicBool>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    on_finding: Arc<dyn Fn(ThreatFinding, bool) -> Option<String> + Send + Sync>,
 ) {
     let _ = std::thread::Builder::new()
         .name("gg-shield-realtime".to_string())
@@ -406,6 +415,8 @@ pub fn start_realtime_loop(
                                 *out = rearmed.to_string_lossy().into_owned();
                             }
                             honeypot_armed.store(true, Ordering::Relaxed);
+                        } else {
+                            honeypot_armed.store(false, Ordering::Relaxed);
                         }
                     }
                 } else {
@@ -440,16 +451,28 @@ pub fn start_realtime_loop(
                                     } else {
                                         finding.reasons.join("; ")
                                     };
+                                    let f_path = finding.path.clone();
+                                    let f_name = finding.file_name.clone();
+                                    let f_score = finding.score;
+                                    let auto_q_note = (on_finding)(
+                                        finding,
+                                        cfg.auto_quarantine_critical,
+                                    );
+                                    let details = if let Some(note) = auto_q_note {
+                                        format!("{reason_summary} · {note}")
+                                    } else {
+                                        reason_summary
+                                    };
                                     let alert = RealtimeAlert {
                                         id: next_alert_id("rt"),
                                         title: format!(
                                             "Arquivo suspeito em tempo real: {} (Score {})",
-                                            finding.file_name, finding.score
+                                            f_name, f_score
                                         ),
-                                        details: reason_summary,
-                                        path: Some(finding.path.clone()),
+                                        details,
+                                        path: Some(f_path),
                                         pid: None,
-                                        score: finding.score,
+                                        score: f_score,
                                         timestamp: crate::analyzer::current_timestamp_str(),
                                         is_ransomware_canary: false,
                                         handled: false,

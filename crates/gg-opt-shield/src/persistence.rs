@@ -500,9 +500,16 @@ fn scan_winlogon(out: &mut Vec<PersistenceEntry>) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .collect();
+            let sys_root = lookup_env_var("SYSTEMROOT")
+                .or_else(|| lookup_env_var("WINDIR"))
+                .unwrap_or_else(|| String::from(r"C:\Windows"))
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase();
+            let expected_userinit = format!(r"{sys_root}\system32\userinit.exe");
             let normal = parts.len() == 1 && {
                 let p = parts[0].to_ascii_lowercase();
-                p == "userinit.exe" || p.ends_with(r"\userinit.exe")
+                p == "userinit.exe" || p == expected_userinit
             };
             if !parts.is_empty() && !normal {
                 let location = format!("HKLM\\{WINLOGON_PATH}");
@@ -583,11 +590,7 @@ fn scan_startup_folders(out: &mut Vec<PersistenceEntry>) {
                 continue;
             }
             let full_path = path.to_string_lossy().to_string();
-            let binary_override = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .filter(|ext| !ext.eq_ignore_ascii_case("lnk"))
-                .map(|_| full_path.clone());
+            let binary_override = Some(full_path.clone());
 
             out.push(build_entry(
                 format!("startup:{full_path}"),

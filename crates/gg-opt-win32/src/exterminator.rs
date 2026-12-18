@@ -7,10 +7,28 @@ use serde::{Deserialize, Serialize};
 
 const IFEO_ROOT: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
-const IFEO_SYSTRAY_STUB: &str = r"%windir%\System32\systray.exe";
+fn ifeo_systray_stub_path() -> String {
+    let root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".to_string());
+    let clean = root.trim().trim_end_matches(['\\', '/']);
+    format!(r"{clean}\System32\systray.exe")
+}
 
 /// Hardcoded NEVER-BLOCK list of critical Windows, shell, WebView, and GPU driver processes.
 const PROTECTED_PROCESSES: &[&str] = &[
+    "System",
+    "smss.exe",
+    "wininit.exe",
+    "services.exe",
+    "winlogon.exe",
+    "fontdrvhost.exe",
+    "sihost.exe",
+    "taskhostw.exe",
+    "ctfmon.exe",
+    "conhost.exe",
+    "audiodg.exe",
+    "gg-opt.exe",
     "WmiPrvSE.exe",
     "TextInputHost.exe",
     "msedgewebview2.exe",
@@ -64,6 +82,13 @@ pub fn is_protected_process(exe_name: &str) -> bool {
     let name = normalize_exe_name(exe_name);
     if name.is_empty() {
         return false;
+    }
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(cur_name) = cur.file_name().and_then(|s| s.to_str()) {
+            if cur_name.eq_ignore_ascii_case(name) {
+                return true;
+            }
+        }
     }
     PROTECTED_PROCESSES
         .iter()
@@ -354,7 +379,7 @@ pub fn block_process_ifeo(exe_name: &str) -> Result<()> {
         RegHive::Hklm,
         &ifeo_key_path(name),
         "Debugger",
-        &RegValue::Sz(IFEO_SYSTRAY_STUB.into()),
+        &RegValue::Sz(ifeo_systray_stub_path()),
     )
 }
 
@@ -389,6 +414,9 @@ pub fn exterminate_target(target: &BadProcessTarget, enable_ifeo: bool) -> Resul
         if normalize_exe_name(&proc_entry.name).eq_ignore_ascii_case(exe) {
             match terminate_process(proc_entry.pid) {
                 Ok(()) => killed_count += 1,
+                Err(Win32Error::Api { code: 87, .. }) => {
+                    // Process already exited between enumeration and termination.
+                }
                 Err(e) => {
                     if first_kill_err.is_none() {
                         first_kill_err = Some(e);
@@ -424,7 +452,7 @@ pub fn exterminate_target(target: &BadProcessTarget, enable_ifeo: bool) -> Resul
         "not requested"
     };
 
-    if killed_count == 0 {
+    if killed_count == 0 && services_disabled == 0 && tasks_disabled == 0 && !enable_ifeo {
         if let Some(err) = first_kill_err {
             return Err(err);
         }
