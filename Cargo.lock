@@ -910,17 +910,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui_plot"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8dca4871c15d51aadb79534dcf51a8189e5de3426ee7b465eb7db9a0a81ea67"
-dependencies = [
- "ahash",
- "egui",
- "emath",
-]
-
-[[package]]
 name = "emath"
 version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1205,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-app"
-version = "1.0.0"
+version = "4.5.0"
 dependencies = [
  "eframe",
  "gg-opt-core",
@@ -1219,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-core"
-version = "1.0.0"
+version = "4.5.0"
 dependencies = [
  "gg-opt-sysinfo",
  "gg-opt-win32",
@@ -1230,8 +1219,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gg-opt-sysinfo"
+name = "gg-opt-speake-server"
 version = "1.0.0"
+
+[[package]]
+name = "gg-opt-sysinfo"
+version = "4.5.0"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1240,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-telemetry"
-version = "1.0.0"
+version = "4.5.0"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1250,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-tweaks"
-version = "1.0.0"
+version = "4.5.0"
 dependencies = [
  "gg-opt-core",
  "gg-opt-sysinfo",
@@ -1260,21 +1253,23 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-ui"
-version = "1.0.0"
+version = "4.5.0"
 dependencies = [
  "eframe",
  "egui",
- "egui_plot",
  "gg-opt-core",
  "gg-opt-sysinfo",
  "gg-opt-telemetry",
  "gg-opt-tweaks",
  "gg-opt-win32",
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "gg-opt-win32"
-version = "1.0.0"
+version = "4.5.0"
 dependencies = [
  "serde",
  "serde_json",

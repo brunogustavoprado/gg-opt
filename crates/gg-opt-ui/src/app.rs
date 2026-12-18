@@ -47,8 +47,8 @@ use gg_opt_win32::restore::create_restore_point;
 use gg_opt_win32::speake::{CallState, SpeakeService};
 use gg_opt_win32::tray::{SystemTrayService, TrayAction};
 use gg_opt_win32::updater::{
-    check_github_update, open_url_in_browser, UpdateCheckResult, GITHUB_REPO_URL, LOCAL_GIT_SHA,
-    LOCAL_VERSION,
+    check_github_update, download_and_apply_update, open_url_in_browser, UpdateCheckResult,
+    GITHUB_REPO_URL, LOCAL_GIT_SHA, LOCAL_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -281,6 +281,9 @@ pub struct GgOptApp {
     pub update_status: UpdateUiStatus,
     pub update_rx: Option<Receiver<UpdateCheckResult>>,
     pub show_update_popup: bool,
+    pub update_apply_rx: Option<Receiver<Result<(), String>>>,
+    pub updating_now: bool,
+    pub update_apply_error: Option<String>,
 }
 
 impl GgOptApp {
@@ -430,6 +433,9 @@ impl GgOptApp {
             update_status: UpdateUiStatus::Idle,
             update_rx: None,
             show_update_popup: false,
+            update_apply_rx: None,
+            updating_now: false,
+            update_apply_error: None,
         };
         app.refresh_running_exes();
         app.refresh_states();
@@ -807,15 +813,15 @@ impl GgOptApp {
         let upd_res = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(res) = upd_res {
             let log_msg = match &res {
-                UpdateCheckResult::UpToDate { remote_sha, .. } => {
-                    format!("GG-OPT atualizado (commit {remote_sha} no GitHub).")
+                UpdateCheckResult::UpToDate { remote_version, .. } => {
+                    format!("GG-OPT atualizado ({remote_version} no GitHub).")
                 }
                 UpdateCheckResult::UpdateAvailable {
-                    local_sha,
-                    remote_sha,
+                    local_version,
+                    remote_version,
                     ..
                 } => format!(
-                    "Nova versão no GitHub: {remote_sha} (local: {local_sha})."
+                    "Nova versão no GitHub: {remote_version} (local: {local_version})."
                 ),
                 UpdateCheckResult::Error(e) => format!("Verificação GitHub: {e}"),
             };
@@ -826,14 +832,29 @@ impl GgOptApp {
     }
 
     pub fn start_update_check(&mut self) {
-        if matches!(self.update_status, UpdateUiStatus::Checking) {
+        if matches!(self.update_status, UpdateUiStatus::Checking) || self.updating_now {
             return;
         }
+        self.update_apply_error = None;
         self.update_status = UpdateUiStatus::Checking;
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
         std::thread::spawn(move || {
             let res = check_github_update();
+            let _ = tx.send(res);
+        });
+    }
+
+    pub fn start_update_download(&mut self, download_url: String) {
+        if self.updating_now {
+            return;
+        }
+        self.updating_now = true;
+        self.update_apply_error = None;
+        let (tx, rx) = mpsc::channel();
+        self.update_apply_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = download_and_apply_update(&download_url);
             let _ = tx.send(res);
         });
     }
@@ -846,6 +867,27 @@ impl eframe::App for GgOptApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
+
+        // Poll 1-click self-updater result so app exits cleanly before .cmd swaps the exe
+        if let Some(res) = self.update_apply_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.updating_now = false;
+            self.update_apply_rx = None;
+            match res {
+                Ok(()) => {
+                    self.force_quit = true;
+                    self.speake.hangup_and_flush();
+                    if self.overlay_viewport_open {
+                        close_mangohud_viewport(ctx);
+                        self.overlay_viewport_open = false;
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(err) => {
+                    self.action_logs.push(format!("Erro no auto-update: {err}"));
+                    self.update_apply_error = Some(err);
+                }
+            }
+        }
 
         // System Tray actions (Open, Toggle HUD, Exit)
         while let Some(act) = self.tray.try_recv() {
@@ -944,6 +986,7 @@ impl eframe::App for GgOptApp {
         } else if self.applying
             || self.gpu_watchdog.is_some()
             || matches!(self.update_status, UpdateUiStatus::Checking)
+            || self.updating_now
             || self
                 .gpu_stability_test
                 .as_ref()
@@ -962,25 +1005,35 @@ impl eframe::App for GgOptApp {
             AppMode::Gaming => 1,
             AppMode::Speake => 2,
         };
-        let (upd_visual, upd_tooltip) = match &self.update_status {
-            UpdateUiStatus::Idle => (
-                TitlebarUpdateVisual::Idle,
-                format!("Verificar atualizações no GitHub (v{LOCAL_VERSION} · {LOCAL_GIT_SHA})"),
-            ),
-            UpdateUiStatus::Checking => (
+        let (upd_visual, upd_tooltip) = if self.updating_now {
+            (
                 TitlebarUpdateVisual::Checking,
-                "Verificando atualizações no GitHub...".to_string(),
-            ),
-            UpdateUiStatus::Result(UpdateCheckResult::UpToDate { remote_sha, .. }) => (
-                TitlebarUpdateVisual::UpToDate,
-                format!("Atualizado com o GitHub ({remote_sha})"),
-            ),
-            UpdateUiStatus::Result(UpdateCheckResult::UpdateAvailable { remote_sha, .. }) => (
-                TitlebarUpdateVisual::UpdateAvailable,
-                format!("Atualização disponível no GitHub ({remote_sha}) — clique para ver"),
-            ),
-            UpdateUiStatus::Result(UpdateCheckResult::Error(err)) => {
-                (TitlebarUpdateVisual::Error, format!("Erro ao verificar: {err}"))
+                "Baixando e aplicando atualização...".to_string(),
+            )
+        } else {
+            match &self.update_status {
+                UpdateUiStatus::Idle => (
+                    TitlebarUpdateVisual::Idle,
+                    format!("Verificar atualizações no GitHub (v{LOCAL_VERSION} · {LOCAL_GIT_SHA})"),
+                ),
+                UpdateUiStatus::Checking => (
+                    TitlebarUpdateVisual::Checking,
+                    "Verificando atualizações no GitHub...".to_string(),
+                ),
+                UpdateUiStatus::Result(UpdateCheckResult::UpToDate { remote_version, .. }) => (
+                    TitlebarUpdateVisual::UpToDate,
+                    format!("Atualizado com o GitHub ({remote_version})"),
+                ),
+                UpdateUiStatus::Result(UpdateCheckResult::UpdateAvailable {
+                    remote_version,
+                    ..
+                }) => (
+                    TitlebarUpdateVisual::UpdateAvailable,
+                    format!("Nova versão disponível no GitHub ({remote_version}) — clique para atualizar"),
+                ),
+                UpdateUiStatus::Result(UpdateCheckResult::Error(err)) => {
+                    (TitlebarUpdateVisual::Error, format!("Erro ao verificar: {err}"))
+                }
             }
         };
         let tb = steam_mode_titlebar(
@@ -1075,7 +1128,7 @@ impl eframe::App for GgOptApp {
                             self.show_logs_drawer = !self.show_logs_drawer;
                         }
                         ui.label(
-                            RichText::new(format!("v4.4  ·  {form_str}"))
+                            RichText::new(format!("v{LOCAL_VERSION}  ·  {form_str}"))
                                 .size(10.5)
                                 .color(TEXT_MUTED),
                         );
@@ -1342,11 +1395,12 @@ impl eframe::App for GgOptApp {
                             ui.add_space(8.0);
 
                             let mut target_url = GITHUB_REPO_URL.to_string();
+                            let mut available_dl: Option<String> = None;
                             inset_box(ui, |ui| match &self.update_status {
                                 UpdateUiStatus::Idle => {
                                     ui.label(
                                         RichText::new(
-                                            "Clique em \"Verificar agora\" para consultar o branch main.",
+                                            "Clique em \"Verificar agora\" para consultar a última Release no GitHub.",
                                         )
                                         .size(12.0)
                                         .color(TEXT_SECONDARY),
@@ -1354,14 +1408,14 @@ impl eframe::App for GgOptApp {
                                 }
                                 UpdateUiStatus::Checking => {
                                     ui.label(
-                                        RichText::new("Consultando branch main no GitHub...")
+                                        RichText::new("Consultando última Release no GitHub...")
                                             .size(12.0)
                                             .color(ACCENT_PRIMARY),
                                     );
                                 }
                                 UpdateUiStatus::Result(UpdateCheckResult::UpToDate {
-                                    remote_sha,
-                                    commit_message,
+                                    remote_version,
+                                    summary,
                                     ..
                                 }) => {
                                     ui.label(
@@ -1372,33 +1426,35 @@ impl eframe::App for GgOptApp {
                                     );
                                     ui.add_space(4.0);
                                     ui.label(
-                                        RichText::new(format!("{remote_sha} · {commit_message}"))
+                                        RichText::new(format!("{remote_version} · {summary}"))
                                             .size(11.0)
                                             .monospace()
                                             .color(TEXT_SECONDARY),
                                     );
                                 }
                                 UpdateUiStatus::Result(UpdateCheckResult::UpdateAvailable {
-                                    remote_sha,
-                                    commit_message,
+                                    remote_version,
+                                    summary,
                                     html_url,
+                                    download_url,
                                     ..
                                 }) => {
                                     target_url = html_url.clone();
+                                    available_dl = download_url.clone();
                                     ui.label(
-                                        RichText::new("Nova atualização disponível no GitHub!")
-                                            .size(12.5)
-                                            .strong()
-                                            .color(STATUS_WARN),
+                                        RichText::new(format!(
+                                            "Nova versão disponível: {remote_version}"
+                                        ))
+                                        .size(12.5)
+                                        .strong()
+                                        .color(STATUS_WARN),
                                     );
                                     ui.add_space(4.0);
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Novo commit: {remote_sha} · {commit_message}"
-                                        ))
-                                        .size(11.0)
-                                        .monospace()
-                                        .color(TEXT_SECONDARY),
+                                        RichText::new(summary)
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(TEXT_SECONDARY),
                                     );
                                 }
                                 UpdateUiStatus::Result(UpdateCheckResult::Error(err)) => {
@@ -1410,12 +1466,38 @@ impl eframe::App for GgOptApp {
                                 }
                             });
 
+                            if self.updating_now {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Baixando gg-opt.exe da Release e reiniciando...")
+                                        .size(11.5)
+                                        .color(ACCENT_PRIMARY),
+                                );
+                            }
+                            if let Some(ref err) = self.update_apply_error {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(err).size(11.0).color(STATUS_DANGER));
+                            }
+
                             ui.add_space(10.0);
+                            if let Some(dl_url) = available_dl {
+                                ui.add_enabled_ui(!self.updating_now, |ui| {
+                                    let btn_lbl = if self.updating_now {
+                                        "Baixando atualização..."
+                                    } else {
+                                        "Baixar & Atualizar Agora"
+                                    };
+                                    if primary_button(ui, btn_lbl).clicked() {
+                                        self.start_update_download(dl_url);
+                                    }
+                                });
+                                ui.add_space(6.0);
+                            }
                             ui.horizontal(|ui| {
-                                let is_checking =
-                                    matches!(self.update_status, UpdateUiStatus::Checking);
-                                ui.add_enabled_ui(!is_checking, |ui| {
-                                    if primary_button(ui, "Verificar agora").clicked() {
+                                let busy = matches!(self.update_status, UpdateUiStatus::Checking)
+                                    || self.updating_now;
+                                ui.add_enabled_ui(!busy, |ui| {
+                                    if subtle_button(ui, "Verificar agora").clicked() {
                                         self.start_update_check();
                                     }
                                 });

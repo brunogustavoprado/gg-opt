@@ -1308,12 +1308,13 @@ mod win_http {
         Ok((secure, host, port, path.to_string()))
     }
 
-    pub fn request(
+    pub fn request_bytes(
         method: &str,
         full_url: &str,
         extra_headers: &str,
         body: Option<&str>,
-    ) -> Result<(u16, String), String> {
+        recv_timeout_ms: i32,
+    ) -> Result<(u16, Vec<u8>), String> {
         let api = get_api().ok_or_else(|| "winhttp.dll indisponível".to_string())?;
         let (secure, host, port, path) = parse_url(full_url)?;
 
@@ -1323,7 +1324,7 @@ mod win_http {
         const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
         unsafe {
-            let ua = to_wide_null("GG-OPT-Speake/1.0");
+            let ua = to_wide_null("GG-OPT/4.5");
             let session = (api.open)(
                 ua.as_ptr(),
                 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -1334,13 +1335,13 @@ mod win_http {
             if session.is_null() {
                 return Err("Falha ao abrir sessão WinHTTP".into());
             }
-            let _ = (api.set_timeouts)(session, 3000, 3500, 3500, 4500);
+            let _ = (api.set_timeouts)(session, 4000, 5000, 5000, recv_timeout_ms);
 
             let host_w = to_wide_null(&host);
             let conn = (api.connect)(session, host_w.as_ptr(), port, 0);
             if conn.is_null() {
                 (api.close)(session);
-                return Err("Falha ao conectar no host Supabase".into());
+                return Err("Falha ao conectar no servidor remoto".into());
             }
 
             let meth_w = to_wide_null(method);
@@ -1380,7 +1381,7 @@ mod win_http {
                 (api.close)(req);
                 (api.close)(conn);
                 (api.close)(session);
-                return Err("Erro de rede ao comunicar com Supabase".into());
+                return Err("Erro de rede HTTP ao comunicar com o servidor".into());
             }
 
             let mut status_code: u32 = 0;
@@ -1418,11 +1419,18 @@ mod win_http {
             (api.close)(req);
             (api.close)(conn);
             (api.close)(session);
-            Ok((
-                status_code as u16,
-                String::from_utf8_lossy(&resp_bytes).into_owned(),
-            ))
+            Ok((status_code as u16, resp_bytes))
         }
+    }
+
+    pub fn request(
+        method: &str,
+        full_url: &str,
+        extra_headers: &str,
+        body: Option<&str>,
+    ) -> Result<(u16, String), String> {
+        let (code, bytes) = request_bytes(method, full_url, extra_headers, body, 4500)?;
+        Ok((code, String::from_utf8_lossy(&bytes).into_owned()))
     }
 }
 
@@ -1439,6 +1447,21 @@ pub(crate) fn winhttp_request(
     #[cfg(not(windows))]
     {
         let _ = (method, full_url, extra_headers, body);
+        Err("WinHTTP disponível apenas no Windows".into())
+    }
+}
+
+pub(crate) fn winhttp_download_bytes(
+    full_url: &str,
+    extra_headers: &str,
+) -> Result<(u16, Vec<u8>), String> {
+    #[cfg(windows)]
+    {
+        win_http::request_bytes("GET", full_url, extra_headers, None, 45_000)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (full_url, extra_headers);
         Err("WinHTTP disponível apenas no Windows".into())
     }
 }
