@@ -795,7 +795,10 @@ impl eframe::App for GgOptApp {
         }
 
         // Intercept OS close (Alt+F4 / taskbar close) to minimize to System Tray unless exiting cleanly
-        if ctx.input(|i| i.viewport().close_requested()) && !self.force_quit {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.force_quit
+            && !self.tray.is_force_quit()
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }

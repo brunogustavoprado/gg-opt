@@ -39,6 +39,7 @@ pub struct SystemTrayService {
     rx: Receiver<TrayAction>,
     #[cfg(windows)]
     tray_hwnd: Arc<std::sync::atomic::AtomicIsize>,
+    force_quit: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SystemTrayService {
@@ -48,10 +49,13 @@ impl SystemTrayService {
         let tray_hwnd = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         #[cfg(windows)]
         let hwnd_clone = Arc::clone(&tray_hwnd);
+        let force_quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(windows)]
+        let quit_clone = Arc::clone(&force_quit);
 
         #[cfg(windows)]
         std::thread::spawn(move || {
-            win_tray::run_tray_loop(tx, hwnd_clone, Arc::from(on_wake));
+            win_tray::run_tray_loop(tx, hwnd_clone, quit_clone, Arc::from(on_wake));
         });
 
         #[cfg(not(windows))]
@@ -61,11 +65,16 @@ impl SystemTrayService {
             rx,
             #[cfg(windows)]
             tray_hwnd,
+            force_quit,
         }
     }
 
     pub fn try_recv(&self) -> Option<TrayAction> {
         self.rx.try_recv().ok()
+    }
+
+    pub fn is_force_quit(&self) -> bool {
+        self.force_quit.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -95,11 +104,11 @@ mod win_tray {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage,
-        RegisterClassExW, SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage,
-        IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SW_RESTORE, SW_SHOW, TPM_NONOTIFY,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
-        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW,
+        DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW,
+        PostQuitMessage, RegisterClassExW, SetForegroundWindow, ShowWindow, TrackPopupMenu,
+        TranslateMessage, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SW_RESTORE, SW_SHOW,
+        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW,
     };
 
     const WM_TRAY_CALLBACK: u32 = WM_APP + 101;
@@ -118,11 +127,13 @@ mod win_tray {
     struct TrayCtx {
         tx: Sender<TrayAction>,
         wake: Arc<dyn Fn() + Send + Sync>,
+        force_quit: Arc<std::sync::atomic::AtomicBool>,
     }
 
     pub fn run_tray_loop(
         tx: Sender<TrayAction>,
         hwnd_store: Arc<AtomicIsize>,
+        force_quit: Arc<std::sync::atomic::AtomicBool>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
         unsafe {
@@ -179,7 +190,11 @@ mod win_tray {
             }
             hwnd_store.store(hwnd as isize, Ordering::Relaxed);
 
-            let tray_ctx = Box::new(TrayCtx { tx, wake });
+            let tray_ctx = Box::new(TrayCtx {
+                tx,
+                wake,
+                force_quit,
+            });
             let ctx_ptr = Box::into_raw(tray_ctx);
             windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
                 hwnd,
@@ -266,6 +281,26 @@ mod win_tray {
         }
     }
 
+    fn stop_etw_fps_trace() {
+        use windows_sys::Win32::System::Diagnostics::Etw::{
+            ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
+        };
+        let name_w = to_wide_null("GGOptFpsTrace");
+        let prop_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + name_w.len() * 2 + 64;
+        let mut buf = vec![0u8; prop_size];
+        unsafe {
+            let props = &mut *(buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
+            props.Wnode.BufferSize = prop_size as u32;
+            props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+            let _ = ControlTraceW(
+                CONTROLTRACE_HANDLE { Value: 0 },
+                name_w.as_ptr(),
+                props,
+                EVENT_TRACE_CONTROL_STOP,
+            );
+        }
+    }
+
     unsafe fn show_context_menu(hwnd: HWND, ctx: &TrayCtx) {
         let menu = CreatePopupMenu();
         if menu.is_null() {
@@ -305,8 +340,27 @@ mod win_tray {
                 (ctx.wake)();
             }
             CMD_EXIT => {
+                ctx.force_quit
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = ctx.tx.send(TrayAction::ExitApp);
                 (ctx.wake)();
+
+                let title_w = to_wide_null("GG-OPT — Windows Performance & Optimization Suite");
+                let main_hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+                if !main_hwnd.is_null() {
+                    PostMessageW(main_hwnd, WM_CLOSE, 0, 0);
+                }
+
+                // Destroy the tray window immediately so GetMessageW exits and Shell_NotifyIconW(NIM_DELETE) runs cleanly.
+                DestroyWindow(hwnd);
+
+                // Fallback watchdog: if eframe/winit does not pump WM_CLOSE while hidden,
+                // stop the ETW trace session and terminate the process cleanly.
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    stop_etw_fps_trace();
+                    std::process::exit(0);
+                });
             }
             _ => {}
         }
