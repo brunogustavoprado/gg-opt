@@ -13,6 +13,8 @@ pub enum IconKind {
     Catalog,
     Snapshots,
     GpuTuner,
+    Gamepad,
+    OverlayHud,
     Bolt,
     Shield,
     Check,
@@ -162,6 +164,33 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, kind: IconKind, col
             painter.circle_stroke(Pos2::new(center.x + r * 0.44, center.y), r * 0.38, stroke);
             painter.circle_filled(Pos2::new(center.x - r * 0.44, center.y), size * 0.08, color);
             painter.circle_filled(Pos2::new(center.x + r * 0.44, center.y), size * 0.08, color);
+        }
+        IconKind::Gamepad => {
+            // Console controller silhouette
+            let body = Rect::from_center_size(center, Vec2::new(r * 2.1, r * 1.25));
+            painter.rect_stroke(body, Rounding::same(4.5), stroke);
+            // D-pad left
+            painter.line_segment(
+                [Pos2::new(center.x - r * 0.65, center.y), Pos2::new(center.x - r * 0.28, center.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x - r * 0.46, center.y - r * 0.19), Pos2::new(center.x - r * 0.46, center.y + r * 0.19)],
+                stroke,
+            );
+            // Face buttons right
+            painter.circle_filled(Pos2::new(center.x + r * 0.55, center.y - r * 0.14), size * 0.09, color);
+            painter.circle_filled(Pos2::new(center.x + r * 0.32, center.y + r * 0.14), size * 0.09, color);
+        }
+        IconKind::OverlayHud => {
+            // Top-left HUD frame inside screen
+            let scr = Rect::from_center_size(center, Vec2::new(r * 2.0, r * 1.5));
+            painter.rect_stroke(scr, Rounding::same(2.0), stroke);
+            let hud_pill = Rect::from_min_size(
+                Pos2::new(scr.left() + r * 0.25, scr.top() + r * 0.25),
+                Vec2::new(r * 0.72, r * 0.55),
+            );
+            painter.rect_filled(hud_pill, Rounding::same(1.5), color);
         }
         IconKind::Bolt => {
             let pts = [

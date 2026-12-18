@@ -1,4 +1,5 @@
 use crate::icons::IconKind;
+use crate::overlay::{show_mangohud_viewport, OverlayConfig};
 use crate::panels::risk_color;
 use crate::theme::{
     ACCENT_PRIMARY, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BG_TITLEBAR,
@@ -6,9 +7,9 @@ use crate::theme::{
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::widgets::{
-    badge, card, card_accent, custom_titlebar, danger_button, diff_highlight_row, glow_area_chart,
+    badge, card, card_accent, danger_button, diff_highlight_row, glow_area_chart,
     glow_radial_gauge, hero_header, inset_box, modal_scrim, pill_toggle, primary_button, score_bar,
-    segmented_bar, sidebar_group_label, sidebar_nav_item, subtle_button,
+    segmented_bar, sidebar_group_label, sidebar_nav_item, steam_mode_titlebar, subtle_button,
 };
 use egui::{Align, Color32, Layout, Margin, RichText, Rounding, ScrollArea, Stroke, Ui, Vec2};
 use gg_opt_core::{
@@ -25,6 +26,8 @@ use gg_opt_win32::display_edid::{
     clear_edid_override, hot_restart_gpu_driver, read_active_monitors_edid, MonitorInfo,
 };
 use gg_opt_win32::exterminator::{bad_process_catalog, BadProcessTarget};
+use gg_opt_win32::fps_tracker::FpsTrackerService;
+use gg_opt_win32::game_scanner::{scan_installed_games, DetectedGame, GamePlatform};
 use gg_opt_win32::gpu_tuner::{
     GpuCapabilities, GpuOcProfile, GpuProfilesStore, GpuTunerEngine,
 };
@@ -41,6 +44,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppMode {
+    Optimization,
+    Gaming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GamingSubTab {
+    Library,
+    Overlay,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -220,6 +235,20 @@ pub struct GgOptApp {
     pub gpu_watchdog: Option<GpuWatchdog>,
     pub gpu_stability_test: Option<GpuStabilityState>,
     pub gpu_crash_guard_banner: bool,
+
+    // Steam-style Gaming Hub & MangoHud FPS Overlay
+    pub app_mode: AppMode,
+    pub gaming_subtab: GamingSubTab,
+    pub fps_tracker: FpsTrackerService,
+    pub overlay_cfg: OverlayConfig,
+    pub games: Vec<DetectedGame>,
+    pub selected_game_id: Option<String>,
+    pub game_filter: Option<GamePlatform>,
+    pub game_search: String,
+    pub games_scan_rx: Option<Receiver<Vec<DetectedGame>>>,
+    pub cover_textures: HashMap<String, Option<egui::TextureHandle>>,
+    pub custom_game_title: String,
+    pub custom_game_path: String,
 }
 
 impl GgOptApp {
@@ -254,6 +283,12 @@ impl GgOptApp {
                 .set_auto_game_oc_profile(Some(auto_prof.clone()));
         }
         let cfg = telemetry.controls.export_config();
+        let fps_tracker = FpsTrackerService::start();
+        let overlay_cfg = OverlayConfig::load();
+        let (games_tx, games_scan_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = games_tx.send(scan_installed_games());
+        });
         let tweaks = all_tweaks();
         let monitors = read_active_monitors_edid();
         let first_mon = monitors.first();
@@ -321,6 +356,18 @@ impl GgOptApp {
             gpu_watchdog: None,
             gpu_stability_test: None,
             gpu_crash_guard_banner,
+            app_mode: AppMode::Optimization,
+            gaming_subtab: GamingSubTab::Library,
+            fps_tracker,
+            overlay_cfg,
+            games: Vec::new(),
+            selected_game_id: None,
+            game_filter: None,
+            game_search: String::new(),
+            games_scan_rx: Some(games_scan_rx),
+            cover_textures: HashMap::new(),
+            custom_game_title: String::new(),
+            custom_game_path: String::new(),
         };
         app.refresh_running_exes();
         app.refresh_states();
@@ -624,6 +671,19 @@ impl GgOptApp {
             }
         }
 
+        if let Some(rx) = &self.games_scan_rx {
+            if let Ok(found) = rx.try_recv() {
+                let cnt = found.len();
+                if self.selected_game_id.is_none() {
+                    self.selected_game_id = found.first().map(|g| g.id.clone());
+                }
+                self.games = found;
+                self.games_scan_rx = None;
+                self.action_logs
+                    .push(format!("Biblioteca Gaming: {cnt} jogos detectados."));
+            }
+        }
+
         if let Some(wd) = &self.oc_watchdog {
             if Instant::now() >= wd.expires_at {
                 let path = wd.device_params_path.clone();
@@ -687,13 +747,22 @@ impl GgOptApp {
 impl eframe::App for GgOptApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
-        if self.applying || self.gpu_watchdog.is_some() || self.gpu_stability_test.as_ref().map(|s| !s.finished).unwrap_or(false) {
-            ctx.request_repaint_after(Duration::from_millis(90));
+        if self.overlay_cfg.enabled
+            || self.applying
+            || self.gpu_watchdog.is_some()
+            || self
+                .gpu_stability_test
+                .as_ref()
+                .map(|s| !s.finished)
+                .unwrap_or(false)
+            || (self.app_mode == AppMode::Gaming && self.gaming_subtab == GamingSubTab::Overlay)
+        {
+            ctx.request_repaint_after(Duration::from_millis(60));
         } else {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
-        // Custom Frameless Metallic Titlebar
+        // Steam-Style Top Mode Bar (`OTIMIZAÇÃO` | `GAMING`) + FPS HUD Quick Toggle
         let admin_label = if self.sys.is_admin {
             ("ADMIN", STATUS_OK)
         } else {
@@ -712,7 +781,28 @@ impl eframe::App for GgOptApp {
             (&ram_pill, TEXT_SECONDARY),
             (&os_pill, TEXT_SECONDARY),
         ];
-        custom_titlebar(ctx, "GG-OPT", &pills);
+        let mut mode_idx = match self.app_mode {
+            AppMode::Optimization => 0,
+            AppMode::Gaming => 1,
+        };
+        let mut hud_on = self.overlay_cfg.enabled;
+        if steam_mode_titlebar(ctx, &mut mode_idx, &["OTIMIZAÇÃO", "GAMING"], &mut hud_on, &pills)
+        {
+            self.overlay_cfg.enabled = hud_on;
+            let _ = self.overlay_cfg.save();
+        }
+        self.app_mode = if mode_idx == 1 {
+            AppMode::Gaming
+        } else {
+            AppMode::Optimization
+        };
+
+        // Render Floating MangoHud Click-Through FPS Overlay Viewport when active
+        if self.overlay_cfg.enabled {
+            let snap_now = self.telemetry.latest();
+            let fps_now = self.fps_tracker.latest();
+            show_mangohud_viewport(ctx, &self.overlay_cfg, &snap_now, &fps_now);
+        }
 
         // Compact Bottom Status Bar + Collapsible Activity Drawer
         let latest_log = self
@@ -757,7 +847,7 @@ impl eframe::App for GgOptApp {
                             self.show_logs_drawer = !self.show_logs_drawer;
                         }
                         ui.label(
-                            RichText::new(format!("v3.4  ·  {form_str}"))
+                            RichText::new(format!("v4.0  ·  {form_str}"))
                                 .size(10.5)
                                 .color(TEXT_MUTED),
                         );
@@ -804,175 +894,182 @@ impl eframe::App for GgOptApp {
                 });
         }
 
-        // Calm Slim Left Sidebar (216px)
-        egui::SidePanel::left("sidebar")
-            .exact_width(216.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                    .inner_margin(Margin::symmetric(10.0, 12.0)),
-            )
-            .show(ctx, |ui| {
-                let (score_pct, applied, total) = self.optimization_score_pct();
-                inset_box(ui, |ui| {
-                    score_bar(ui, score_pct, &format!("Otimização ({applied}/{total})"));
-                });
+        match self.app_mode {
+            AppMode::Gaming => {
+                self.render_gaming_workspace(ctx);
+            }
+            AppMode::Optimization => {
+                // Calm Slim Left Sidebar (216px)
+                egui::SidePanel::left("sidebar")
+                    .exact_width(216.0)
+                    .frame(
+                        egui::Frame::none()
+                            .fill(BG_SIDEBAR)
+                            .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                            .inner_margin(Margin::symmetric(10.0, 12.0)),
+                    )
+                    .show(ctx, |ui| {
+                        let (score_pct, applied, total) = self.optimization_score_pct();
+                        inset_box(ui, |ui| {
+                            score_bar(ui, score_pct, &format!("Otimização ({applied}/{total})"));
+                        });
 
-                ScrollArea::vertical().show(ui, |ui| {
-                    sidebar_group_label(ui, "VISÃO GERAL");
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Dashboard,
-                        "Dashboard",
-                        None,
-                        self.active_tab == NavTab::Dashboard,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::Dashboard;
-                    }
+                        ScrollArea::vertical().show(ui, |ui| {
+                            sidebar_group_label(ui, "VISÃO GERAL");
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Dashboard,
+                                "Dashboard",
+                                None,
+                                self.active_tab == NavTab::Dashboard,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::Dashboard;
+                            }
 
-                    sidebar_group_label(ui, "LIMPEZA & PROCESSOS");
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Exterminator,
-                        "Exterminador IFEO",
-                        Some("18"),
-                        self.active_tab == NavTab::Exterminator,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::Exterminator;
-                    }
-                    let proc_cnt = format!("{}", self.processes.len());
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Processes,
-                        "Processos Ao Vivo",
-                        Some(&proc_cnt),
-                        self.active_tab == NavTab::Processes,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::Processes;
-                    }
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Cleaner,
-                        "Limpeza Profunda",
-                        None,
-                        self.active_tab == NavTab::Cleaner,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::Cleaner;
-                    }
+                            sidebar_group_label(ui, "LIMPEZA & PROCESSOS");
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Exterminator,
+                                "Exterminador IFEO",
+                                Some("18"),
+                                self.active_tab == NavTab::Exterminator,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::Exterminator;
+                            }
+                            let proc_cnt = format!("{}", self.processes.len());
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Processes,
+                                "Processos Ao Vivo",
+                                Some(&proc_cnt),
+                                self.active_tab == NavTab::Processes,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::Processes;
+                            }
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Cleaner,
+                                "Limpeza Profunda",
+                                None,
+                                self.active_tab == NavTab::Cleaner,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::Cleaner;
+                            }
 
-                    sidebar_group_label(ui, "SISTEMA & HARDWARE");
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Regedit,
-                        "Regedit Profundo",
-                        Some("44"),
-                        self.active_tab == NavTab::DeepRegedit,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::DeepRegedit;
-                    }
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Managers,
-                        "AppX, Serviços & Boot",
-                        None,
-                        self.active_tab == NavTab::Managers,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::Managers;
-                    }
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::GpuTuner,
-                        "GPU Tuner & OC",
-                        Some("OC"),
-                        self.active_tab == NavTab::GpuTuner,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::GpuTuner;
-                    }
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Display,
-                        "Monitor OC & VRR",
-                        None,
-                        self.active_tab == NavTab::DisplayOc,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::DisplayOc;
-                    }
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Network,
-                        "PCIe MSI & DNS",
-                        None,
-                        self.active_tab == NavTab::PciNetwork,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::PciNetwork;
-                    }
+                            sidebar_group_label(ui, "SISTEMA & HARDWARE");
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Regedit,
+                                "Regedit Profundo",
+                                Some("44"),
+                                self.active_tab == NavTab::DeepRegedit,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::DeepRegedit;
+                            }
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Managers,
+                                "AppX, Serviços & Boot",
+                                None,
+                                self.active_tab == NavTab::Managers,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::Managers;
+                            }
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::GpuTuner,
+                                "GPU Tuner & OC",
+                                Some("OC"),
+                                self.active_tab == NavTab::GpuTuner,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::GpuTuner;
+                            }
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Display,
+                                "Monitor OC & VRR",
+                                None,
+                                self.active_tab == NavTab::DisplayOc,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::DisplayOc;
+                            }
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Network,
+                                "PCIe MSI & DNS",
+                                None,
+                                self.active_tab == NavTab::PciNetwork,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::PciNetwork;
+                            }
 
-                    sidebar_group_label(ui, "CONTROLE");
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Catalog,
-                        "Catálogo Completo",
-                        Some("100"),
-                        self.active_tab == NavTab::Catalog,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::Catalog;
-                    }
-                    let snap_n = format!("{}", self.snapshots.len());
-                    if sidebar_nav_item(
-                        ui,
-                        IconKind::Snapshots,
-                        "Snapshots & Rollback",
-                        Some(&snap_n),
-                        self.active_tab == NavTab::Snapshots,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = NavTab::Snapshots;
-                    }
-                });
-            });
+                            sidebar_group_label(ui, "CONTROLE");
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Catalog,
+                                "Catálogo Completo",
+                                Some("100"),
+                                self.active_tab == NavTab::Catalog,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::Catalog;
+                            }
+                            let snap_n = format!("{}", self.snapshots.len());
+                            if sidebar_nav_item(
+                                ui,
+                                IconKind::Snapshots,
+                                "Snapshots & Rollback",
+                                Some(&snap_n),
+                                self.active_tab == NavTab::Snapshots,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = NavTab::Snapshots;
+                            }
+                        });
+                    });
 
-        // Main Workspace Canvas
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_CANVAS)
-                    .inner_margin(Margin::symmetric(20.0, 18.0)),
-            )
-            .show(ctx, |ui| match self.active_tab {
-                NavTab::Dashboard => self.render_dashboard(ui),
-                NavTab::Exterminator => self.render_exterminator_tab(ui),
-                NavTab::DeepRegedit => self.render_deep_regedit_tab(ui),
-                NavTab::Processes => self.render_processes_tab(ui),
-                NavTab::Cleaner => self.render_cleaner_tab(ui),
-                NavTab::Managers => self.render_managers_tab(ui),
-                NavTab::GpuTuner => self.render_gpu_tuner_tab(ui),
-                NavTab::DisplayOc => self.render_display_oc_tab(ui),
-                NavTab::PciNetwork => self.render_pci_network_tab(ui),
-                NavTab::Catalog => self.render_catalog_tab(ui),
-                NavTab::Snapshots => self.render_snapshots_tab(ui),
-            });
+                // Main Workspace Canvas
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::none()
+                            .fill(BG_CANVAS)
+                            .inner_margin(Margin::symmetric(20.0, 18.0)),
+                    )
+                    .show(ctx, |ui| match self.active_tab {
+                        NavTab::Dashboard => self.render_dashboard(ui),
+                        NavTab::Exterminator => self.render_exterminator_tab(ui),
+                        NavTab::DeepRegedit => self.render_deep_regedit_tab(ui),
+                        NavTab::Processes => self.render_processes_tab(ui),
+                        NavTab::Cleaner => self.render_cleaner_tab(ui),
+                        NavTab::Managers => self.render_managers_tab(ui),
+                        NavTab::GpuTuner => self.render_gpu_tuner_tab(ui),
+                        NavTab::DisplayOc => self.render_display_oc_tab(ui),
+                        NavTab::PciNetwork => self.render_pci_network_tab(ui),
+                        NavTab::Catalog => self.render_catalog_tab(ui),
+                        NavTab::Snapshots => self.render_snapshots_tab(ui),
+                    });
+            }
+        }
 
         // Backdrop scrim whenever any modal is active
         let has_modal = self.oc_watchdog.is_some()

@@ -3,6 +3,8 @@ pub mod commands;
 pub mod ddcci;
 pub mod display_edid;
 pub mod exterminator;
+pub mod fps_tracker;
+pub mod game_scanner;
 pub mod gpu_tuner;
 pub mod managers;
 pub mod memory_timer;

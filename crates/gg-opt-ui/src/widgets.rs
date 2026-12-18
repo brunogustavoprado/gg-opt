@@ -305,6 +305,251 @@ pub fn segmented_bar<T: Copy + PartialEq>(
     changed
 }
 
+/// Steam-style frameless titlebar with prominent top mode switcher (`OTIMIZAÇÃO` | `GAMING`) and FPS HUD toggle.
+pub fn steam_mode_titlebar(
+    ctx: &egui::Context,
+    active_idx: &mut usize,
+    modes: &[&str],
+    hud_enabled: &mut bool,
+    right_pills: &[(&str, Color32)],
+) -> bool {
+    let mut hud_toggled = false;
+    let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
+    egui::TopBottomPanel::top("custom_titlebar")
+        .exact_height(46.0)
+        .frame(
+            egui::Frame::none()
+                .fill(BG_TITLEBAR)
+                .inner_margin(Margin::symmetric(14.0, 0.0)),
+        )
+        .show(ctx, |ui| {
+            let panel_rect = ui.max_rect().expand2(Vec2::new(14.0, 0.0));
+            ui.painter().line_segment(
+                [panel_rect.left_top(), panel_rect.right_top()],
+                Stroke::new(1.0_f32, BORDER_TOP_SHEEN),
+            );
+            ui.painter().line_segment(
+                [panel_rect.left_bottom(), panel_rect.right_bottom()],
+                Stroke::new(1.0_f32, BORDER_HAIRLINE),
+            );
+
+            ui.horizontal_centered(|ui| {
+                // Brand emblem + GG-OPT
+                let emblem_size = Vec2::splat(24.0);
+                let (emblem_rect, _) = ui.allocate_exact_size(emblem_size, Sense::hover());
+                if ui.is_rect_visible(emblem_rect) {
+                    let glow = Color32::from_rgba_unmultiplied(
+                        ACCENT_PRIMARY.r(),
+                        ACCENT_PRIMARY.g(),
+                        ACCENT_PRIMARY.b(),
+                        32,
+                    );
+                    let stroke = Color32::from_rgba_unmultiplied(
+                        ACCENT_PRIMARY.r(),
+                        ACCENT_PRIMARY.g(),
+                        ACCENT_PRIMARY.b(),
+                        115,
+                    );
+                    ui.painter().rect(
+                        emblem_rect,
+                        Rounding::same(6.0),
+                        glow,
+                        Stroke::new(1.0_f32, stroke),
+                    );
+                    draw_icon(
+                        ui.painter(),
+                        emblem_rect.center(),
+                        13.0_f32,
+                        IconKind::Bolt,
+                        ACCENT_PRIMARY,
+                    );
+                }
+                ui.label(
+                    RichText::new("GG-OPT")
+                        .size(13.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(10.0);
+
+                // Steam-style prominent top tabs (OTIMIZAÇÃO | GAMING)
+                for (i, label) in modes.iter().enumerate() {
+                    let active = *active_idx == i;
+                    let w = (label.len() as f32 * 8.2_f32 + 26.0_f32).max(106.0_f32);
+                    let (tab_rect, tab_resp) =
+                        ui.allocate_exact_size(Vec2::new(w, 42.0), Sense::click());
+                    if ui.is_rect_visible(tab_rect) {
+                        if tab_resp.hovered() && !active {
+                            ui.painter().rect_filled(
+                                tab_rect.shrink2(Vec2::new(2.0_f32, 6.0_f32)),
+                                Rounding::same(6.0),
+                                BG_HOVER,
+                            );
+                        }
+                        let col = if active {
+                            TEXT_PRIMARY
+                        } else if tab_resp.hovered() {
+                            TEXT_SECONDARY
+                        } else {
+                            TEXT_MUTED
+                        };
+                        ui.painter().text(
+                            tab_rect.center(),
+                            Align2::CENTER_CENTER,
+                            *label,
+                            FontId::proportional(13.0),
+                            col,
+                        );
+                        if active {
+                            let bar = Rect::from_min_max(
+                                Pos2::new(tab_rect.left() + 8.0_f32, tab_rect.bottom() - 3.0_f32),
+                                Pos2::new(tab_rect.right() - 8.0_f32, tab_rect.bottom()),
+                            );
+                            ui.painter()
+                                .rect_filled(bar, Rounding::same(1.5), ACCENT_PRIMARY);
+                        }
+                    }
+                    if tab_resp.clicked() {
+                        *active_idx = i;
+                    }
+                }
+
+                // Draggable spacer
+                let pills_est_w: f32 = right_pills
+                    .iter()
+                    .map(|(txt, _)| (txt.len() as f32 * 6.5_f32) + 22.0_f32)
+                    .sum();
+                let hud_pill_w = 88.0_f32;
+                let controls_w = 104.0_f32;
+                let drag_w = (ui.available_width() - pills_est_w - hud_pill_w - controls_w).max(24.0_f32);
+                let (_drag_rect, drag_resp) =
+                    ui.allocate_exact_size(Vec2::new(drag_w, 40.0), Sense::click_and_drag());
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if drag_resp.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    // Close (×)
+                    let (close_rect, close_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                    if ui.is_rect_visible(close_rect) {
+                        let fill = if close_resp.hovered() {
+                            Color32::from_rgba_unmultiplied(
+                                STATUS_DANGER.r(),
+                                STATUS_DANGER.g(),
+                                STATUS_DANGER.b(),
+                                60,
+                            )
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter()
+                            .rect_filled(close_rect, Rounding::same(5.0), fill);
+                        let col = if close_resp.hovered() {
+                            STATUS_DANGER
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let c = close_rect.center();
+                        let d = 4.2_f32;
+                        ui.painter().line_segment(
+                            [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+                            Stroke::new(1.3_f32, col),
+                        );
+                        ui.painter().line_segment(
+                            [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
+                            Stroke::new(1.3_f32, col),
+                        );
+                    }
+                    if close_resp.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+
+                    // Maximize (□)
+                    let (max_rect, max_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                    if ui.is_rect_visible(max_rect) {
+                        if max_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(max_rect, Rounding::same(5.0), BG_HOVER);
+                        }
+                        let col = if max_resp.hovered() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let box_rect = Rect::from_center_size(max_rect.center(), Vec2::splat(9.0));
+                        ui.painter().rect_stroke(
+                            box_rect,
+                            Rounding::same(1.5),
+                            Stroke::new(1.2_f32, col),
+                        );
+                    }
+                    if max_resp.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                    }
+
+                    // Minimize (—)
+                    let (min_rect, min_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 24.0), Sense::click());
+                    if ui.is_rect_visible(min_rect) {
+                        if min_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(min_rect, Rounding::same(5.0), BG_HOVER);
+                        }
+                        let col = if min_resp.hovered() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let c = min_rect.center();
+                        ui.painter().line_segment(
+                            [Pos2::new(c.x - 4.5_f32, c.y), Pos2::new(c.x + 4.5_f32, c.y)],
+                            Stroke::new(1.3_f32, col),
+                        );
+                    }
+                    if min_resp.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+
+                    // Quick MangoHud FPS HUD toggle pill
+                    let hud_col = if *hud_enabled { STATUS_OK } else { TEXT_MUTED };
+                    let hud_fill = if *hud_enabled {
+                        Color32::from_rgba_unmultiplied(STATUS_OK.r(), STATUS_OK.g(), STATUS_OK.b(), 26)
+                    } else {
+                        BG_SURFACE_ALT
+                    };
+                    let hud_stroke = if *hud_enabled { STATUS_OK } else { BORDER_HAIRLINE };
+                    let hud_btn = egui::Button::new(
+                        RichText::new(if *hud_enabled { "FPS HUD ON" } else { "FPS HUD" })
+                            .size(10.5)
+                            .strong()
+                            .color(hud_col),
+                    )
+                    .fill(hud_fill)
+                    .stroke(Stroke::new(1.0_f32, hud_stroke))
+                    .rounding(Rounding::same(5.0));
+                    if ui.add(hud_btn).clicked() {
+                        *hud_enabled = !*hud_enabled;
+                        hud_toggled = true;
+                    }
+
+                    for (txt, col) in right_pills.iter().rev() {
+                        badge(ui, txt, *col);
+                    }
+                });
+            });
+        });
+
+    hud_toggled
+}
+
 /// 240-degree precision radial arc gauge drawn directly via Painter.
 pub fn radial_gauge(
     ui: &mut Ui,

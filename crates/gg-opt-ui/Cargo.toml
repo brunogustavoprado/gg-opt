@@ -11,3 +11,6 @@ gg-opt-telemetry = { path = "../gg-opt-telemetry" }
 gg-opt-tweaks = { path = "../gg-opt-tweaks" }
 eframe.workspace = true
 egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-sys.workspace = true

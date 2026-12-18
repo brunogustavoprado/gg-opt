@@ -1,5 +1,7 @@
 pub mod app;
+pub mod gaming;
 pub mod icons;
+pub mod overlay;
 pub mod panels;
 pub mod theme;
 pub mod widgets;
