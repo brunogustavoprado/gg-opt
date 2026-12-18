@@ -8,7 +8,7 @@
 
 <!-- Animated Typing Header -->
 <a href="https://github.com/brunogustavoprado/gg-opt">
-  <img src="https://readme-typing-svg.demolab.com?font=Inter&weight=700&size=22&duration=2800&pause=900&color=5E72FF&center=true&vCenter=true&multiline=false&width=760&height=42&lines=100+Ferramentas+Nativas+para+Windows+10%2F11;3.6+MB+%C2%B7+Bin%C3%A1rio+%C3%9Anico+em+Rust+%C2%B7+Zero+Electron;Overclock+de+Monitor+EDID+%2B+Watchdog+15s;Exterminador+IFEO+Anti-Respawn+%2B+Regedit+Profundo;Snapshot+JSON+%2B+Rollback+1-Clique+e+WinRE+.reg" alt="GG-OPT Highlights" />
+  <img src="https://readme-typing-svg.demolab.com?font=Inter&weight=700&size=22&duration=2800&pause=900&color=5E72FF&center=true&vCenter=true&multiline=false&width=780&height=42&lines=100+Ferramentas+Nativas+para+Windows+10%2F11;4.0+MB+%C2%B7+Bin%C3%A1rio+%C3%9Anico+em+Rust+%C2%B7+Zero+Electron;Gaming+Hub+%2B+Overlay+FPS+Estilo+MangoHud;GPU+Tuner+%26+Monitor+OC+EDID+com+Watchdog+15s;Speake+Voz+%26+Chat+100%25+Online+(Supabase+%2B+TURN);Auto-Update+1-Clique+%2B+Segundo+Plano+na+Bandeja" alt="GG-OPT Highlights" />
 </a>
 
 <br/>
@@ -16,9 +16,10 @@
 <!-- Status & Tech Badges -->
 <p>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/RUST-100%25_NATIVO-5E72FF?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" /></a>
-  <a href="https://github.com/brunogustavoprado/gg-opt/releases"><img src="https://img.shields.io/badge/EXE_SIZE-3.64_MB-2DD4A0?style=for-the-badge&logo=windows&logoColor=white" alt="3.64 MB" /></a>
+  <a href="https://github.com/brunogustavoprado/gg-opt/releases/latest"><img src="https://img.shields.io/badge/EXE_SIZE-4.0_MB-2DD4A0?style=for-the-badge&logo=windows&logoColor=white" alt="4.0 MB" /></a>
   <img src="https://img.shields.io/badge/FERRAMENTAS-100_REAIS-5E72FF?style=for-the-badge&logo=lightning&logoColor=white" alt="100 Ferramentas" />
-  <img src="https://img.shields.io/badge/TESTES-52%2F52_PASSANDO-2DD4A0?style=for-the-badge&logo=checkmarx&logoColor=white" alt="52 Testes Passando" />
+  <img src="https://img.shields.io/badge/SPEAKE-VOZ_100%25_ONLINE-2DD4A0?style=for-the-badge&logo=webrtc&logoColor=white" alt="Speake Cloud Voice" />
+  <img src="https://img.shields.io/badge/TESTES-77%2F77_PASSANDO-2DD4A0?style=for-the-badge&logo=checkmarx&logoColor=white" alt="77 Testes Passando" />
   <a href="https://github.com/brunogustavoprado/gg-opt/actions"><img src="https://img.shields.io/github/actions/workflow/status/brunogustavoprado/gg-opt/release.yml?branch=main&style=for-the-badge&label=CI%20BUILD&color=2DD4A0" alt="CI Status" /></a>
   <a href="https://github.com/brunogustavoprado/gg-opt/releases/latest"><img src="https://img.shields.io/github/v/release/brunogustavoprado/gg-opt?style=for-the-badge&label=RELEASE&color=5E72FF" alt="Latest Release" /></a>
   <a href="https://github.com/brunogustavoprado/gg-opt/stargazers"><img src="https://img.shields.io/github/stars/brunogustavoprado/gg-opt?style=for-the-badge&color=F5B041" alt="GitHub Stars" /></a>
@@ -28,17 +29,19 @@
 
 <!-- Custom SVG Download Button -->
 <a href="https://github.com/brunogustavoprado/gg-opt/releases/latest">
-  <img src="docs/assets/download-button.svg" alt="Baixar GG-OPT v3.2 EXE Nativo" width="440" />
+  <img src="docs/assets/download-button.svg" alt="Baixar GG-OPT v4.5.0 EXE Nativo" width="440" />
 </a>
 
 <br/>
 
 <sub>
-  <a href="https://github.com/brunogustavoprado/gg-opt/releases/latest"><b>Download Direto (Releases)</b></a>
+  <a href="https://github.com/brunogustavoprado/gg-opt/releases/latest"><b>Download Direto (EXE Pronto)</b></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="https://github.com/brunogustavoprado/gg-opt/actions"><b>Builds do CI (Artifacts)</b></a>
+  <a href="#-speake--voz--chat-100-online"><b>Speake (Voz + Chat)</b></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-catálogo-completo-das-100-ferramentas"><b>Ver as 100 Ferramentas</b></a>
+  <a href="#-gaming-hub--overlay-fps-estilo-mangohud"><b>Gaming Hub + FPS HUD</b></a>
+  &nbsp;&nbsp;•&nbsp;&nbsp;
+  <a href="#-catálogo-completo-das-100-ferramentas"><b>100 Ferramentas</b></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-segurança--rollback-winre"><b>Segurança & Rollback</b></a>
 </sub>
@@ -49,15 +52,15 @@
 <p align="center"><img src="docs/assets/divider.svg" width="100%" alt="divider" /></p>
 <br/>
 
-## ⚡ Por que o GG-OPT existe?
+## ⚡ O que é o GG-OPT v4.5.0?
 
-O Windows 10 e o Windows 11 vêm carregados de telemetria, serviços em segundo plano, *ETW AutoLoggers* gravando no SSD, *Widgets/WebView2* devorando RAM e configurações de energia conservadoras que geram micro-stutters e input lag.
+O **GG-OPT** deixou de ser apenas um otimizador — agora é um **ecossistema completo e ultraleve para Windows 10/11** em um único executável nativo de **4,0 MB** escrito em **Rust + `egui` + Win32 / NT API** (zero Electron, zero WebView2, zero .NET), dividido em **3 modos integrados na barra superior estilo Steam**:
 
-O **GG-OPT** nasceu para transformar o Windows em uma estação de trabalho e jogos com a **leveza e responsividade do Linux**, sem instalar bloatware para remover bloatware:
+1. **`OTIMIZAÇÃO`** — **100 ferramentas nativas** de debloat, Regedit profundo, kernel, rede AFD, **Exterminador IFEO**, **PCIe MSI + Core Grid**, **Limpeza Profunda**, **Overclock de Monitor (EDID/VRR + DDC/CI)** e **GPU Tuner & OC**.
+2. **`GAMING`** — **Biblioteca automática de jogos** (Steam, Epic Games e Xbox) + **Overlay FPS estilo MangoHud** transparente, com atalho global, ativo apenas dentro de jogos e gráfico suave de frametime.
+3. **`SPEAKE`** — **Chat e Voz em tempo real 100% online** via **Supabase + Relay WebRTC TURN (`ExpressTURN`)**, sem abrir portas no roteador, sem expor IP público, com **Tag vinculada ao HWID**, supressão de ruído DSP, ping UDP real e **chamada contínua em segundo plano na Bandeja do Sistema**.
 
-- **Zero Electron, zero WebView2, zero .NET Runtime:** binário único de **3,64 MB** escrito em **Rust + `egui` + Win32 / NT API**, consumindo ~18–28 MB de RAM.
-- **Zero placebos da era Windows XP:** cada uma das **100 ferramentas** foi auditada contra a documentação do Windows 10/11 — chaves mortas/nocivas como `LargeSystemCache=1`, `DisablePagingExecutive=1`, `csrss.exe` Realtime, `EnablePreemption=0` e `TcpDelAckTicks` foram **intencionalmente banidas**.
-- **Transparência cirúrgica:** antes de gravar qualquer bit, você vê o **Dry-Run Diff** exato (`Antes -> Depois`), cria automaticamente um **Ponto de Restauração** + **Snapshot JSON** + **`emergency_rollback.reg`** para recuperação via Modo de Segurança / WinRE, e acompanha tudo com **Barra de Progresso Ao Vivo**.
+Tudo com **Auto-Update em 1 clique** pelo ícone ao lado de Minimizar na barra superior — o usuário final baixa só o `.exe` e se mantém atualizado sem tocar em código-fonte.
 
 ---
 
@@ -67,16 +70,38 @@ O **GG-OPT** nasceu para transformar o Windows em uma estação de trabalho e jo
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/preview-dashboard.png" alt="Dashboard Carbon & Precision" width="100%" />
+      <img src="docs/assets/preview-dashboard.png" alt="Dashboard de Otimização Carbon & Precision" width="100%" />
       <br/>
-      <b>Cockpit de Performance</b><br/>
-      <sub>Medidores radiais de 240°, Score do Sistema, sparklines ao vivo, perfis 1-clique e Auto-Game Boost</sub>
+      <b>1. Cockpit de Otimização (100 Ferramentas)</b><br/>
+      <sub>Medidores radiais de CPU/RAM/GPU, Score do Sistema, perfis 1-clique, Auto-Game Boost e barra de progresso ao vivo</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/preview-modules.png" alt="Módulos Avançados GG-OPT" width="100%" />
+      <img src="docs/assets/preview-gaming-hud.png" alt="Gaming Hub e Overlay FPS estilo MangoHud" width="100%" />
       <br/>
-      <b>Módulos Interativos de Hardware</b><br/>
-      <sub>PCIe MSI & Core Grid, Overclock EDID/VRR + DDC/CI, Exterminador IFEO e Regedit Diff</sub>
+      <b>2. Gaming Hub + Overlay FPS Estilo MangoHud</b><br/>
+      <sub>Detecção automática Steam/Epic/Xbox + HUD translúcido com GPU, CPU, RAM, FPS, 1% Low e gráfico suave de frametime</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-gpu-tuner.png" alt="GPU Tuner & Overclock com Curva de Fans" width="100%" />
+      <br/>
+      <b>3. GPU Tuner & Overclock (NVAPI / AMD ADL)</b><br/>
+      <sub>Sliders de Core/Mem/Power/Temp, curva de fans PWM interativa, Stress Test integrado e Watchdog de 15s contra crash</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-speake.png" alt="Speake Voz e Chat 100% Online" width="100%" />
+      <br/>
+      <b>4. Speake — Voz & Chat 100% Online</b><br/>
+      <sub>Tag fixa por HWID, ping UDP real no ExpressTURN, supressão de ruído DSP, chat persistente no Supabase e call na Bandeja</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/assets/preview-modules.png" alt="Módulos Avançados Hardware, EDID e IFEO" width="85%" />
+      <br/>
+      <b>5. Hardware & Kernel em Baixo Nível</b><br/>
+      <sub>Monitor Overclock (EDID CVT-RB2 / QFT / VRR + DDC/CI), Interrupt Affinity Grid <code>C0..CN</code>, Exterminador IFEO e Regedit Dry-Run Diff</sub>
     </td>
   </tr>
 </table>
@@ -84,66 +109,111 @@ O **GG-OPT** nasceu para transformar o Windows em uma estação de trabalho e jo
 
 ---
 
-## ⚔️ Comparativo: GG-OPT vs. Outras Soluções
-
-| Critério | **GG-OPT v3.2** | Apps em Electron / WebView2 | Scripts `.bat` / `.ps1` Cegos |
-| :--- | :---: | :---: | :---: |
-| **Tamanho & Consumo** | **3,64 MB (`~20 MB RAM`)** | 120–300 MB (`~250 MB RAM`) | Leve, porém sem interface |
-| **API Nativa Win32 / `ntdll`** | ✅ **Direto no Kernel/SCM/SetupAPI** | ❌ Depende de WebView2 | ❌ Spawn de dezenas de shells |
-| **Overclock de Monitor (CVT-RB2 / QFT / VRR)** | ✅ **EDID_OVERRIDE + Watchdog 15s** | ❌ | ❌ |
-| **Controle Hardware DDC/CI (`dxva2.dll`)** | ✅ **Sliders Brilho / Contraste** | ❌ | ❌ |
-| **Exterminador IFEO Anti-Respawn** | ✅ **18 alvos + lista blindada** | ⚠️ Básico | ❌ Quebra apps críticos |
-| **Prévia Dry-Run + Snapshot `.reg` WinRE** | ✅ **Automático em toda ação** | ⚠️ Parcial | ❌ Irreversível |
-| **Barra de Progresso & Relatório por Item** | ✅ **Streaming ao vivo** | ⚠️ Genérico | ❌ Texto corrido |
-
----
-
-## 🏛️ Arquitetura Nativa em 7 Crates
-
-```mermaid
-flowchart LR
-    UI["gg-opt-ui<br/>(egui Carbon & Precision)"] --> CORE["gg-opt-core<br/>(Trait Tweak · Diff · Snapshot)"]
-    UI --> TEL["gg-opt-telemetry<br/>(ISLC · ProBalance · Game Boost)"]
-    CORE --> TWEAKS["gg-opt-tweaks<br/>(10 Módulos · 100 Ferramentas)"]
-    TWEAKS --> SYS["gg-opt-sysinfo<br/>(OS · RAM · Laptop · GPU · NVMe)"]
-    CORE --> WIN32["gg-opt-win32<br/>(Registry · SCM · ntdll · SetupAPI · dxva2)"]
-    TWEAKS --> WIN32
-    TEL --> WIN32
-    APP["gg-opt-app<br/>(EXE 3.64 MB + CLI + UAC)"] --> UI
-    APP --> CORE
-```
-
----
-
-## 🧩 Destaques das 10 Abas do Cockpit
+## 🎙️ Speake — Voz & Chat 100% Online
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎯 Exterminador IFEO & Killer Ao Vivo</h3>
+      <h3>☁️ Zero Portas Abertas & Zero P2P</h3>
       <ul>
-        <li><b>Exterminador Anti-Respawn (18 alvos):</b> mata <code>Widgets.exe</code>, <code>CompatTelRunner.exe</code>, <code>WerFault.exe</code>, <code>PhoneExperienceHost.exe</code>, <code>OneDrive.exe</code>, <code>MicrosoftEdgeUpdate.exe</code>, <code>GoogleUpdate.exe</code>, <code>AdobeARM.exe</code>, <code>CCXProcess.exe</code>, <code>Overwolf.exe</code>, <code>EpicWebHelper.exe</code> e aplica trava IFEO.</li>
-        <li><b>Blindagem Rígida:</b> recusa bloquear processos vitais (<code>WmiPrvSE.exe</code>, <code>TextInputHost.exe</code>, <code>msedgewebview2.exe</code>, <code>NVDisplay.Container.exe</code>, <code>dwm.exe</code>).</li>
-        <li><b>Processos Ao Vivo:</b> barra visual de RAM, Matar, Pausar/Resumir (<code>NtSuspendProcess</code>), Trim Working Set, Prioridade e Afinidade CPU + <b>Modo Foco (Matar/Reviver <code>explorer.exe</code>)</b>.</li>
+        <li><b>Arquitetura 100% Online:</b> sinalização de presença, amizades, chamadas e chat persistente via <b>Supabase REST (<code>winhttp.dll</code>)</b> + áudio trafegado 100% via relay UDP <b>RFC 5766 WebRTC TURN (ExpressTURN)</b>.</li>
+        <li><b>Tag Speake Permanente por HWID:</b> gera seu identificador único <code>Nome#XXXX</code> determinístico a partir do <code>MachineGuid</code> do Windows — não muda mesmo se você baixar de novo ou trocar de pasta.</li>
+        <li><b>Ping UDP Real na Barra:</b> dispara pacotes <i>STUN Binding</i> periódicos no mesmo socket do relay de voz para exibir a latência real do áudio (<code>ONLINE · 22ms</code>).</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🖥️ Display OC, VRR, PCIe MSI & Limpeza</h3>
+      <h3>🎛️ Estúdio DSP & Segundo Plano</h3>
       <ul>
-        <li><b>Monitor Overclock (CRU-Lite):</b> lê resolução/Hz nativos do EDID, calcula <b>CVT-RB2</b> e <b>QFT (Large Vertical Total)</b>, grava <code>EDID_OVERRIDE</code> e reinicia a GPU via <b>SetupAPI</b> com <b>Watchdog de 15s</b>.</li>
-        <li><b>VRR & DDC/CI:</b> edita limites FreeSync/VRR (<code>0xFD</code>) e ajusta Brilho/Contraste físico direto no monitor via <code>dxva2.dll</code>.</li>
-        <li><b>PCIe MSI & Core Grid:</b> toggle de MSI Mode + grade visual <code>C0..CN</code> para isolar GPU/USB/Rede fora do Núcleo 0.</li>
-        <li><b>Limpeza Profunda (GB):</b> scanner de 8 diretórios reais (Temp, Prefetch, Windows Update, CrashDumps, Shader Caches) + <b>Benchmark DNS</b> 1-clique.</li>
+        <li><b>Pipeline DSP em Tempo Real:</b> Filtro Passa-Alta (HPF), Supressão Adaptativa de Ruído (<code>Off</code> / <code>Low</code> / <code>Medium</code> / <code>High</code>), Cancelamento/Ducking de Eco (AEC), AGC, Compressor/Limiter, VAD (Noise Gate) e <b>Push-to-Talk</b>.</li>
+        <li><b>Qualidade Configurável + Volume Individual:</b> codec IMA-ADPCM de baixa largura em <code>16 kHz</code>, <code>24 kHz</code> ou <code>48 kHz</code> com ajuste de volume até <code>200%</code> por amigo.</li>
+        <li><b>Segundo Plano na Bandeja:</b> fechar no <code>X</code> minimiza para a Bandeja mantendo a call ativa sem interrupções; encerrar via <b>Sair</b> envia <code>CALL_HANGUP</code> antes de fechar.</li>
       </ul>
     </td>
   </tr>
 </table>
 
+---
+
+## 🎮 Gaming Hub + Overlay FPS Estilo MangoHud
+
+- **Biblioteca Automática Multi-Plataforma:** varre instalações da **Steam** (`.vdf` / `.acf`), **Epic Games** (`Manifests/*.item`), **Xbox / Microsoft Store** (`MicrosoftGame.config`) e jogos adicionados manualmente.
+- **Overlay Transparente Estilo MangoHud:**
+  - Fundo translúcido sem bordas pesadas, exibindo **GPU (%, °C, W, MHz, VRAM)**, **CPU (%, °C)**, **RAM**, **FPS**, **1% Low**, **Frametime (ms)** e gráfico suave colorido.
+  - **Atalho Global** configurável (`F9`, `F10`, `Insert`, `ScrollLock`) para ligar/desligar dentro da partida.
+  - Opção **Apenas em Jogos** para manter a área de trabalho 100% limpa e ativar automaticamente ao focar qualquer jogo.
+
+---
+
+## 🔥 GPU Tuner & Monitor Overclock
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⚡ GPU Tuner & Overclock</h3>
+      <ul>
+        <li><b>Controle Direto de Hardware:</b> leitura e ajuste via <b>NVAPI</b> / <b>AMD ADL</b> (Core Offset, Memory Offset, Power Limit, Temp Limit e rotação de Ventoinhas).</li>
+        <li><b>Curva de Fans + 5 Perfis:</b> editor visual de pontos <code>°C → PWM%</code> com histerese, mais slots <code>Stock</code>, <code>Eco</code>, <code>Gaming</code>, <code>OC Max</code> e <code>Custom</code>.</li>
+        <li><b>Crash-Guard & Stress Test:</b> teste de estabilidade integrado com detecção de thermal throttling e <b>Watchdog de 15 segundos</b> (se o app/driver travar, volta para o estoque no boot seguinte).</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🖥️ Monitor OC, PCIe MSI & Exterminador</h3>
+      <ul>
+        <li><b>Monitor Overclock (CRU-Lite):</b> lê o EDID ativo, calcula timings <b>CVT-RB2</b> e <b>QFT (Large Vertical Total)</b>, grava <code>EDID_OVERRIDE</code>, edita faixa <b>FreeSync/VRR (<code>0xFD</code>)</b> e reinicia a GPU via <b>SetupAPI</b> com <b>Watchdog de 15s</b>.</li>
+        <li><b>Controle Hardware DDC/CI:</b> sliders reais de Brilho e Contraste físico do monitor via <code>dxva2.dll</code>.</li>
+        <li><b>Exterminador IFEO + Processos Ao Vivo:</b> trava de execução anti-respawn em 18 processos pesados (com lista blindada para proteger componentes críticos) + <b>PCIe MSI & Core Grid <code>C0..CN</code></b> + <b>Limpeza Profunda + Benchmark DNS</b>.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🔄 Auto-Update 1-Clique & Bandeja do Sistema
+
+- **Ícone de Atualização no Topo:** ao lado do botão Minimizar (`—`), verifica diretamente a última Release do repositório no GitHub (`releases/latest`) com fallback para `commits/main`.
+- **Atualização em 1 Clique para Usuário Final:** quando há versão nova, basta clicar em **`Baixar & Atualizar Agora`** — o próprio `gg-opt.exe` baixa o novo binário oficial via HTTPS (`winhttp.dll`), valida assinatura PE (`MZ`), fecha limpamente, substitui o executável e reabre na versão nova.
+- **Segundo Plano na Bandeja (`System Tray`):** menu rápido perto do relógio para **Abrir GG-OPT**, **Alternar Overlay FPS** e **Sair Completamente**.
+
+---
+
+## ⚔️ Comparativo: GG-OPT v4.5.0 vs. Outras Soluções
+
+| Critério | **GG-OPT v4.5.0** | Otimizadores Electron / .NET | Scripts `.bat` / `.ps1` |
+| :--- | :---: | :---: | :---: |
+| **Tamanho & Consumo** | **4,0 MB (`~20–30 MB RAM`)** | 120–300 MB (`~250 MB RAM`) | Leve, porém sem interface |
+| **API Nativa Win32 / `ntdll` / WinHTTP** | ✅ **Direto no Kernel, SCM, SetupAPI, NVAPI** | ❌ Depende de WebView2 / Runtime | ❌ Abre dezenas de shells |
+| **Gaming Hub + Overlay Estilo MangoHud** | ✅ **Biblioteca + HUD transparente + Hotkey** | ❌ | ❌ |
+| **GPU Tuner + Monitor OC (EDID/VRR/DDC)** | ✅ **Curva PWM + EDID + Watchdog 15s** | ❌ | ❌ |
+| **Voz & Chat 100% Online (Speake)** | ✅ **Supabase + ExpressTURN + DSP (Zero P2P)** | ❌ | ❌ |
+| **Auto-Update 1-Clique (Releases GitHub)** | ✅ **Sem baixar código-fonte** | ⚠️ Instaladores pesados | ❌ Manual |
+| **Prévia Dry-Run + Snapshot `.reg` WinRE** | ✅ **Automático em toda ação em lote** | ⚠️ Parcial | ❌ Irreversível |
+
+---
+
+## 🏛️ Arquitetura Nativa em 8 Crates
+
+```mermaid
+flowchart LR
+    UI["gg-opt-ui<br/>(egui Carbon · Gaming Hub · Speake UI)"] --> CORE["gg-opt-core<br/>(Trait Tweak · Diff · Snapshot)"]
+    UI --> TEL["gg-opt-telemetry<br/>(ISLC · ProBalance · Game Boost)"]
+    CORE --> TWEAKS["gg-opt-tweaks<br/>(10 Módulos · 100 Ferramentas)"]
+    TWEAKS --> SYS["gg-opt-sysinfo<br/>(OS · RAM · Laptop · GPU · NVMe)"]
+    CORE --> WIN32["gg-opt-win32<br/>(Registry · SetupAPI · NVAPI · dxva2 ·<br/>FPS DWM · Speake TURN/Supabase · Updater)"]
+    TWEAKS --> WIN32
+    TEL --> WIN32
+    APP["gg-opt-app<br/>(EXE Único 4.0 MB + CLI + Tray + UAC)"] --> UI
+    APP --> CORE
+    SRV["gg-opt-speake-server<br/>(Signaling / Relay Auxiliar)"]
+```
+
+---
+
 > [!IMPORTANT]
 > **Leveza Real no Windows ("Linux-Lean"):** Além dos ajustes de interface (`MenuShowDelay="0"`, `WaitToKillAppTimeout="2000"`, `AutoEndTasks="1"`, `VisualFXSetting=2`), o **Módulo 10** desativa 20+ **ETW AutoLoggers** (`Start=0`), consolida `SvcHostSplitThresholdInKB` conforme sua RAM, ajusta GUIDs ocultos de energia (`PERFEPP=0`, `SUB_INTSTEER MODE=4`, `LATENCYHINTPERF=100`) e gerencia serviços por usuário (`CDPUserSvc`, `WpnUserService`, `OneSyncSvc`, `cbdhsvc`).
 
 > [!WARNING]
-> **Perfil `Extreme` e Anti-Cheats:** O perfil `Extreme` inclui toggles como **VBS / HVCI** (`#54`) e **Mitigações Spectre/Meltdown** (`#55`). Anti-cheats de kernel modernos (como **Valorant Vanguard** e **FACEIT AC**) podem exigir HVCI/VBS ativados no Windows 11 — revise a prévia antes de confirmar e reinicie o PC após aplicar alterações de Kernel/Registro.
+> **Perfil `Extreme` e Anti-Cheats:** O perfil `Extreme` inclui toggles como **VBS / HVCI** (`#54`) e **Mitigações Spectre/Meltdown** (`#55`). Anti-cheats de kernel modernos (como **Valorant Vanguard** e **FACEIT AC**) podem exigir HVCI/VBS ativados no Windows 11 — revise a prévia Dry-Run antes de confirmar e reinicie o PC após aplicar alterações de Kernel/Registro.
 
 ---
 
@@ -213,8 +283,8 @@ Toda alteração executada em lote gera automaticamente em `%ProgramData%\GG-OPT
 
 <div align="center">
 
-Feito em **Rust puro** com foco obsessivo em performance real, segurança e transparência.<br/>
-Se o **GG-OPT** deixou o seu Windows mais leve e rápido, deixe uma ⭐ no repositório!
+Feito em **Rust puro** com foco obsessivo em performance real, voz cristalina e transparência.<br/>
+Se o **GG-OPT** deixou o seu Windows mais leve, seus jogos mais fluidos e sua call mais limpa, deixe uma ⭐ no repositório!
 
 <br/>
 
