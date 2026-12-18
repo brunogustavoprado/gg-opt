@@ -183,7 +183,7 @@ fn render_speake_sidebar(
                                     .unwrap_or_else(|| "ONLINE · SUPABASE".into());
                                 (ping, STATUS_OK)
                             } else {
-                                ("CONFIGURAR NUVEM".to_string(), STATUS_WARN)
+                                ("CONECTANDO...".to_string(), STATUS_WARN)
                             };
                             badge(ui, &status_lbl, status_col);
                         });
@@ -520,7 +520,7 @@ fn render_friend_chat_view(
                             if snap.supabase_connected {
                                 badge(ui, "NUVEM ONLINE", STATUS_OK);
                             } else {
-                                badge(ui, "AGUARDANDO CONFIG. SUPABASE", STATUS_WARN);
+                                badge(ui, "CONECTANDO...", STATUS_WARN);
                             }
                         });
                     });
@@ -529,17 +529,12 @@ fn render_friend_chat_view(
                         ui.label(RichText::new(err).size(11.0).color(STATUS_DANGER));
                     }
                     ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        if primary_button(ui, "+ Adicionar Amigo").clicked() {
-                            ui_state.add_friend_name.clear();
-                            ui_state.add_friend_tag.clear();
-                            ui_state.add_friend_error = None;
-                            ui_state.show_add_friend_modal = true;
-                        }
-                        if subtle_button(ui, "Configurar Voz & Nuvem (Supabase / TURN)").clicked() {
-                            ui_state.show_voice_settings = true;
-                        }
-                    });
+                    if primary_button(ui, "+ Adicionar Amigo").clicked() {
+                        ui_state.add_friend_name.clear();
+                        ui_state.add_friend_tag.clear();
+                        ui_state.add_friend_error = None;
+                        ui_state.show_add_friend_modal = true;
+                    }
                     ui.add_space(8.0);
                 });
             });
