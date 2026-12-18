@@ -609,7 +609,7 @@ impl GgOptApp {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Opacidade do Fundo:").size(12.0).color(TEXT_SECONDARY));
-                            ui.add(egui::Slider::new(&mut self.overlay_cfg.opacity, 0.2..=0.96));
+                            ui.add(egui::Slider::new(&mut self.overlay_cfg.opacity, 0.0..=0.90));
                         });
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Escala do HUD:").size(12.0).color(TEXT_SECONDARY));

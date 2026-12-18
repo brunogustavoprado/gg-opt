@@ -61,10 +61,10 @@ impl Default for OverlayConfig {
             hotkey: OverlayHotkey::ShiftF12,
             layout: OverlayLayout::MangoVertical,
             corner: OverlayCorner::TopLeft,
-            opacity: 0.78,
+            opacity: 0.45,
             scale: 1.0,
-            margin_x: 18,
-            margin_y: 18,
+            margin_x: 16,
+            margin_y: 16,
             show_fps: true,
             show_1pct_low: true,
             show_frametime_graph: true,
@@ -107,7 +107,7 @@ impl OverlayConfig {
         let s = self.scale.clamp(0.75, 1.6);
         match self.layout {
             OverlayLayout::MangoVertical => {
-                let mut rows = 1.0_f32; // header
+                let mut rows = 0.0_f32;
                 if self.show_gpu {
                     rows += 1.0;
                 }
@@ -123,22 +123,24 @@ impl OverlayConfig {
                 if self.show_fps {
                     rows += 1.0;
                 }
-                let graph_h = if self.show_frametime_graph { 46.0 } else { 0.0 };
-                Vec2::new(260.0 * s, (18.0 + rows * 20.5 + graph_h) * s)
+                let graph_h = if self.show_frametime_graph { 42.0 } else { 0.0 };
+                Vec2::new(236.0 * s, (12.0 + rows.max(1.0) * 19.0 + graph_h) * s)
             }
-            OverlayLayout::MangoHorizontal => Vec2::new(620.0 * s, 38.0 * s),
-            OverlayLayout::CompactPill => Vec2::new(246.0 * s, 36.0 * s),
+            OverlayLayout::MangoHorizontal => Vec2::new(590.0 * s, 32.0 * s),
+            OverlayLayout::CompactPill => Vec2::new(224.0 * s, 30.0 * s),
         }
     }
 }
 
-// MangoHud signature palette
-const MANGO_GPU: Color32 = Color32::from_rgb(46, 212, 138);
-const MANGO_CPU: Color32 = Color32::from_rgb(72, 178, 255);
-const MANGO_RAM: Color32 = Color32::from_rgb(220, 114, 168);
-const MANGO_FPS: Color32 = Color32::from_rgb(255, 184, 56);
-const MANGO_TEXT: Color32 = Color32::from_rgb(242, 245, 250);
-const MANGO_MUTED: Color32 = Color32::from_rgb(164, 172, 188);
+// Official MangoHud palette (#020202 bg, #2E9762 GPU, #AD64C1 VRAM, #2E97CB CPU, #C26693 RAM, #EB5B5B FPS/API, #00FF00 Frametime)
+const MANGO_GPU: Color32 = Color32::from_rgb(0x2E, 0x97, 0x62);
+const MANGO_VRAM: Color32 = Color32::from_rgb(0xAD, 0x64, 0xC1);
+const MANGO_CPU: Color32 = Color32::from_rgb(0x2E, 0x97, 0xCB);
+const MANGO_RAM: Color32 = Color32::from_rgb(0xC2, 0x66, 0x93);
+const MANGO_FPS: Color32 = Color32::from_rgb(0xEB, 0x5B, 0x5B);
+const MANGO_FT: Color32 = Color32::from_rgb(0x00, 0xFF, 0x00);
+const MANGO_TEXT: Color32 = Color32::WHITE;
+const MANGO_MUTED: Color32 = Color32::from_rgb(200, 206, 216);
 
 pub fn draw_mangohud_contents(
     ui: &mut Ui,
@@ -147,9 +149,8 @@ pub fn draw_mangohud_contents(
     fps: &FpsSnapshot,
 ) {
     let s = cfg.scale.clamp(0.75, 1.6);
-    let bg_alpha = (cfg.opacity.clamp(0.15, 0.98) * 255.0).round() as u8;
-    let bg = Color32::from_rgba_unmultiplied(10, 12, 16, bg_alpha);
-    let border = Color32::from_rgba_unmultiplied(255, 255, 255, 28);
+    let bg_alpha = (cfg.opacity.clamp(0.0, 0.92) * 255.0).round() as u8;
+    let bg = Color32::from_rgba_unmultiplied(2, 2, 2, bg_alpha);
 
     let gpu_load = snap.gpu.as_ref().map(|g| g.gpu_load_pct).unwrap_or(0);
     let gpu_temp = snap.gpu.as_ref().map(|g| g.temp_c).unwrap_or(0);
@@ -168,9 +169,9 @@ pub fn draw_mangohud_contents(
 
     egui::Frame::none()
         .fill(bg)
-        .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(8.0 * s))
-        .inner_margin(Margin::symmetric(11.0 * s, 8.0 * s))
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(2.0 * s))
+        .inner_margin(Margin::symmetric(9.0 * s, 6.0 * s))
         .show(ui, |ui| match cfg.layout {
             OverlayLayout::CompactPill => {
                 ui.horizontal_centered(|ui| {
@@ -240,28 +241,7 @@ pub fn draw_mangohud_contents(
             }
             OverlayLayout::MangoVertical => {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0 * s;
-
-                    // Header bar
-                    ui.horizontal(|ui| {
-                        let title = snap
-                            .active_game
-                            .as_deref()
-                            .unwrap_or("GG-OPT HUD");
-                        ui.label(
-                            egui::RichText::new(title)
-                                .font(FontId::monospace(11.0 * s))
-                                .strong()
-                                .color(MANGO_MUTED),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(fps.source.label())
-                                    .font(FontId::monospace(9.5 * s))
-                                    .color(MANGO_MUTED),
-                            );
-                        });
-                    });
+                    ui.spacing_mut().item_spacing.y = 2.0 * s;
 
                     if cfg.show_gpu {
                         let mut g_parts = vec![format!("{gpu_load:>3}%")];
@@ -281,11 +261,11 @@ pub fn draw_mangohud_contents(
                         } else if vram_used_gb > 0.05 && gpu_clk > 0 {
                             format!("{vram_used_gb:.1}G  {gpu_clk:>4}MHz")
                         } else if vram_used_gb > 0.05 {
-                            format!("{vram_used_gb:.1} GB usado")
+                            format!("{vram_used_gb:.1} GB")
                         } else {
                             format!("{gpu_clk:>4} MHz")
                         };
-                        hud_row(ui, s, "VRAM", MANGO_GPU, &vram_txt);
+                        hud_row(ui, s, "VRAM", MANGO_VRAM, &vram_txt);
                     }
                     if cfg.show_cpu {
                         hud_row(
@@ -293,7 +273,7 @@ pub fn draw_mangohud_contents(
                             s,
                             "CPU",
                             MANGO_CPU,
-                            &format!("{:>3.0}%  {}T", snap.cpu_usage_pct, snap.process_count),
+                            &format!("{:>3.0}%", snap.cpu_usage_pct),
                         );
                     }
                     if cfg.show_ram {
@@ -302,10 +282,14 @@ pub fn draw_mangohud_contents(
                             s,
                             "RAM",
                             MANGO_RAM,
-                            &format!("{:.1}/{:.0} GB ({}%)", snap.ram_used_gb, snap.ram_total_gb, snap.ram_load_pct),
+                            &format!("{:.1} / {:.0} GB", snap.ram_used_gb, snap.ram_total_gb),
                         );
                     }
                     if cfg.show_fps {
+                        let api_tag = match fps.source {
+                            gg_opt_win32::fps_tracker::FpsSource::DxgiEtw => "DX",
+                            gg_opt_win32::fps_tracker::FpsSource::DwmCompositor => "FPS",
+                        };
                         let val = if cfg.show_1pct_low {
                             format!(
                                 "{:>3.0} FPS  1%:{:>3.0}  {:>4.1}ms",
@@ -314,7 +298,7 @@ pub fn draw_mangohud_contents(
                         } else {
                             format!("{:>3.0} FPS  {:>4.1}ms", fps.fps, fps.frametime_ms)
                         };
-                        hud_row(ui, s, "FPS", MANGO_FPS, &val);
+                        hud_row(ui, s, api_tag, MANGO_FPS, &val);
                     }
 
                     if cfg.show_frametime_graph {
@@ -322,7 +306,7 @@ pub fn draw_mangohud_contents(
                         draw_frametime_spark(
                             ui,
                             &fps.history_ms,
-                            Vec2::new(ui.available_width().max(220.0 * s), 38.0 * s),
+                            Vec2::new(ui.available_width().max(210.0 * s), 34.0 * s),
                         );
                     }
                 });
@@ -361,13 +345,12 @@ fn draw_frametime_spark(ui: &mut Ui, history: &std::collections::VecDeque<f32>, 
         return;
     }
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, Rounding::same(4.0), Color32::from_rgba_unmultiplied(6, 8, 12, 190));
 
-    // Reference 16.6ms line
+    // Subtle baseline matching MangoHud frametime strip (no heavy box or borders)
     let mid_y = rect.center().y;
     painter.line_segment(
         [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
     );
 
     if history.len() < 2 {
@@ -378,16 +361,16 @@ fn draw_frametime_spark(ui: &mut Ui, history: &std::collections::VecDeque<f32>, 
         .iter()
         .copied()
         .fold(33.3_f32, f32::max)
-        .clamp(20.0, 100.0);
+        .clamp(20.0, 120.0);
 
     let pts: Vec<(Pos2, f32)> = history
         .iter()
         .enumerate()
         .map(|(i, ms)| {
             let tx = i as f32 / (n - 1).max(1) as f32;
-            let ty = (*ms / max_ms).clamp(0.05, 0.95);
+            let ty = (*ms / max_ms).clamp(0.06, 0.94);
             let p = Pos2::new(
-                rect.left() + 3.0 + tx * (rect.width() - 6.0),
+                rect.left() + 1.0 + tx * (rect.width() - 2.0),
                 rect.bottom() - 2.0 - ty * (rect.height() - 4.0),
             );
             (p, *ms)
@@ -396,22 +379,22 @@ fn draw_frametime_spark(ui: &mut Ui, history: &std::collections::VecDeque<f32>, 
 
     for w in pts.windows(2) {
         let ms = w[1].1;
-        let col = if ms <= 12.0 {
-            MANGO_GPU
-        } else if ms <= 22.0 {
-            MANGO_FPS
+        let col = if ms <= 18.0 {
+            MANGO_FT
+        } else if ms <= 32.0 {
+            Color32::from_rgb(255, 196, 48)
         } else {
-            Color32::from_rgb(255, 90, 95)
+            MANGO_FPS
         };
-        painter.line_segment([w[0].0, w[1].0], Stroke::new(1.6_f32, col));
+        painter.line_segment([w[0].0, w[1].0], Stroke::new(1.5_f32, col));
     }
 
     if let Some((_, ms)) = pts.last() {
         painter.text(
-            Pos2::new(rect.right() - 4.0, rect.top() + 7.0),
+            Pos2::new(rect.right() - 2.0, rect.top() + 6.0),
             Align2::RIGHT_CENTER,
-            format!("{ms:.1}ms"),
-            FontId::monospace(9.0),
+            format!("{ms:.1} ms"),
+            FontId::monospace(9.5),
             MANGO_MUTED,
         );
     }

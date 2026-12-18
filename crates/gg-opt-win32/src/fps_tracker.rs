@@ -85,9 +85,13 @@ pub fn poll_hotkey_edge(hotkey: OverlayHotkey, was_down: &mut bool) -> bool {
     }
 }
 
-/// Returns the foreground game `.exe` if the active window belongs to a known game
-/// (from installed library/watchlist) or a non-desktop/non-browser fullscreen app.
 pub fn foreground_window_game(known_game_exes: &[String]) -> Option<String> {
+    foreground_window_game_with_pid(known_game_exes).map(|(name, _)| name)
+}
+
+/// Returns `(exe_name, pid)` if the foreground window belongs to a known game
+/// (from installed library/watchlist) or a non-desktop/non-browser fullscreen app.
+pub fn foreground_window_game_with_pid(known_game_exes: &[String]) -> Option<(String, u32)> {
     #[cfg(windows)]
     unsafe {
         use std::ffi::c_void;
@@ -195,7 +199,7 @@ pub fn foreground_window_game(known_game_exes: &[String]) -> Option<String> {
             .iter()
             .any(|g| !g.trim().is_empty() && g.trim().eq_ignore_ascii_case(&low))
         {
-            return Some(exe_name);
+            return Some((exe_name, pid));
         }
 
         // Heuristic: fullscreen exclusive/borderless non-shell app
@@ -204,7 +208,7 @@ pub fn foreground_window_game(known_game_exes: &[String]) -> Option<String> {
             let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
             let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
             if (wr.right - wr.left) >= sw - 8 && (wr.bottom - wr.top) >= sh - 8 {
-                return Some(exe_name);
+                return Some((exe_name, pid));
             }
         }
         None
@@ -280,6 +284,21 @@ pub fn compute_fps_metrics(frame_deltas_ms: &[f32]) -> (f32, f32, f32) {
     (avg_fps, low_1pct_fps, latest_ms)
 }
 
+/// Applies real stutter/freeze decay when no Present/frame event arrived within `stall_elapsed_ms`.
+pub fn compute_fps_with_stall_decay(frame_deltas_ms: &[f32], stall_elapsed_ms: f32) -> (f32, f32, f32) {
+    let (mut fps, mut low1, mut cur_ms) = compute_fps_metrics(frame_deltas_ms);
+    if stall_elapsed_ms > 220.0 {
+        if stall_elapsed_ms >= 2500.0 {
+            return (0.0, 0.0, stall_elapsed_ms.min(999.9));
+        }
+        let stall_fps = (1000.0 / stall_elapsed_ms).clamp(0.0, 2000.0);
+        fps = if fps > 0.0 { fps.min(stall_fps) } else { stall_fps };
+        low1 = if low1 > 0.0 { low1.min(stall_fps) } else { stall_fps };
+        cur_ms = stall_elapsed_ms;
+    }
+    (fps, low1, cur_ms)
+}
+
 #[repr(C, packed(1))]
 #[derive(Debug, Copy, Clone)]
 pub struct UnsignedRatio {
@@ -335,22 +354,77 @@ pub struct DwmTimingInfo {
 pub struct FpsTrackerService {
     snapshot: Arc<Mutex<FpsSnapshot>>,
     stop_flag: Arc<AtomicBool>,
+    target_pid: Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(windows)]
+    trace_handle: Arc<std::sync::atomic::AtomicU64>,
+}
+
+struct EtwState {
+    target_pid: std::sync::atomic::AtomicU32,
+    qpc_freq: f64,
+    inner: Mutex<EtwFramesInner>,
+}
+
+struct EtwFramesInner {
+    active_pid: u32,
+    last_qpc: i64,
+    last_present: Option<Instant>,
+    deltas: VecDeque<(Instant, f32)>,
 }
 
 impl FpsTrackerService {
     pub fn start() -> Self {
         let snapshot = Arc::new(Mutex::new(FpsSnapshot::default()));
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let target_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        #[cfg(windows)]
+        let trace_handle = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+
+        let etw_state = Arc::new(EtwState {
+            target_pid: std::sync::atomic::AtomicU32::new(0),
+            qpc_freq: query_qpc_freq(),
+            inner: Mutex::new(EtwFramesInner {
+                active_pid: 0,
+                last_qpc: 0,
+                last_present: None,
+                deltas: VecDeque::with_capacity(180),
+            }),
+        });
+
+        #[cfg(windows)]
+        {
+            let etw_bg = Arc::clone(&etw_state);
+            let stop_etw = Arc::clone(&stop_flag);
+            let th_bg = Arc::clone(&trace_handle);
+            std::thread::spawn(move || {
+                run_dxgi_etw_consumer(etw_bg, stop_etw, th_bg);
+            });
+        }
+
         let snap_bg = Arc::clone(&snapshot);
         let stop_bg = Arc::clone(&stop_flag);
+        let pid_bg = Arc::clone(&target_pid);
+        let etw_pub = Arc::clone(&etw_state);
 
         std::thread::spawn(move || {
-            run_fps_loop(snap_bg, stop_bg);
+            run_fps_loop(snap_bg, stop_bg, pid_bg, etw_pub);
         });
 
         Self {
             snapshot,
             stop_flag,
+            target_pid,
+            #[cfg(windows)]
+            trace_handle,
+        }
+    }
+
+    pub fn set_target_pid(&self, pid: u32) {
+        let prev = self.target_pid.swap(pid, Ordering::Relaxed);
+        if prev != pid {
+            if let Ok(mut g) = self.snapshot.lock() {
+                g.history_ms.clear();
+            }
         }
     }
 
@@ -365,10 +439,202 @@ impl FpsTrackerService {
 impl Drop for FpsTrackerService {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Diagnostics::Etw::{
+                CloseTrace, ControlTraceW, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
+                PROCESSTRACE_HANDLE,
+            };
+            let h = self.trace_handle.swap(u64::MAX, Ordering::Relaxed);
+            if h != u64::MAX {
+                let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: h });
+            }
+            let name_w = to_wide_null("GGOptFpsTrace");
+            let prop_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + name_w.len() * 2 + 64;
+            let mut buf = vec![0u8; prop_size];
+            let props = &mut *(buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
+            props.Wnode.BufferSize = prop_size as u32;
+            props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+            let _ = ControlTraceW(
+                windows_sys::Win32::System::Diagnostics::Etw::CONTROLTRACE_HANDLE { Value: 0 },
+                name_w.as_ptr(),
+                props,
+                EVENT_TRACE_CONTROL_STOP,
+            );
+        }
     }
 }
 
-fn run_fps_loop(snap_bg: Arc<Mutex<FpsSnapshot>>, stop_bg: Arc<AtomicBool>) {
+fn query_qpc_freq() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        let mut f = 1i64;
+        windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut f);
+        (f.max(1)) as f64
+    }
+    #[cfg(not(windows))]
+    {
+        10_000_000.0
+    }
+}
+
+#[cfg(windows)]
+fn run_dxgi_etw_consumer(
+    etw_state: Arc<EtwState>,
+    stop_flag: Arc<AtomicBool>,
+    trace_handle_store: Arc<std::sync::atomic::AtomicU64>,
+) {
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Diagnostics::Etw::{
+        CloseTrace, ControlTraceW, EnableTraceEx2, OpenTraceW, ProcessTrace, StartTraceW,
+        CONTROLTRACE_HANDLE, EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_RECORD,
+        EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
+        EVENT_TRACE_REAL_TIME_MODE, PROCESSTRACE_HANDLE, PROCESS_TRACE_MODE_EVENT_RECORD,
+        PROCESS_TRACE_MODE_REAL_TIME, TRACE_LEVEL_INFORMATION, WNODE_FLAG_TRACED_GUID,
+    };
+
+    const DXGI_GUID: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
+    const D3D9_GUID: GUID = GUID::from_u128(0x783ACA0A_790E_4D7F_8451_AA850511C6B9);
+
+    #[inline]
+    fn guid_eq(a: GUID, b: GUID) -> bool {
+        a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+    }
+
+    unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
+        if record.is_null() {
+            return;
+        }
+        let rec = &*record;
+        let ctx_ptr = rec.UserContext as *const EtwState;
+        if ctx_ptr.is_null() {
+            return;
+        }
+        let state = &*ctx_ptr;
+        let target_pid = state.target_pid.load(Ordering::Relaxed);
+        if target_pid == 0 || rec.EventHeader.ProcessId != target_pid {
+            return;
+        }
+
+        let id = rec.EventHeader.EventDescriptor.Id;
+        let is_dxgi =
+            guid_eq(rec.EventHeader.ProviderId, DXGI_GUID) && matches!(id, 42 | 45 | 55);
+        let is_d3d9 = guid_eq(rec.EventHeader.ProviderId, D3D9_GUID) && id == 1;
+        if !is_dxgi && !is_d3d9 {
+            return;
+        }
+
+        let qpc = rec.EventHeader.TimeStamp;
+        let now = Instant::now();
+        if let Ok(mut g) = state.inner.lock() {
+            if g.active_pid != target_pid {
+                g.active_pid = target_pid;
+                g.last_qpc = qpc;
+                g.last_present = Some(now);
+                g.deltas.clear();
+                return;
+            }
+            if g.last_qpc > 0 && qpc > g.last_qpc {
+                let delta_ms = ((qpc - g.last_qpc) as f64 * 1000.0 / state.qpc_freq) as f32;
+                if (0.25..=3000.0).contains(&delta_ms) {
+                    if g.deltas.len() >= 180 {
+                        g.deltas.pop_front();
+                    }
+                    g.deltas.push_back((now, delta_ms));
+                }
+            }
+            g.last_qpc = qpc;
+            g.last_present = Some(now);
+        }
+    }
+
+    unsafe {
+        let mut name_w = to_wide_null("GGOptFpsTrace");
+        let prop_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + name_w.len() * 2 + 64;
+        let mut prop_buf = vec![0u8; prop_size];
+
+        // Clean any stale leftover session
+        {
+            let props = &mut *(prop_buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
+            props.Wnode.BufferSize = prop_size as u32;
+            props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+            let _ = ControlTraceW(
+                CONTROLTRACE_HANDLE { Value: 0 },
+                name_w.as_ptr(),
+                props,
+                EVENT_TRACE_CONTROL_STOP,
+            );
+        }
+
+        prop_buf.fill(0);
+        let props = &mut *(prop_buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
+        props.Wnode.BufferSize = prop_size as u32;
+        props.Wnode.ClientContext = 1; // QPC timestamps
+        props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        props.BufferSize = 64;
+        props.MinimumBuffers = 2;
+        props.MaximumBuffers = 16;
+        props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+
+        let mut sess_handle = CONTROLTRACE_HANDLE { Value: 0 };
+        let rc = StartTraceW(&mut sess_handle, name_w.as_ptr(), props);
+        if rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS {
+            return;
+        }
+
+        let _ = EnableTraceEx2(
+            sess_handle,
+            &DXGI_GUID,
+            EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+            TRACE_LEVEL_INFORMATION as u8,
+            0,
+            0,
+            0,
+            std::ptr::null(),
+        );
+        let _ = EnableTraceEx2(
+            sess_handle,
+            &D3D9_GUID,
+            EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+            TRACE_LEVEL_INFORMATION as u8,
+            0,
+            0,
+            0,
+            std::ptr::null(),
+        );
+
+        let ctx_raw = Arc::into_raw(Arc::clone(&etw_state));
+        let mut logfile: EVENT_TRACE_LOGFILEW = std::mem::zeroed();
+        logfile.LoggerName = name_w.as_mut_ptr();
+        logfile.Anonymous1.ProcessTraceMode =
+            PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+        logfile.Anonymous2.EventRecordCallback = Some(on_event);
+        logfile.Context = ctx_raw as *mut _;
+
+        let trace_h = OpenTraceW(&mut logfile);
+        if trace_h.Value != u64::MAX && trace_h.Value != 0 {
+            trace_handle_store.store(trace_h.Value, Ordering::Relaxed);
+            let handles = [trace_h];
+            let _ = ProcessTrace(handles.as_ptr(), 1, std::ptr::null(), std::ptr::null());
+            let old = trace_handle_store.swap(u64::MAX, Ordering::Relaxed);
+            if old != u64::MAX {
+                let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: old });
+            }
+        }
+        let _ = Arc::from_raw(ctx_raw);
+        let _ = stop_flag.load(Ordering::Relaxed);
+        let _ = ControlTraceW(sess_handle, std::ptr::null(), props, EVENT_TRACE_CONTROL_STOP);
+    }
+}
+
+fn run_fps_loop(
+    snap_bg: Arc<Mutex<FpsSnapshot>>,
+    stop_bg: Arc<AtomicBool>,
+    target_pid: Arc<std::sync::atomic::AtomicU32>,
+    etw_state: Arc<EtwState>,
+) {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::FreeLibrary;
@@ -394,16 +660,19 @@ fn run_fps_loop(snap_bg: Arc<Mutex<FpsSnapshot>>, stop_bg: Arc<AtomicBool>) {
         let mut prev_qpc = 0i64;
         QueryPerformanceCounter(&mut prev_qpc);
         let mut prev_frames: Option<u64> = None;
-        let mut deltas: VecDeque<f32> = VecDeque::with_capacity(120);
+        let mut last_dwm_present = Instant::now();
+        let mut dwm_deltas: VecDeque<f32> = VecDeque::with_capacity(90);
         let mut last_publish = Instant::now();
 
         while !stop_bg.load(Ordering::Relaxed) {
+            let pid = target_pid.load(Ordering::Relaxed);
+            etw_state.target_pid.store(pid, Ordering::Relaxed);
+
             let mut now_qpc = 0i64;
             QueryPerformanceCounter(&mut now_qpc);
             let elapsed_ms = ((now_qpc - prev_qpc).max(1) as f64 * 1000.0 / freq_f) as f32;
             prev_qpc = now_qpc;
 
-            let mut pushed_real = false;
             if let Some(timing_fn) = get_timing {
                 let mut info: DwmTimingInfo = std::mem::zeroed();
                 info.cb_size = std::mem::size_of::<DwmTimingInfo>() as u32;
@@ -419,36 +688,67 @@ fn run_fps_loop(snap_bg: Arc<Mutex<FpsSnapshot>>, stop_bg: Arc<AtomicBool>) {
                         if df > 0 && df <= 32 {
                             let per_frame_ms = (elapsed_ms / df as f32).clamp(0.4, 250.0);
                             for _ in 0..df.min(8) {
-                                if deltas.len() >= 120 {
-                                    deltas.pop_front();
+                                if dwm_deltas.len() >= 90 {
+                                    dwm_deltas.pop_front();
                                 }
-                                deltas.push_back(per_frame_ms);
+                                dwm_deltas.push_back(per_frame_ms);
                             }
-                            pushed_real = true;
+                            last_dwm_present = Instant::now();
                         }
                     }
                     prev_frames = Some(cur_frames);
                 }
             }
 
-            if !pushed_real && deltas.is_empty() {
-                // Seed clean baseline when idle before first presented delta arrives
-                deltas.push_back(elapsed_ms.clamp(1.0, 33.3));
-            }
-
-            if last_publish.elapsed() >= Duration::from_millis(80) {
+            if last_publish.elapsed() >= Duration::from_millis(65) {
                 last_publish = Instant::now();
-                let slice: Vec<f32> = deltas.iter().copied().collect();
-                let (fps, low1, cur_ms) = compute_fps_metrics(&slice);
+
+                // Prefer real per-game DXGI/D3D9 ETW Present timings when targeted and active
+                let etw_metrics = if pid != 0 {
+                    etw_state.inner.lock().ok().and_then(|mut g| {
+                        let now = Instant::now();
+                        while let Some((ts, _)) = g.deltas.front() {
+                            if g.deltas.len() > 8 && now.duration_since(*ts) > Duration::from_millis(900) {
+                                g.deltas.pop_front();
+                            } else {
+                                break;
+                            }
+                        }
+                        if g.active_pid == pid && !g.deltas.is_empty() {
+                            let slice: Vec<f32> = g.deltas.iter().map(|(_, ms)| *ms).collect();
+                            let stall_ms = g
+                                .last_present
+                                .map(|lp| lp.elapsed().as_secs_f32() * 1000.0)
+                                .unwrap_or(0.0);
+                            Some(compute_fps_with_stall_decay(&slice, stall_ms))
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
+
+                let (fps, low1, cur_ms, source) = if let Some((f, l1, cm)) = etw_metrics {
+                    (f, l1, cm, FpsSource::DxgiEtw)
+                } else {
+                    let slice: Vec<f32> = dwm_deltas.iter().copied().collect();
+                    let stall_ms = last_dwm_present.elapsed().as_secs_f32() * 1000.0;
+                    let (f, l1, cm) = compute_fps_with_stall_decay(&slice, stall_ms);
+                    (f, l1, cm, FpsSource::DwmCompositor)
+                };
+
                 if let Ok(mut g) = snap_bg.lock() {
                     g.fps = fps;
                     g.fps_1pct_low = low1;
                     g.frametime_ms = cur_ms;
-                    g.source = FpsSource::DwmCompositor;
-                    if g.history_ms.len() >= 72 {
-                        g.history_ms.pop_front();
+                    g.source = source;
+                    if cur_ms > 0.1 {
+                        if g.history_ms.len() >= 72 {
+                            g.history_ms.pop_front();
+                        }
+                        g.history_ms.push_back(cur_ms);
                     }
-                    g.history_ms.push_back(cur_ms);
                 }
             }
 
@@ -462,6 +762,7 @@ fn run_fps_loop(snap_bg: Arc<Mutex<FpsSnapshot>>, stop_bg: Arc<AtomicBool>) {
 
     #[cfg(not(windows))]
     {
+        let _ = (target_pid, etw_state);
         while !stop_bg.load(Ordering::Relaxed) {
             if let Ok(mut g) = snap_bg.lock() {
                 g.fps = 60.0;
@@ -496,5 +797,17 @@ mod tests {
         assert!(avg > 110.0 && avg < 120.0);
         assert!(low1 <= 52.0);
         assert!((latest - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn stutter_decay_drops_fps_when_presents_stall() {
+        let frames = vec![8.33_f32; 30]; // ~120 FPS normal
+        let (fps_500, low_500, ms_500) = compute_fps_with_stall_decay(&frames, 500.0);
+        assert!((fps_500 - 2.0).abs() < 0.05);
+        assert!((low_500 - 2.0).abs() < 0.05);
+        assert!((ms_500 - 500.0).abs() < 0.05);
+
+        let (fps_freeze, _, _) = compute_fps_with_stall_decay(&frames, 3000.0);
+        assert_eq!(fps_freeze, 0.0);
     }
 }

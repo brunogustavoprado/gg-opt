@@ -27,7 +27,7 @@ use gg_opt_win32::display_edid::{
 };
 use gg_opt_win32::exterminator::{bad_process_catalog, BadProcessTarget};
 use gg_opt_win32::fps_tracker::{
-    foreground_window_game, poll_hotkey_edge, FpsTrackerService,
+    foreground_window_game_with_pid, poll_hotkey_edge, FpsTrackerService,
 };
 use gg_opt_win32::game_scanner::{scan_installed_games, DetectedGame, GamePlatform};
 use gg_opt_win32::gpu_tuner::{
@@ -764,6 +764,10 @@ impl GgOptApp {
 }
 
 impl eframe::App for GgOptApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
 
@@ -812,7 +816,7 @@ impl eframe::App for GgOptApp {
             ));
         }
 
-        // Foreground game check (~350ms cadence) when `only_in_games` filter is active
+        // Foreground game check (~350ms cadence) + per-game ETW PID binding
         if self.overlay_cfg.enabled && self.last_fg_check.elapsed() >= Duration::from_millis(350) {
             self.last_fg_check = Instant::now();
             let mut known_exes = self.telemetry.controls.get_watchlist();
@@ -821,7 +825,13 @@ impl eframe::App for GgOptApp {
                     known_exes.push(exe.clone());
                 }
             }
-            self.cached_fg_game = foreground_window_game(&known_exes);
+            if let Some((exe, pid)) = foreground_window_game_with_pid(&known_exes) {
+                self.cached_fg_game = Some(exe);
+                self.fps_tracker.set_target_pid(pid);
+            } else {
+                self.cached_fg_game = None;
+                self.fps_tracker.set_target_pid(0);
+            }
         }
 
         if self.overlay_cfg.enabled
@@ -914,7 +924,7 @@ impl eframe::App for GgOptApp {
                             self.show_logs_drawer = !self.show_logs_drawer;
                         }
                         ui.label(
-                            RichText::new(format!("v4.3  ·  {form_str}"))
+                            RichText::new(format!("v4.4  ·  {form_str}"))
                                 .size(10.5)
                                 .color(TEXT_MUTED),
                         );
