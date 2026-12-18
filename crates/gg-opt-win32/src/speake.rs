@@ -146,10 +146,10 @@ impl Default for VoiceConfig {
             input_gain_pct: 100.0,
             output_volume_pct: 100.0,
             input_mode: VoiceInputMode::VoiceActivity,
-            vad_threshold_db: -42.0,
+            vad_threshold_db: -48.0,
             ptt_key: PttKey::V,
             ptt_release_delay_ms: 180,
-            noise_suppression: NoiseSuppressionLevel::High,
+            noise_suppression: NoiseSuppressionLevel::Medium,
             high_pass_filter: true,
             echo_cancellation: true,
             auto_gain_control: true,
@@ -667,9 +667,9 @@ impl VoiceDspProcessor {
             lvl => {
                 let (min_gain, knee_snr) = match lvl {
                     NoiseSuppressionLevel::Off => (1.0, 1.0),
-                    NoiseSuppressionLevel::Low => (0.25, 1.7),
-                    NoiseSuppressionLevel::Medium => (0.08, 2.2),
-                    NoiseSuppressionLevel::High => (0.016, 2.8),
+                    NoiseSuppressionLevel::Low => (0.45, 1.5),
+                    NoiseSuppressionLevel::Medium => (0.20, 1.9),
+                    NoiseSuppressionLevel::High => (0.06, 2.3),
                 };
                 let snr = pre_rms / self.noise_floor_rms.max(1e-5);
                 if snr <= 1.1 {
@@ -693,10 +693,14 @@ impl VoiceDspProcessor {
         };
 
         let post_ns_rms = pre_rms * self.ns_gain * aec_gain;
-        let level_db = rms_to_db(post_ns_rms);
+        let vad_db = rms_to_db(pre_rms);
+        let level_db = vad_db.max(rms_to_db(post_ns_rms));
         let noise_floor_db = rms_to_db(self.noise_floor_rms);
 
-        let vad_open = level_db >= cfg.vad_threshold_db;
+        let vad_open = vad_db >= cfg.vad_threshold_db
+            && (cfg.noise_suppression == NoiseSuppressionLevel::Off
+                || pre_rms >= self.noise_floor_rms * 1.15
+                || vad_db >= cfg.vad_threshold_db + 6.0);
         if vad_open {
             self.gate_hold_frames = 11;
         } else if self.gate_hold_frames > 0 {
@@ -916,12 +920,15 @@ const TURN_CREATE_PERM_REQ: u16 = 0x0008;
 const TURN_SEND_IND: u16 = 0x0016;
 const TURN_DATA_IND: u16 = 0x0017;
 const TURN_ALLOCATE_RESP: u16 = 0x0103;
+const TURN_REFRESH_RESP: u16 = 0x0104;
+const TURN_CREATE_PERM_RESP: u16 = 0x0108;
 const TURN_ALLOCATE_ERR: u16 = 0x0113;
 const TURN_REFRESH_ERR: u16 = 0x0114;
 const TURN_CREATE_PERM_ERR: u16 = 0x0118;
 
 const ATTR_USERNAME: u16 = 0x0006;
 const ATTR_MESSAGE_INTEGRITY: u16 = 0x0008;
+const ATTR_ERROR_CODE: u16 = 0x0009;
 const ATTR_LIFETIME: u16 = 0x000D;
 const ATTR_XOR_PEER_ADDR: u16 = 0x0012;
 const ATTR_DATA: u16 = 0x0013;
@@ -1079,9 +1086,15 @@ pub enum TurnMessage {
     BindingOk {
         tx_id: [u8; 12],
     },
+    CreatePermOk,
+    RefreshOk,
     AuthChallenge {
         realm: String,
         nonce: String,
+    },
+    Error {
+        msg_type: u16,
+        code: u16,
     },
     DataIndication {
         peer_addr: SocketAddr,
@@ -1106,6 +1119,7 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
     let mut data_payload: Option<Vec<u8>> = None;
     let mut realm: Option<String> = None;
     let mut nonce: Option<String> = None;
+    let mut err_code: Option<u16> = None;
 
     while pos + 4 <= end {
         let attr_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
@@ -1121,6 +1135,9 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
             ATTR_DATA => data_payload = Some(val.to_vec()),
             ATTR_REALM => realm = Some(String::from_utf8_lossy(val).into_owned()),
             ATTR_NONCE => nonce = Some(String::from_utf8_lossy(val).into_owned()),
+            ATTR_ERROR_CODE if val.len() >= 4 => {
+                err_code = Some(((val[2] & 0x07) as u16) * 100 + val[3] as u16);
+            }
             _ => {}
         }
         pos += (attr_len + 3) & !3;
@@ -1129,9 +1146,15 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
     match msg_type {
         STUN_BINDING_RESP => Some(TurnMessage::BindingOk { tx_id }),
         TURN_ALLOCATE_RESP => relayed.map(|r| TurnMessage::AllocateOk { relayed_addr: r }),
+        TURN_REFRESH_RESP => Some(TurnMessage::RefreshOk),
+        TURN_CREATE_PERM_RESP => Some(TurnMessage::CreatePermOk),
         TURN_ALLOCATE_ERR | TURN_REFRESH_ERR | TURN_CREATE_PERM_ERR => match (realm, nonce) {
             (Some(r), Some(n)) => Some(TurnMessage::AuthChallenge { realm: r, nonce: n }),
-            _ => Some(TurnMessage::Other),
+            _ => Some(
+                err_code
+                    .map(|code| TurnMessage::Error { msg_type, code })
+                    .unwrap_or(TurnMessage::Other),
+            ),
         },
         TURN_DATA_IND => match (peer_addr, data_payload) {
             (Some(p), Some(d)) => Some(TurnMessage::DataIndication { peer_addr: p, data: d }),
@@ -2153,6 +2176,9 @@ impl SpeakeService {
                 g.turn_permission_target = Some(sa);
             }
             let my_relay = g.turn_relay_addr.clone().unwrap_or_default();
+            g.packets_sent = 0;
+            g.packets_recv = 0;
+            g.outgoing_voice_turn.clear();
             g.call_state = CallState::OutgoingRing {
                 friend_id: friend.id,
                 started_at: Instant::now(),
@@ -2195,6 +2221,9 @@ impl SpeakeService {
                     g.turn_permission_target = Some(sa);
                 }
                 g.playback_queue.clear();
+                g.packets_sent = 0;
+                g.packets_recv = 0;
+                g.outgoing_voice_turn.clear();
                 if g.persist.voice_cfg.call_sounds {
                     let sr = g.persist.voice_cfg.quality.sample_rate();
                     push_chime(&mut g.playback_queue, sr, 523.25, 659.25);
@@ -2826,6 +2855,9 @@ fn run_supabase_loop(
                                                         g.turn_permission_target = Some(sa);
                                                     }
                                                     g.playback_queue.clear();
+                                                    g.packets_sent = 0;
+                                                    g.packets_recv = 0;
+                                                    g.outgoing_voice_turn.clear();
                                                     if g.persist.voice_cfg.call_sounds {
                                                         let sr = g
                                                             .persist
@@ -2870,6 +2902,9 @@ fn run_supabase_loop(
                                                         g.turn_permission_target = Some(sa);
                                                     }
                                                     g.playback_queue.clear();
+                                                    g.packets_sent = 0;
+                                                    g.packets_recv = 0;
+                                                    g.outgoing_voice_turn.clear();
                                                     if g.persist.voice_cfg.call_sounds {
                                                         let sr = g
                                                             .persist
@@ -2942,6 +2977,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
     let mut last_alloc_try = Instant::now() - Duration::from_secs(30);
     let mut last_refresh = Instant::now();
     let mut last_perm_addr: Option<SocketAddr> = None;
+    let mut perm_confirmed_for: Option<SocketAddr> = None;
     let mut last_perm_sent = Instant::now() - Duration::from_secs(300);
     let mut last_ping_sent = Instant::now() - Duration::from_secs(10);
     let mut pending_ping: Option<([u8; 12], Instant)> = None;
@@ -2978,6 +3014,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             relayed_addr = None;
             last_alloc_try = Instant::now() - Duration::from_secs(30);
             last_perm_addr = None;
+            perm_confirmed_for = None;
             last_ping_sent = Instant::now() - Duration::from_secs(10);
             pending_ping = None;
 
@@ -3036,31 +3073,48 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             let _ = udp.send_to(&req, srv_sa);
         }
 
-        // 3. CreatePermission whenever active call peer relay address changes or every 25s
+        // 3. CreatePermission whenever active call peer relay address changes, retry until confirmed, or refresh every 60s
         if let Some(peer_sa) = perm_target {
-            if relayed_addr.is_some()
-                && !realm.is_empty()
-                && !nonce.is_empty()
-                && (last_perm_addr != Some(peer_sa)
-                    || last_perm_sent.elapsed() >= Duration::from_secs(25))
-            {
-                last_perm_addr = Some(peer_sa);
-                last_perm_sent = Instant::now();
-                let mut tx = [0u8; 12];
-                tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
-                tx[8..12].copy_from_slice(b"TRNP");
-                let req = build_turn_create_permission(
-                    tx,
-                    peer_sa,
-                    &cfg.turn_username,
-                    &cfg.turn_credential,
-                    &realm,
-                    &nonce,
-                );
-                let _ = udp.send_to(&req, srv_sa);
+            if relayed_addr.is_some() && !realm.is_empty() && !nonce.is_empty() {
+                if perm_confirmed_for != Some(peer_sa) {
+                    let need_send =
+                        last_perm_addr != Some(peer_sa) || last_perm_sent.elapsed() >= Duration::from_millis(1500);
+                    if need_send {
+                        last_perm_addr = Some(peer_sa);
+                        last_perm_sent = Instant::now();
+                        let mut tx = [0u8; 12];
+                        tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                        tx[8..12].copy_from_slice(b"TRNP");
+                        let req = build_turn_create_permission(
+                            tx,
+                            peer_sa,
+                            &cfg.turn_username,
+                            &cfg.turn_credential,
+                            &realm,
+                            &nonce,
+                        );
+                        let _ = udp.send_to(&req, srv_sa);
+                    }
+                } else if last_perm_sent.elapsed() >= Duration::from_secs(60) {
+                    last_perm_addr = Some(peer_sa);
+                    last_perm_sent = Instant::now();
+                    let mut tx = [0u8; 12];
+                    tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+                    tx[8..12].copy_from_slice(b"TRNP");
+                    let req = build_turn_create_permission(
+                        tx,
+                        peer_sa,
+                        &cfg.turn_username,
+                        &cfg.turn_credential,
+                        &realm,
+                        &nonce,
+                    );
+                    let _ = udp.send_to(&req, srv_sa);
+                }
             }
         } else {
             last_perm_addr = None;
+            perm_confirmed_for = None;
         }
 
         // 3b. Measure real UDP voice RTT every 5s via STUN Binding Request
@@ -3098,8 +3152,14 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             }
         }
 
-        // 5. Receive TURN responses & Data Indications (12ms timeout)
-        if let Ok((n, _)) = udp.recv_from(&mut recv_buf) {
+        // 5. Receive TURN responses & Data Indications (12ms initial timeout, then drain burst up to 16 packets)
+        for recv_idx in 0..16 {
+            if recv_idx == 1 {
+                let _ = udp.set_nonblocking(true);
+            }
+            let Ok((n, _)) = udp.recv_from(&mut recv_buf) else {
+                break;
+            };
             if let Some(msg) = parse_turn_message(&recv_buf[..n]) {
                 match msg {
                     TurnMessage::AuthChallenge {
@@ -3151,6 +3211,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                     }
                     TurnMessage::AllocateOk { relayed_addr: rel } => {
                         relayed_addr = Some(rel);
+                        perm_confirmed_for = None;
                         last_refresh = Instant::now();
                         last_ping_sent = Instant::now() - Duration::from_secs(10);
                         let rel_str = rel.to_string();
@@ -3161,6 +3222,17 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                             g.turn_ready = true;
                             g.turn_relay_addr = Some(rel_str);
                             g.turn_status = format!("Relay TURN Ativo ({rel})");
+                        }
+                    }
+                    TurnMessage::CreatePermOk => {
+                        perm_confirmed_for = last_perm_addr;
+                    }
+                    TurnMessage::RefreshOk => {}
+                    TurnMessage::Error { code, .. } => {
+                        if matches!(code, 437 | 401 | 438) {
+                            relayed_addr = None;
+                            perm_confirmed_for = None;
+                            last_alloc_try = Instant::now() - Duration::from_secs(30);
                         }
                     }
                     TurnMessage::BindingOk { tx_id } => {
@@ -3198,6 +3270,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                 }
             }
         }
+        let _ = udp.set_nonblocking(false);
     }
 }
 
@@ -3296,7 +3369,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                 let wfx = win_audio::pcm_format(desired_sr);
                 let mut hwi: *mut c_void = std::ptr::null_mut();
                 let dev_arg = desired_dev.map(|d| d as usize).unwrap_or(win_audio::WAVE_MAPPER);
-                let rc = (m.wave_in_open)(
+                let mut rc = (m.wave_in_open)(
                     &mut hwi,
                     dev_arg,
                     &wfx,
@@ -3304,6 +3377,17 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                     0,
                     win_audio::CALLBACK_EVENT,
                 );
+                if (rc != 0 || hwi.is_null()) && desired_dev.is_some() {
+                    hwi = std::ptr::null_mut();
+                    rc = (m.wave_in_open)(
+                        &mut hwi,
+                        win_audio::WAVE_MAPPER,
+                        &wfx,
+                        ev as usize,
+                        0,
+                        win_audio::CALLBACK_EVENT,
+                    );
+                }
                 if rc != 0 || hwi.is_null() {
                     let _ = CloseHandle(ev);
                     std::thread::sleep(Duration::from_millis(200));
@@ -3395,6 +3479,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                         }
 
                         cap.headers[i].dw_bytes_recorded = 0;
+                        cap.headers[i].dw_flags &= !win_audio::WHDR_DONE;
                         let _ = (m.wave_in_add)(
                             cap.hwi,
                             cap.headers[i].as_mut(),
@@ -3534,7 +3619,7 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
                 let wfx = win_audio::pcm_format(desired_sr);
                 let mut hwo: *mut c_void = std::ptr::null_mut();
                 let dev_arg = desired_dev.map(|d| d as usize).unwrap_or(win_audio::WAVE_MAPPER);
-                let rc = (m.wave_out_open)(
+                let mut rc = (m.wave_out_open)(
                     &mut hwo,
                     dev_arg,
                     &wfx,
@@ -3542,6 +3627,17 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
                     0,
                     win_audio::CALLBACK_EVENT,
                 );
+                if (rc != 0 || hwo.is_null()) && desired_dev.is_some() {
+                    hwo = std::ptr::null_mut();
+                    rc = (m.wave_out_open)(
+                        &mut hwo,
+                        win_audio::WAVE_MAPPER,
+                        &wfx,
+                        ev as usize,
+                        0,
+                        win_audio::CALLBACK_EVENT,
+                    );
+                }
                 if rc != 0 || hwo.is_null() {
                     let _ = CloseHandle(ev);
                     std::thread::sleep(Duration::from_millis(150));
@@ -3854,5 +3950,62 @@ mod tests {
         assert_eq!(d1, d2);
         assert!((1000..=9999).contains(&d1));
         assert!((1000..=9999).contains(&d3));
+    }
+
+    #[test]
+    fn turn_create_perm_ok_and_error_code_parsed() {
+        let mut ok_pkt = Vec::new();
+        ok_pkt.extend_from_slice(&TURN_CREATE_PERM_RESP.to_be_bytes());
+        ok_pkt.extend_from_slice(&0u16.to_be_bytes());
+        ok_pkt.extend_from_slice(&TURN_COOKIE);
+        ok_pkt.extend_from_slice(b"TRNP_OK_1234");
+        assert_eq!(parse_turn_message(&ok_pkt), Some(TurnMessage::CreatePermOk));
+
+        let mut err_pkt = Vec::new();
+        err_pkt.extend_from_slice(&TURN_REFRESH_ERR.to_be_bytes());
+        err_pkt.extend_from_slice(&0u16.to_be_bytes());
+        err_pkt.extend_from_slice(&TURN_COOKIE);
+        err_pkt.extend_from_slice(b"TRNR_ERR_437");
+        // Error code 437: class=4 (400), number=37
+        push_stun_attr(&mut err_pkt, ATTR_ERROR_CODE, &[0, 0, 4, 37, b'M', b'i', b's', b'm']);
+        let total_len = (err_pkt.len() - 20) as u16;
+        err_pkt[2..4].copy_from_slice(&total_len.to_be_bytes());
+        assert_eq!(
+            parse_turn_message(&err_pkt),
+            Some(TurnMessage::Error {
+                msg_type: TURN_REFRESH_ERR,
+                code: 437
+            })
+        );
+    }
+
+    #[test]
+    fn voice_dsp_normal_speech_opens_vad_with_noise_suppression() {
+        let mut dsp = VoiceDspProcessor::new();
+        let cfg = VoiceConfig {
+            noise_suppression: NoiseSuppressionLevel::High,
+            high_pass_filter: true,
+            echo_cancellation: false,
+            auto_gain_control: true,
+            vad_threshold_db: -48.0,
+            ..Default::default()
+        };
+
+        // Prime room noise (~-52 dB)
+        for _ in 0..20 {
+            let mut quiet = vec![80i16; 480];
+            dsp.process_frame(&mut quiet, &cfg, 0.0, false);
+        }
+
+        // Normal speech (~-32 dB sine wave) should cleanly open VAD gate
+        let mut speech: Vec<i16> = (0..480)
+            .map(|i| {
+                let p = 2.0 * std::f32::consts::PI * 280.0 * (i as f32 / 24_000.0);
+                (p.sin() * 1150.0) as i16
+            })
+            .collect();
+        let stats = dsp.process_frame(&mut speech, &cfg, 0.0, false);
+        assert!(stats.gate_open, "Expected gate_open for normal speech, stats={stats:?}");
+        assert!(stats.transmitting, "Expected transmitting for normal speech");
     }
 }

@@ -690,116 +690,157 @@ fn render_active_call_stage(
     peer: &SpeakeFriend,
 ) {
     card_accent(ui, STATUS_OK, |ui| {
+        // Row 1: Top status bar
         ui.horizontal(|ui| {
-            // Local user speaker card
-            ui.vertical_centered(|ui| {
-                draw_avatar(
-                    ui,
-                    &snap.display_name,
-                    50.0,
-                    true,
-                    snap.local_speaking && !snap.voice_cfg.muted,
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(&snap.display_name)
-                        .size(12.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(if snap.voice_cfg.muted { "Mutado" } else { "Você" })
-                        .size(10.5)
-                        .color(if snap.voice_cfg.muted { STATUS_DANGER } else { TEXT_MUTED }),
-                );
-            });
-
-            ui.add_space(18.0);
-
-            // Call Status, Elapsed Timer & Per-Friend Volume
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    match &snap.call_state {
-                        CallState::OutgoingRing { .. } => {
-                            badge(ui, "CHAMANDO...", STATUS_WARN);
-                        }
-                        CallState::Active { started_at, .. } => {
-                            let secs = started_at.elapsed().as_secs();
-                            badge(
-                                ui,
-                                &format!("EM CHAMADA  {:02}:{:02}", secs / 60, secs % 60),
-                                STATUS_OK,
-                            );
-                        }
-                        _ => {}
-                    }
-                    ui.label(
-                        RichText::new(format!(
-                            "Nuvem WebRTC TURN · {} kHz ADPCM · Supressão {} · ↑{} ↓{}",
-                            snap.voice_cfg.quality.sample_rate() / 1000,
-                            snap.voice_cfg.noise_suppression.label(),
-                            snap.packets_sent,
-                            snap.packets_recv
-                        ))
-                        .size(11.0)
-                        .color(TEXT_MUTED),
-                    );
-                });
-
-                if !snap.turn_ready {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Aviso: configure o servidor WebRTC TURN em Config. de Voz para transmitir áudio na nuvem.")
-                            .size(11.0)
-                            .color(STATUS_WARN),
+            match &snap.call_state {
+                CallState::OutgoingRing { .. } => {
+                    badge(ui, "CHAMANDO...", STATUS_WARN);
+                }
+                CallState::Active { started_at, .. } => {
+                    let secs = started_at.elapsed().as_secs();
+                    badge(
+                        ui,
+                        &format!("EM CHAMADA  {:02}:{:02}", secs / 60, secs % 60),
+                        STATUS_OK,
                     );
                 }
-
-                ui.add_space(8.0);
-
-                ui.horizontal(|ui| {
-                    let mut fvol = peer.volume_pct;
-                    ui.label(
-                        RichText::new(format!("Volume de {}:", peer.name))
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                    );
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut fvol, 0.0..=200.0)
-                                .suffix("%")
-                                .fixed_decimals(0),
-                        )
-                        .changed()
-                    {
-                        speake.set_friend_volume(&peer.id, fvol);
-                    }
-                });
-            });
-
-            ui.add_space(18.0);
-
-            // Remote peer speaker card
-            ui.vertical_centered(|ui| {
-                draw_avatar(ui, &peer.name, 50.0, peer.online, snap.remote_speaking);
-                ui.add_space(4.0);
+                _ => {}
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ping_txt = snap
+                    .turn_latency_ms
+                    .map(|ms| format!(" · {ms} ms"))
+                    .unwrap_or_default();
                 ui.label(
-                    RichText::new(&peer.name)
-                        .size(12.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(if snap.remote_speaking {
-                        "Falando..."
-                    } else {
-                        "Conectado"
-                    })
-                    .size(10.5)
-                    .color(if snap.remote_speaking { STATUS_OK } else { TEXT_MUTED }),
+                    RichText::new(format!(
+                        "{} kHz · ↑{} ↓{}{}",
+                        snap.voice_cfg.quality.sample_rate() / 1000,
+                        snap.packets_sent,
+                        snap.packets_recv,
+                        ping_txt
+                    ))
+                    .size(11.0)
+                    .monospace()
+                    .color(TEXT_MUTED),
                 );
             });
         });
+
+        ui.add_space(10.0);
+
+        // Row 2: Centered Dual-Avatar Stage (both avatars always visible)
+        let is_ringing = matches!(snap.call_state, CallState::OutgoingRing { .. });
+        ui.columns(2, |cols| {
+            cols[0].vertical_centered(|ui| {
+                draw_avatar(
+                    ui,
+                    &snap.display_name,
+                    56.0,
+                    true,
+                    snap.local_speaking && !snap.voice_cfg.muted,
+                );
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(&snap.display_name)
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                let (local_status, local_col) = if snap.voice_cfg.muted {
+                    ("Mutado", STATUS_DANGER)
+                } else if snap.local_speaking {
+                    ("Falando", STATUS_OK)
+                } else {
+                    ("Você", TEXT_MUTED)
+                };
+                ui.label(RichText::new(local_status).size(10.5).color(local_col));
+            });
+
+            cols[1].vertical_centered(|ui| {
+                draw_avatar(ui, &peer.name, 56.0, peer.online, snap.remote_speaking);
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(&peer.name)
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                let (peer_status, peer_col) = if is_ringing {
+                    ("Chamando...", STATUS_WARN)
+                } else if snap.remote_speaking {
+                    ("Falando...", STATUS_OK)
+                } else if peer.online {
+                    ("Conectado", TEXT_MUTED)
+                } else {
+                    ("Reconectando...", STATUS_WARN)
+                };
+                ui.label(RichText::new(peer_status).size(10.5).color(peer_col));
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // Row 3: Per-Friend Volume & Quick Call Controls
+        ui.horizontal(|ui| {
+            let mut fvol = peer.volume_pct;
+            ui.label(
+                RichText::new(format!("Volume de {}:", peer.name))
+                    .size(11.5)
+                    .color(TEXT_SECONDARY),
+            );
+            if ui
+                .add(
+                    egui::Slider::new(&mut fvol, 0.0..=200.0)
+                        .suffix("%")
+                        .fixed_decimals(0),
+                )
+                .changed()
+            {
+                speake.set_friend_volume(&peer.id, fvol);
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if danger_button(ui, "Desligar").clicked() {
+                    speake.hangup_call();
+                }
+                let deaf_lbl = if snap.voice_cfg.deafened {
+                    "Surdo"
+                } else {
+                    "Ensurdecer"
+                };
+                if dock_toggle_btn(ui, deaf_lbl, snap.voice_cfg.deafened, STATUS_WARN).clicked() {
+                    speake.update_voice_cfg(|c| c.deafened = !c.deafened);
+                }
+                let mute_lbl = if snap.voice_cfg.muted {
+                    "Mutado"
+                } else {
+                    "Mutar"
+                };
+                if dock_toggle_btn(ui, mute_lbl, snap.voice_cfg.muted, STATUS_DANGER).clicked() {
+                    speake.update_voice_cfg(|c| c.muted = !c.muted);
+                }
+            });
+        });
+
+        let missing_peer_relay = matches!(
+            &snap.call_state,
+            CallState::Active { peer_relay_addr, .. } if peer_relay_addr.is_empty()
+        );
+        if !snap.turn_ready {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Aviso: configure o servidor WebRTC TURN em Config. de Voz para transmitir áudio na nuvem.")
+                    .size(11.0)
+                    .color(STATUS_WARN),
+            );
+        } else if missing_peer_relay {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("Aguardando relay TURN de {}...", peer.name))
+                    .size(11.0)
+                    .color(STATUS_WARN),
+            );
+        }
     });
 }
 
