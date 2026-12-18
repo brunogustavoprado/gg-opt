@@ -175,12 +175,22 @@ fn render_speake_sidebar(
                             }
 
                             let (status_lbl, status_col) = if in_call {
-                                ("EM CALL".to_string(), STATUS_OK)
+                                let label = snap
+                                    .turn_latency_ms
+                                    .map(|m| format!("EM CALL · {m}ms"))
+                                    .unwrap_or_else(|| "EM CALL".into());
+                                (label, STATUS_OK)
                             } else if snap.supabase_connected {
                                 let ping = snap
-                                    .supabase_latency_ms
+                                    .turn_latency_ms
                                     .map(|m| format!("ONLINE · {m}ms"))
-                                    .unwrap_or_else(|| "ONLINE · SUPABASE".into());
+                                    .unwrap_or_else(|| {
+                                        if snap.turn_ready {
+                                            "ONLINE · VOZ OK".into()
+                                        } else {
+                                            "ONLINE".into()
+                                        }
+                                    });
                                 (ping, STATUS_OK)
                             } else {
                                 ("CONECTANDO...".to_string(), STATUS_WARN)
@@ -1168,7 +1178,11 @@ fn render_voice_studio(
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if snap.turn_ready {
-                        badge(ui, "TURN RELAY ATIVO", STATUS_OK);
+                        let turn_lbl = snap
+                            .turn_latency_ms
+                            .map(|m| format!("TURN ATIVO · {m} ms"))
+                            .unwrap_or_else(|| "TURN RELAY ATIVO".into());
+                        badge(ui, &turn_lbl, STATUS_OK);
                     } else {
                         badge(ui, "AGUARDANDO TURN", STATUS_WARN);
                     }

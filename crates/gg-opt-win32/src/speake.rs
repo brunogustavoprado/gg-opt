@@ -402,6 +402,7 @@ pub struct SpeakeSnapshot {
     pub supabase_error: Option<String>,
     pub turn_ready: bool,
     pub turn_relay_addr: Option<String>,
+    pub turn_latency_ms: Option<u32>,
     pub turn_status: String,
     pub friends: Vec<SpeakeFriend>,
     pub voice_cfg: VoiceConfig,
@@ -883,6 +884,8 @@ pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
 // ============================================================================
 
 const TURN_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
+const STUN_BINDING_REQ: u16 = 0x0001;
+const STUN_BINDING_RESP: u16 = 0x0101;
 const TURN_ALLOCATE_REQ: u16 = 0x0003;
 const TURN_REFRESH_REQ: u16 = 0x0004;
 const TURN_CREATE_PERM_REQ: u16 = 0x0008;
@@ -1036,10 +1039,21 @@ pub fn build_turn_send_indication(tx_id: [u8; 12], peer: SocketAddr, data: &[u8]
     Some(buf)
 }
 
+pub fn build_stun_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
+    let mut pkt = [0u8; 20];
+    pkt[0..2].copy_from_slice(&STUN_BINDING_REQ.to_be_bytes());
+    pkt[4..8].copy_from_slice(&TURN_COOKIE);
+    pkt[8..20].copy_from_slice(&tx_id);
+    pkt
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnMessage {
     AllocateOk {
         relayed_addr: SocketAddr,
+    },
+    BindingOk {
+        tx_id: [u8; 12],
     },
     AuthChallenge {
         realm: String,
@@ -1058,6 +1072,8 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
     }
     let msg_type = u16::from_be_bytes([buf[0], buf[1]]);
     let msg_len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+    let mut tx_id = [0u8; 12];
+    tx_id.copy_from_slice(&buf[8..20]);
     let end = (20 + msg_len).min(buf.len());
     let mut pos = 20usize;
 
@@ -1087,6 +1103,7 @@ pub fn parse_turn_message(buf: &[u8]) -> Option<TurnMessage> {
     }
 
     match msg_type {
+        STUN_BINDING_RESP => Some(TurnMessage::BindingOk { tx_id }),
         TURN_ALLOCATE_RESP => relayed.map(|r| TurnMessage::AllocateOk { relayed_addr: r }),
         TURN_ALLOCATE_ERR | TURN_REFRESH_ERR | TURN_CREATE_PERM_ERR => match (realm, nonce) {
             (Some(r), Some(n)) => Some(TurnMessage::AuthChallenge { realm: r, nonce: n }),
@@ -1710,6 +1727,7 @@ struct SpeakeShared {
     presence_dirty: bool,
     turn_ready: bool,
     turn_relay_addr: Option<String>,
+    turn_latency_ms: Option<u32>,
     turn_status: String,
     turn_reconnect_gen: u64,
     turn_permission_target: Option<SocketAddr>,
@@ -1766,6 +1784,7 @@ impl SpeakeService {
             presence_dirty: false,
             turn_ready: false,
             turn_relay_addr: None,
+            turn_latency_ms: None,
             turn_status,
             turn_reconnect_gen: 1,
             turn_permission_target: None,
@@ -1837,6 +1856,7 @@ impl SpeakeService {
             supabase_error: g.supabase_error.clone(),
             turn_ready: g.turn_ready,
             turn_relay_addr: g.turn_relay_addr.clone(),
+            turn_latency_ms: g.turn_latency_ms,
             turn_status: g.turn_status.clone(),
             friends: g.persist.friends.clone(),
             voice_cfg: g.persist.voice_cfg.clone(),
@@ -1878,6 +1898,7 @@ impl SpeakeService {
             g.supabase_reconnect_gen = g.supabase_reconnect_gen.wrapping_add(1);
             g.turn_ready = false;
             g.turn_relay_addr = None;
+            g.turn_latency_ms = None;
             g.turn_reconnect_gen = g.turn_reconnect_gen.wrapping_add(1);
             g.turn_status = if g.persist.cloud_cfg.is_turn_configured() {
                 "Conectando ao Relay TURN...".into()
@@ -2848,6 +2869,8 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
     let mut last_refresh = Instant::now();
     let mut last_perm_addr: Option<SocketAddr> = None;
     let mut last_perm_sent = Instant::now() - Duration::from_secs(300);
+    let mut last_ping_sent = Instant::now() - Duration::from_secs(10);
+    let mut pending_ping: Option<([u8; 12], Instant)> = None;
     let mut prev_gen = 0u64;
     let mut recv_buf = [0u8; 4096];
 
@@ -2881,11 +2904,14 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             relayed_addr = None;
             last_alloc_try = Instant::now() - Duration::from_secs(30);
             last_perm_addr = None;
+            last_ping_sent = Instant::now() - Duration::from_secs(10);
+            pending_ping = None;
 
             if cfg.is_turn_configured() && turn_sa.is_none() {
                 if let Ok(mut g) = shared.lock() {
                     g.turn_ready = false;
                     g.turn_relay_addr = None;
+                    g.turn_latency_ms = None;
                     g.turn_status = "Host TURN inválido / DNS falhou".into();
                 }
             }
@@ -2961,6 +2987,18 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             }
         } else {
             last_perm_addr = None;
+        }
+
+        // 3b. Measure real UDP voice RTT every 5s via STUN Binding Request
+        if relayed_addr.is_some() && last_ping_sent.elapsed() >= Duration::from_secs(5) {
+            last_ping_sent = Instant::now();
+            let mut tx = [0u8; 12];
+            tx[0..8].copy_from_slice(&unix_ms_now().to_le_bytes());
+            tx[8..12].copy_from_slice(b"PING");
+            let req = build_stun_binding_request(tx);
+            if udp.send_to(&req, srv_sa).is_ok() {
+                pending_ping = Some((tx, Instant::now()));
+            }
         }
 
         // 4. Send queued outgoing ADPCM voice frames wrapped in TURN Send Indication
@@ -3040,6 +3078,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                     TurnMessage::AllocateOk { relayed_addr: rel } => {
                         relayed_addr = Some(rel);
                         last_refresh = Instant::now();
+                        last_ping_sent = Instant::now() - Duration::from_secs(10);
                         let rel_str = rel.to_string();
                         if let Ok(mut g) = shared.lock() {
                             if g.turn_relay_addr.as_deref() != Some(rel_str.as_str()) {
@@ -3048,6 +3087,17 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                             g.turn_ready = true;
                             g.turn_relay_addr = Some(rel_str);
                             g.turn_status = format!("Relay TURN Ativo ({rel})");
+                        }
+                    }
+                    TurnMessage::BindingOk { tx_id } => {
+                        if let Some((expected_tx, sent_at)) = pending_ping {
+                            if expected_tx == tx_id {
+                                let rtt = sent_at.elapsed().as_millis().clamp(1, 9999) as u32;
+                                pending_ping = None;
+                                if let Ok(mut g) = shared.lock() {
+                                    g.turn_latency_ms = Some(rtt);
+                                }
+                            }
                         }
                     }
                     TurnMessage::DataIndication { peer_addr: _, data } => {
@@ -3706,5 +3756,19 @@ mod tests {
                 other => panic!("Expected AuthChallenge for 0x{err_code:04x}, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn stun_binding_request_and_response_round_trip() {
+        let tx = *b"PING_1234567";
+        let mut pkt = build_stun_binding_request(tx);
+        assert_eq!(&pkt[0..2], &[0x00, 0x01]);
+        assert_eq!(&pkt[4..8], &TURN_COOKIE);
+        assert_eq!(&pkt[8..20], &tx);
+
+        // Simulate STUN Binding Response (0x0101)
+        pkt[0] = 0x01;
+        pkt[1] = 0x01;
+        assert_eq!(parse_turn_message(&pkt), Some(TurnMessage::BindingOk { tx_id: tx }));
     }
 }
