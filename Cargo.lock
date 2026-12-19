@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-app"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "base64 0.22.1",
  "gg-opt-core",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-core"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "gg-opt-sysinfo",
  "gg-opt-win32",
@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-greengames"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "gg-opt-win32",
  "librqbit",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-shield"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1441,7 +1441,7 @@ version = "1.0.0"
 
 [[package]]
 name = "gg-opt-sysinfo"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-telemetry"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "gg-opt-win32",
  "serde",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-tweaks"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "gg-opt-core",
  "gg-opt-sysinfo",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "gg-opt-win32"
-version = "8.7.0"
+version = "8.7.2"
 dependencies = [
  "serde",
  "serde_json",

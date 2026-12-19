@@ -1604,13 +1604,13 @@
               <div class="voice-stage">
                 <div class="voice-stage-peers">
                   <div style="display:flex;align-items:center;gap:12px;">
-                    <div class="avatar-circle lg ${sp.local_speaking ? "speaking" : ""}">${esc(initialsOf(sp.display_name))}</div>
-                    <div class="avatar-circle lg ${sp.remote_speaking ? "speaking" : ""}" style="background:linear-gradient(135deg,#7c3aed,#2563eb)">${esc(initialsOf(sp.call.friend_name || (activeFriend ? activeFriend.name : "Peer")))}</div>
+                    <div id="spk-av-local" class="avatar-circle lg ${sp.local_speaking ? "speaking" : ""}">${esc(initialsOf(sp.display_name))}</div>
+                    <div id="spk-av-remote" class="avatar-circle lg ${sp.remote_speaking ? "speaking" : ""}" style="background:linear-gradient(135deg,#7c3aed,#2563eb)">${esc(initialsOf(sp.call.friend_name || (activeFriend ? activeFriend.name : "Peer")))}</div>
                   </div>
                   <div>
                     <span class="pill-badge ok">${sp.call.kind === "active" ? "VOZ CONECTADA · SERVIDOR HD" : "CHAMANDO..."}</span>
                     <div style="font-size:17px;font-weight:800;margin-top:6px;">${esc(sp.call.friend_name || (activeFriend ? activeFriend.name : ""))}</div>
-                    <div style="font-family:var(--font-mono);font-size:11.5px;color:#c4b5fd;margin-top:2px;">${sp.latency_ms ? `${sp.latency_ms} ms` : "Conectando..."} · 16 kHz DSP</div>
+                    <div id="spk-call-ping" style="font-family:var(--font-mono);font-size:11.5px;color:#c4b5fd;margin-top:2px;">${sp.latency_ms ? `${sp.latency_ms} ms` : "Conectando..."} · 16 kHz DSP</div>
                   </div>
                 </div>
                 <div style="display:flex;gap:10px;">
@@ -3324,7 +3324,20 @@
     }
   }
 
-  async function refreshSpeake() { const s = await invoke("speake_snapshot_cmd"); if (s) state.speake = s; }
+  function patchSpeakeLive() {
+    const sp = state.speake;
+    if (!sp) return;
+    const avL = document.getElementById("spk-av-local");
+    if (avL) avL.classList.toggle("speaking", Boolean(sp.local_speaking));
+    const avR = document.getElementById("spk-av-remote");
+    if (avR) avR.classList.toggle("speaking", Boolean(sp.remote_speaking));
+    const pingEl = document.getElementById("spk-call-ping");
+    if (pingEl) {
+      pingEl.textContent = `${sp.latency_ms ? `${sp.latency_ms} ms` : "Conectando..."} · 16 kHz DSP`;
+    }
+  }
+
+  async function refreshSpeake() { const s = await invoke("speake_snapshot_cmd"); if (s) { state.speake = s; patchSpeakeLive(); } }
   async function refreshShield() { const s = await invoke("shield_snapshot_cmd"); if (s) state.shield = s; }
   async function refreshGreen() { const s = await invoke("green_snapshot_cmd"); if (s) state.green = s; }
   async function refreshGreenStatus() {
@@ -3646,6 +3659,14 @@
         }
       }
     }, 3500);
+    // Fast live voice indicator patch (speaking ring + ping) during active call or mic test
+    setInterval(async () => {
+      if (document.hidden || state.activeTab !== "speake") return;
+      const inCall = state.speake?.call?.kind === "active" || state.speake?.call?.kind === "outgoing" || state.speake?.mic_test_active;
+      if (!inCall) return;
+      await refreshSpeake();
+    }, 350);
+
     setInterval(async () => {
       if (document.hidden) return;
       if (
@@ -3657,6 +3678,7 @@
         await refreshSpeake();
         const sig = JSON.stringify({
           c: state.speake?.call,
+          m: state.speake?.mic_test_active,
           r: (state.speake?.requests || []).length,
           f: (state.speake?.friends || []).map((x) => [x.id, x.online, (x.messages || []).length, x.unread]),
         });
