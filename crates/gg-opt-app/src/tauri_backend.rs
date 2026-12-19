@@ -1,3 +1,4 @@
+use crate::cloud_db::{merge_playtime_maps, CloudDbService};
 use crate::profile::{
     compute_gamer_level, format_playtime, tick_running_games_playtime, ProfileService,
 };
@@ -67,6 +68,7 @@ pub struct AppState {
     pub favorites: Arc<Mutex<HashSet<String>>>,
     pub exe_overrides: Arc<Mutex<HashMap<String, String>>>,
     pub profile: ProfileService,
+    pub cloud: CloudDbService,
     pub profile_progress: Arc<Mutex<ProfileProgress>>,
 }
 
@@ -85,52 +87,98 @@ impl AppState {
         let favorites = Arc::new(Mutex::new(load_favorites()));
         let exe_overrides = Arc::new(Mutex::new(load_exe_overrides()));
         let profile = ProfileService::load();
+        let cloud = CloudDbService::load();
         if profile.snapshot().account_created {
             speake.set_display_name(&profile.snapshot().display_name);
         }
 
-        // Background playtime tracker: checks running game processes every 15s
+        // Background playtime tracker + periodic cloud push every 15s (cloud push every ~60s)
         let pt_profile = profile.clone_arc();
         let pt_games = Arc::clone(&games);
         let pt_overrides = Arc::clone(&exe_overrides);
+        let pt_cloud = cloud.clone();
         let _ = std::thread::Builder::new()
             .name("gg-opt-playtime-watch".to_string())
-            .spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(15));
-                let overrides_map = pt_overrides
-                    .lock()
-                    .map(|m| m.clone())
-                    .unwrap_or_default();
-                let mut known: Vec<(String, String, String, String)> = pt_games
-                    .lock()
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|g| {
-                                let exe = overrides_map
-                                    .get(&g.id)
-                                    .and_then(|p| std::path::Path::new(p).file_name())
-                                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                                    .or_else(|| g.exe_name.as_ref().map(|n| n.to_ascii_lowercase()))?;
-                                Some((g.id.clone(), g.title.clone(), g.platform.label().to_string(), exe))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // Also include previously played Green Games exes saved in profile
-                if let Ok(p) = pt_profile.lock() {
-                    for gp in p.playtime.values() {
-                        if !gp.exe_name.is_empty() && !known.iter().any(|k| k.0 == gp.game_id) {
-                            known.push((
-                                gp.game_id.clone(),
-                                gp.title.clone(),
-                                gp.platform.clone(),
-                                gp.exe_name.to_ascii_lowercase(),
-                            ));
+            .spawn(move || {
+                let mut tick_count = 0u64;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    tick_count += 1;
+                    let overrides_map = pt_overrides
+                        .lock()
+                        .map(|m| m.clone())
+                        .unwrap_or_default();
+                    let mut known: Vec<(String, String, String, String)> = pt_games
+                        .lock()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|g| {
+                                    let exe = overrides_map
+                                        .get(&g.id)
+                                        .and_then(|p| std::path::Path::new(p).file_name())
+                                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                                        .or_else(|| g.exe_name.as_ref().map(|n| n.to_ascii_lowercase()))?;
+                                    Some((g.id.clone(), g.title.clone(), g.platform.label().to_string(), exe))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Ok(p) = pt_profile.lock() {
+                        for gp in p.playtime.values() {
+                            if !gp.exe_name.is_empty() && !known.iter().any(|k| k.0 == gp.game_id) {
+                                known.push((
+                                    gp.game_id.clone(),
+                                    gp.title.clone(),
+                                    gp.platform.clone(),
+                                    gp.exe_name.to_ascii_lowercase(),
+                                ));
+                            }
+                        }
+                    }
+                    tick_running_games_playtime(&pt_profile, &known, 15);
+                    if tick_count % 4 == 0 && pt_cloud.is_signed_in() {
+                        if let Ok(p) = pt_profile.lock() {
+                            let items: Vec<_> = p.playtime.values().cloned().collect();
+                            drop(p);
+                            let _ = pt_cloud.push_playtime_batch(&items);
                         }
                     }
                 }
-                tick_running_games_playtime(&pt_profile, &known, 15);
             });
+
+        // Initial background cloud pull if already signed in
+        if cloud.is_signed_in() {
+            let c_cloud = cloud.clone();
+            let c_prof = profile.clone_arc();
+            let c_favs = Arc::clone(&favorites);
+            std::thread::spawn(move || {
+                if let Ok(Some(row)) = c_cloud.pull_profile() {
+                    if let Ok(mut p) = c_prof.lock() {
+                        p.account_created = true;
+                        if !row.display_name.is_empty() { p.display_name = row.display_name; }
+                        if !row.handle.is_empty() { p.handle = row.handle; }
+                        if !row.bio.is_empty() { p.bio = row.bio; }
+                        if !row.avatar_data_url.is_empty() { p.avatar_data_url = row.avatar_data_url; }
+                        if !row.banner_theme.is_empty() { p.banner_theme = row.banner_theme; }
+                        p.save();
+                    }
+                }
+                if let Ok(cloud_pt) = c_cloud.pull_playtime() {
+                    if let Ok(mut p) = c_prof.lock() {
+                        if merge_playtime_maps(&mut p.playtime, cloud_pt) {
+                            p.save();
+                        }
+                    }
+                }
+                if let Ok(cloud_favs) = c_cloud.pull_favorites() {
+                    if let Ok(mut f) = c_favs.lock() {
+                        let before = f.len();
+                        for gid in cloud_favs { f.insert(gid); }
+                        if f.len() != before { save_favorites(&f); }
+                    }
+                }
+            });
+        }
 
         // Initial background game scan
         let bg_games = Arc::clone(&games);
@@ -159,6 +207,7 @@ impl AppState {
             favorites,
             exe_overrides,
             profile,
+            cloud,
             profile_progress: Arc::new(Mutex::new(ProfileProgress::default())),
         }
     }
@@ -594,10 +643,16 @@ fn toggle_favorite(state: State<'_, AppState>, game_id: String) -> bool {
         let now_fav = if favs.remove(&game_id) {
             false
         } else {
-            favs.insert(game_id);
+            favs.insert(game_id.clone());
             true
         };
         save_favorites(&favs);
+        if state.cloud.is_signed_in() {
+            let cl = state.cloud.clone();
+            std::thread::spawn(move || {
+                let _ = cl.set_favorite_cloud(&game_id, now_fav);
+            });
+        }
         return now_fav;
     }
     false
@@ -1732,7 +1787,140 @@ fn profile_save_cmd(
         &banner_theme,
     )?;
     state.speake.set_display_name(&updated.display_name);
+    if state.cloud.is_signed_in() {
+        let cl = state.cloud.clone();
+        let tag = state.speake.snapshot().user_tag;
+        let prof_clone = updated.clone();
+        std::thread::spawn(move || {
+            let _ = cl.push_profile(&prof_clone, &tag);
+        });
+    }
     Ok(profile_get_cmd(state))
+}
+
+// ---------------------------------------------------------------------------
+// Supabase Auth & Full Two-Way Cloud Sync Commands (v8.5.0)
+// ---------------------------------------------------------------------------
+
+fn perform_full_cloud_sync(state: &AppState) -> Result<String, String> {
+    if !state.cloud.is_signed_in() {
+        return Err("Faça login para sincronizar com o Supabase.".to_string());
+    }
+    let tag = state.speake.snapshot().user_tag;
+
+    // 1. Pull cloud -> merge into local
+    if let Ok(Some(row)) = state.cloud.pull_profile() {
+        if let Ok(mut p) = state.profile.clone_arc().lock() {
+            p.account_created = true;
+            if !row.display_name.is_empty() { p.display_name = row.display_name.clone(); }
+            if !row.handle.is_empty() { p.handle = row.handle; }
+            if !row.bio.is_empty() { p.bio = row.bio; }
+            if !row.avatar_data_url.is_empty() { p.avatar_data_url = row.avatar_data_url; }
+            if !row.banner_theme.is_empty() { p.banner_theme = row.banner_theme; }
+            p.save();
+            state.speake.set_display_name(&p.display_name);
+        }
+    }
+    if let Ok(cloud_pt) = state.cloud.pull_playtime() {
+        if let Ok(mut p) = state.profile.clone_arc().lock() {
+            if merge_playtime_maps(&mut p.playtime, cloud_pt) {
+                p.save();
+            }
+        }
+    }
+    if let Ok(cloud_ach) = state.cloud.pull_achievements() {
+        let _ = state.green_games.merge_cloud_achievements(cloud_ach);
+    }
+    if let Ok(cloud_favs) = state.cloud.pull_favorites() {
+        if let Ok(mut f) = state.favorites.lock() {
+            let before = f.len();
+            for gid in cloud_favs { f.insert(gid); }
+            if f.len() != before { save_favorites(&f); }
+        }
+    }
+
+    // 2. Push merged local -> cloud
+    let prof_snap = state.profile.snapshot();
+    state.cloud.push_profile(&prof_snap, &tag)?;
+    let pt_items: Vec<_> = prof_snap.playtime.values().cloned().collect();
+    let _ = state.cloud.push_playtime_batch(&pt_items);
+    let ach_items = state.green_games.export_unlocked_achievements();
+    let _ = state.cloud.push_achievements_batch(&ach_items);
+    if let Ok(favs) = state.favorites.lock() {
+        let _ = state.cloud.push_favorites_batch(&favs);
+    }
+
+    Ok("Sincronização completa com o Supabase concluída!".to_string())
+}
+
+#[tauri::command]
+fn auth_status_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    serde_json::to_value(state.cloud.status()).unwrap_or(serde_json::Value::Null)
+}
+
+#[tauri::command]
+async fn auth_sign_up_cmd(
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+    display_name: String,
+    handle: String,
+) -> Result<serde_json::Value, String> {
+    let cl = state.cloud.clone();
+    let dn = display_name.clone();
+    let (sess_opt, msg) = tauri::async_runtime::spawn_blocking(move || cl.sign_up(&email, &password, &dn))
+        .await
+        .map_err(|e| format!("Erro interno: {e}"))??;
+
+    let _ = state.profile.update_profile(&display_name, &handle, "", None, "violet");
+    state.speake.set_display_name(&display_name);
+
+    if sess_opt.is_some() {
+        let _ = perform_full_cloud_sync(&state);
+    }
+    Ok(serde_json::json!({
+        "signed_in": sess_opt.is_some(),
+        "message": msg,
+        "auth": state.cloud.status(),
+        "profile": profile_get_cmd(state),
+    }))
+}
+
+#[tauri::command]
+async fn auth_sign_in_cmd(
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<serde_json::Value, String> {
+    let cl = state.cloud.clone();
+    tauri::async_runtime::spawn_blocking(move || cl.sign_in(&email, &password))
+        .await
+        .map_err(|e| format!("Erro interno: {e}"))??;
+
+    let sync_msg = perform_full_cloud_sync(&state)
+        .unwrap_or_else(|e| format!("Logado, mas o sync falhou: {e}"));
+    Ok(serde_json::json!({
+        "signed_in": true,
+        "message": sync_msg,
+        "auth": state.cloud.status(),
+        "profile": profile_get_cmd(state),
+    }))
+}
+
+#[tauri::command]
+fn auth_sign_out_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    state.cloud.sign_out();
+    serde_json::to_value(state.cloud.status()).unwrap_or(serde_json::Value::Null)
+}
+
+#[tauri::command]
+fn cloud_sync_now_cmd(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let msg = perform_full_cloud_sync(&state)?;
+    Ok(serde_json::json!({
+        "message": msg,
+        "auth": state.cloud.status(),
+        "profile": profile_get_cmd(state),
+    }))
 }
 
 #[tauri::command]
@@ -1927,6 +2115,11 @@ pub fn run_tauri_app() -> Result<(), String> {
             green_poll_achievement_toasts_cmd,
             profile_get_cmd,
             profile_save_cmd,
+            auth_status_cmd,
+            auth_sign_up_cmd,
+            auth_sign_in_cmd,
+            auth_sign_out_cmd,
+            cloud_sync_now_cmd,
         ])
         .run(tauri::generate_context!())
         .map_err(|e| e.to_string())

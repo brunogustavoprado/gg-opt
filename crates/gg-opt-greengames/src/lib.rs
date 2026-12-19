@@ -1244,6 +1244,14 @@ impl GreenGamesService {
         self.achievements.drain_unlock_toasts()
     }
 
+    pub fn export_unlocked_achievements(&self) -> Vec<(String, String, u64, String)> {
+        self.achievements.export_unlocked_records()
+    }
+
+    pub fn merge_cloud_achievements(&self, records: Vec<(String, String, u64, String)>) -> usize {
+        self.achievements.merge_cloud_unlocked(records)
+    }
+
     /// Returns cached cover image file path if available on disk; otherwise starts an async download
     /// (using explicit `cover_url` first, or automatic Steam Store 600x900 cover lookup by `title`).
     pub fn ensure_cover_path(

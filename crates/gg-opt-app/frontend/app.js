@@ -57,6 +57,7 @@
     activeTab: "home",
     overview: null,
     profile: null,
+    auth: null,
     // Home (Playspeak / GG-OPT Cinema Reference)
     homeHeroIdx: 0,
     homeCategory: null, // null | category key
@@ -2920,29 +2921,124 @@
     draw();
   }
 
+  function openCloudAuthModal(initialMode = "signup") {
+    let mode = initialMode; // signup | signin
+    const draw = () => {
+      showModal(`
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="font-size:18px;font-weight:800;">${mode === "signup" ? "Criar Conta na Nuvem" : "Entrar na sua Conta"}</h3>
+          <button class="btn" id="au-close">Fechar</button>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="ps-subtab ${mode === "signup" ? "active" : ""}" id="au-tab-up" style="flex:1;justify-content:center;">Criar Conta</button>
+          <button class="ps-subtab ${mode === "signin" ? "active" : ""}" id="au-tab-in" style="flex:1;justify-content:center;">Já tenho Conta</button>
+        </div>
+        <p style="font-size:12px;color:var(--text-secondary);line-height:1.45;">
+          ${mode === "signup"
+            ? "Seus dados de perfil, horas jogadas, conquistas Steam e favoritos ficam salvos no banco Supabase — acessíveis em qualquer PC."
+            : "Entre com seu e-mail e senha para puxar seu perfil, horas jogadas, conquistas e favoritos da nuvem."}
+        </p>
+        ${mode === "signup" ? `
+          <div class="grid-2">
+            <div><label class="stat-label">Nome de Exibição</label><input id="au-name" class="input-field" style="margin-top:6px" placeholder="Ex: brgus" value="${esc(state.profile?.display_name || "")}" /></div>
+            <div><label class="stat-label">Usuário (@handle)</label><input id="au-handle" class="input-field" style="margin-top:6px" placeholder="@brgus" value="${esc(state.profile?.handle || "")}" /></div>
+          </div>
+        ` : ""}
+        <div>
+          <label class="stat-label">E-mail</label>
+          <input id="au-email" type="email" class="input-field" style="margin-top:6px" placeholder="voce@exemplo.com" />
+        </div>
+        <div>
+          <label class="stat-label">Senha (mín. 6 caracteres)</label>
+          <input id="au-pass" type="password" class="input-field" style="margin-top:6px" placeholder="••••••••" />
+        </div>
+        <div id="au-err" style="font-size:12px;color:var(--danger);min-height:16px;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn" id="au-cancel">Cancelar</button>
+          <button class="ps-btn-play" id="au-submit">${mode === "signup" ? "Criar Conta & Sincronizar" : "Entrar & Sincronizar"}</button>
+        </div>
+      `, () => {
+        document.getElementById("au-close").onclick = closeModal;
+        document.getElementById("au-cancel").onclick = closeModal;
+        document.getElementById("au-tab-up").onclick = () => { mode = "signup"; draw(); };
+        document.getElementById("au-tab-in").onclick = () => { mode = "signin"; draw(); };
+        const submitBtn = document.getElementById("au-submit");
+        submitBtn.onclick = async () => {
+          const email = document.getElementById("au-email").value.trim();
+          const password = document.getElementById("au-pass").value;
+          const errEl = document.getElementById("au-err");
+          errEl.textContent = "";
+          submitBtn.disabled = true;
+          submitBtn.textContent = mode === "signup" ? "Criando conta..." : "Entrando...";
+          try {
+            let res;
+            if (mode === "signup") {
+              const displayName = document.getElementById("au-name").value.trim() || "Player";
+              const handle = document.getElementById("au-handle").value.trim();
+              res = await invoke("auth_sign_up_cmd", { email, password, displayName, handle });
+            } else {
+              res = await invoke("auth_sign_in_cmd", { email, password });
+            }
+            if (res?.auth) state.auth = res.auth;
+            if (res?.profile) state.profile = res.profile;
+            await Promise.all([refreshSpeake(), loadGames()]);
+            patchLiveTelemetry();
+            closeModal();
+            renderWorkspace();
+            toast(res?.message || "Conectado ao Supabase!");
+          } catch (err) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = mode === "signup" ? "Criar Conta & Sincronizar" : "Entrar & Sincronizar";
+            errEl.textContent = String(err);
+          }
+        };
+      }, true);
+    };
+    draw();
+  }
+
   function renderProfile(ws) {
     const p = state.profile || {
       account_created: false, display_name: "Player", handle: "@player", user_tag: "player#0000",
-      bio: "Crie sua conta local para acompanhar horas jogadas, conquistas Steam e histórico recente.",
+      bio: "Crie sua conta na nuvem para sincronizar horas jogadas, conquistas Steam e favoritos em qualquer PC.",
       avatar_data_url: "", banner_theme: "violet", level: 1, xp_in_level: 0, xp_needed: 250,
       total_playtime_label: "0h", games_played_count: 0, library_count: 0,
       ach_unlocked_total: 0, ach_total_all: 0, recent_games: [],
     };
+    const au = state.auth || { signed_in: false, email: "", sync_status: "Modo offline" };
     const xpPct = Math.min(100, Math.round(((p.xp_in_level || 0) / Math.max(1, p.xp_needed || 250)) * 100));
     const achPct = p.ach_total_all > 0 ? Math.round((p.ach_unlocked_total / p.ach_total_all) * 100) : 0;
 
     ws.innerHTML = `
       <div class="ps-page-wrap">
         <div class="ps-page-scroll">
-          ${!p.account_created ? `
+          ${!au.signed_in ? `
             <div class="card card-accent" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
               <div>
-                <strong>Crie sua conta GG-OPT</strong>
-                <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Personalize seu nickname, foto de perfil, banner e acompanhe suas horas jogadas e conquistas automaticamente.</div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong>Conta na Nuvem Supabase</strong>
+                  <span class="pill-badge warn">OFFLINE</span>
+                </div>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">Crie sua conta ou faça login para salvar seu perfil, horas jogadas, conquistas Steam e favoritos no banco de dados em nuvem.</div>
               </div>
-              <button class="ps-btn-play" id="btn-prof-create-cta">${SVG.plus}<span>Criar Minha Conta</span></button>
+              <div style="display:flex;gap:8px;">
+                <button class="ps-btn-play" id="btn-prof-signup">${SVG.plus}<span>Criar Conta</span></button>
+                <button class="ps-btn-list" id="btn-prof-signin"><span>Entrar</span></button>
+              </div>
             </div>
-          ` : ""}
+          ` : `
+            <div class="card" style="padding:11px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:rgba(34,197,94,0.32);">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span class="pill-badge ok">SUPABASE CLOUD ATIVO</span>
+                <span style="font-size:12px;font-family:var(--font-mono);color:#ded9ee;">${esc(au.email)}</span>
+                <span style="font-size:11.5px;color:var(--text-muted);">· ${esc(au.sync_status || "Sincronizado")}</span>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-primary" id="btn-cloud-sync" style="height:30px;padding:0 12px;">${SVG.refresh}<span>Sincronizar Agora</span></button>
+                <button class="btn btn-danger" id="btn-cloud-signout" style="height:30px;padding:0 12px;">Sair</button>
+              </div>
+            </div>
+          `}
 
           <section class="prof-banner theme-${esc(p.banner_theme || "violet")}">
             <div style="display:flex;align-items:center;gap:20px;min-width:0;flex:1;">
@@ -3046,8 +3142,27 @@
 
     const editBtn = document.getElementById("btn-prof-edit");
     if (editBtn) editBtn.onclick = openProfileEditModal;
-    const createCta = document.getElementById("btn-prof-create-cta");
-    if (createCta) createCta.onclick = openProfileEditModal;
+    const signUpBtn = document.getElementById("btn-prof-signup");
+    if (signUpBtn) signUpBtn.onclick = () => openCloudAuthModal("signup");
+    const signInBtn = document.getElementById("btn-prof-signin");
+    if (signInBtn) signInBtn.onclick = () => openCloudAuthModal("signin");
+    const syncBtn = document.getElementById("btn-cloud-sync");
+    if (syncBtn) syncBtn.onclick = async () => {
+      try {
+        const res = await invoke("cloud_sync_now_cmd");
+        if (res?.auth) state.auth = res.auth;
+        if (res?.profile) state.profile = res.profile;
+        await loadGames();
+        renderWorkspace();
+        toast(res?.message || "Sincronizado com o Supabase!");
+      } catch (err) { toast(String(err), true); }
+    };
+    const signOutBtn = document.getElementById("btn-cloud-signout");
+    if (signOutBtn) signOutBtn.onclick = async () => {
+      state.auth = await invoke("auth_sign_out_cmd");
+      renderWorkspace();
+      toast("Você saiu da conta na nuvem.");
+    };
     const goLib = document.getElementById("btn-prof-lib");
     if (goLib) goLib.onclick = () => switchTab("gaming");
     const goMoreLib = document.getElementById("btn-prof-more-lib");
@@ -3069,7 +3184,12 @@
     else if (state.activeTab === "greengames") renderGreenGames(ws);
   }
 
-  async function refreshProfile() { const p = await invoke("profile_get_cmd"); if (p) { state.profile = p; patchLiveTelemetry(); } }
+  async function refreshProfile() {
+    const [p, a] = await Promise.all([invoke("profile_get_cmd"), invoke("auth_status_cmd")]);
+    if (p) state.profile = p;
+    if (a) state.auth = a;
+    patchLiveTelemetry();
+  }
 
   async function switchTab(tab) {
     state.activeTab = tab;

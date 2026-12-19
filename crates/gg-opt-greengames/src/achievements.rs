@@ -319,6 +319,52 @@ impl AchievementsManager {
             Vec::new()
         }
     }
+
+    pub fn export_unlocked_records(&self) -> Vec<(String, String, u64, String)> {
+        let mut out = Vec::new();
+        if let Ok(g) = self.shared.lock() {
+            for (gid, map) in &g.persist.unlocked {
+                for u in map.values() {
+                    out.push((
+                        gid.clone(),
+                        u.api_name.clone(),
+                        u.unlocked_unix,
+                        u.source_file.clone(),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn merge_cloud_unlocked(&self, records: Vec<(String, String, u64, String)>) -> usize {
+        let mut added = 0usize;
+        if let Ok(mut g) = self.shared.lock() {
+            for (gid, api_name, unlocked_unix, source_file) in records {
+                let entry = g.persist.unlocked.entry(gid).or_default();
+                let key = api_name.to_ascii_lowercase();
+                if !entry.contains_key(&key) {
+                    entry.insert(
+                        key,
+                        UnlockedAchievement {
+                            api_name,
+                            unlocked_unix,
+                            source_file: if source_file.is_empty() {
+                                "supabase_cloud".to_string()
+                            } else {
+                                source_file
+                            },
+                        },
+                    );
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                g.persist.save();
+            }
+        }
+        added
+    }
 }
 
 fn now_unix() -> u64 {
