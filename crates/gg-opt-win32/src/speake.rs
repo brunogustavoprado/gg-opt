@@ -4111,6 +4111,142 @@ fn bind_turn_udp_socket() -> Option<UdpSocket> {
     Some(sock)
 }
 
+enum TurnTransport {
+    Udp(UdpSocket),
+    Tcp {
+        stream: std::net::TcpStream,
+        rx_buf: Vec<u8>,
+    },
+}
+
+impl TurnTransport {
+    fn connect_tcp(sa: SocketAddr) -> Option<Self> {
+        let stream = std::net::TcpStream::connect_timeout(&sa, Duration::from_secs(3)).ok()?;
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_nonblocking(true);
+        Some(Self::Tcp {
+            stream,
+            rx_buf: Vec::with_capacity(4096),
+        })
+    }
+
+    fn is_tcp(&self) -> bool {
+        matches!(self, Self::Tcp { .. })
+    }
+
+    fn send_to(&mut self, buf: &[u8], addr: SocketAddr) -> std::io::Result<usize> {
+        use std::io::Write;
+        match self {
+            Self::Udp(u) => u.send_to(buf, addr),
+            Self::Tcp { stream, .. } => {
+                // RFC 5766 §11.5: ChannelData over TCP must be padded to a 4-byte boundary.
+                let is_channel_data = !buf.is_empty() && (buf[0] & 0xC0) == 0x40;
+                let pad = if is_channel_data {
+                    (4 - (buf.len() % 4)) % 4
+                } else {
+                    0
+                };
+                if pad == 0 {
+                    stream.write_all(buf)?;
+                } else {
+                    let mut framed = Vec::with_capacity(buf.len() + pad);
+                    framed.extend_from_slice(buf);
+                    framed.resize(buf.len() + pad, 0);
+                    stream.write_all(&framed)?;
+                }
+                Ok(buf.len())
+            }
+        }
+    }
+
+    fn recv_from(
+        &mut self,
+        out: &mut [u8],
+        srv_sa: SocketAddr,
+    ) -> std::io::Result<(usize, SocketAddr)> {
+        use std::io::Read;
+        match self {
+            Self::Udp(u) => u.recv_from(out),
+            Self::Tcp { stream, rx_buf } => {
+                let mut tmp = [0u8; 2048];
+                loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) => {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "TURN TCP closed",
+                            ));
+                        }
+                        Ok(n) => {
+                            rx_buf.extend_from_slice(&tmp[..n]);
+                            if rx_buf.len() >= 16384 {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) => return Err(e),
+                    }
+                }
+                if let Some((frame_len, drain_len)) = extract_turn_tcp_frame_len(rx_buf) {
+                    let copy_len = frame_len.min(out.len());
+                    out[..copy_len].copy_from_slice(&rx_buf[..copy_len]);
+                    rx_buf.drain(..drain_len);
+                    Ok((copy_len, srv_sa))
+                } else if rx_buf.len() >= 4
+                    && (rx_buf[0] & 0xC0) != 0x00
+                    && (rx_buf[0] & 0xC0) != 0x40
+                {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "TURN TCP framing desync",
+                    ))
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+                }
+            }
+        }
+    }
+}
+
+/// Parse RFC 5766 §11.5 STUN / ChannelData frame length from a TCP stream buffer.
+/// Returns `Some((logical_len, padded_stream_len))` once a full frame is buffered.
+fn extract_turn_tcp_frame_len(buf: &[u8]) -> Option<(usize, usize)> {
+    if buf.len() < 4 {
+        return None;
+    }
+    let top2 = buf[0] & 0xC0;
+    let payload_len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+    if top2 == 0x00 {
+        let total = 20 + payload_len;
+        if buf.len() >= total {
+            Some((total, total))
+        } else {
+            None
+        }
+    } else if top2 == 0x40 {
+        let logical = 4 + payload_len;
+        let padded = (logical + 3) & !3;
+        if buf.len() >= padded {
+            Some((logical, padded))
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn bind_turn_transport(prefer_tcp: bool, srv_sa: Option<SocketAddr>) -> Option<TurnTransport> {
+    if prefer_tcp {
+        if let Some(sa) = srv_sa {
+            if let Some(t) = TurnTransport::connect_tcp(sa) {
+                return Some(t);
+            }
+        }
+    }
+    bind_turn_udp_socket().map(TurnTransport::Udp)
+}
+
 fn next_tx_id(seq: &mut u64, tag: &[u8; 4]) -> [u8; 12] {
     *seq = seq.wrapping_add(1);
     let mut tx = [0u8; 12];
@@ -4196,7 +4332,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
     #[cfg(windows)]
     win_audio::elevate_audio_thread_priority();
 
-    let mut sock: Option<UdpSocket> = None;
+    let mut sock: Option<TurnTransport> = None;
+    let mut prefer_tcp = false;
+    let mut udp_alloc_attempts: u8 = 0;
     let mut cfg = CloudConfig::default();
     let mut active_turn_server = String::new();
     let mut active_turn_user = String::new();
@@ -4309,7 +4447,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                 } else {
                     None
                 };
-                sock = bind_turn_udp_socket();
+                sock = bind_turn_transport(prefer_tcp, turn_sa);
                 if cfg.is_turn_configured() && turn_sa.is_none() {
                     if let Ok(mut g) = shared.lock() {
                         g.turn_ready = false;
@@ -4340,7 +4478,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         cf_creds_fetched_at = Some(Instant::now());
                         cf_refresh_needed = false;
                         turn_sa = resolve_turn(&active_turn_server);
-                        sock = bind_turn_udp_socket();
+                        sock = bind_turn_transport(prefer_tcp, turn_sa);
                         realm.clear();
                         nonce.clear();
                         relayed_addr = None;
@@ -4378,10 +4516,28 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             turn_sa = resolve_turn(&active_turn_server);
         }
         if turn_sa.is_some() && sock.is_none() {
-            sock = bind_turn_udp_socket();
+            sock = bind_turn_transport(prefer_tcp, turn_sa);
         }
 
-        let (Some(ref udp), Some(srv_sa)) = (&sock, turn_sa) else {
+        // Auto-fallback from UDP to TURN-over-TCP (RFC 5766) if UDP 3478 is blocked by ISP/CGNAT
+        if relayed_addr.is_none()
+            && !prefer_tcp
+            && udp_alloc_attempts >= 1
+            && last_alloc_try.elapsed() >= Duration::from_millis(2200)
+        {
+            if let Some(sa) = turn_sa {
+                if let Some(tcp_t) = TurnTransport::connect_tcp(sa) {
+                    prefer_tcp = true;
+                    sock = Some(tcp_t);
+                    pending_alloc_tx = None;
+                    realm.clear();
+                    nonce.clear();
+                    last_alloc_try = Instant::now() - Duration::from_secs(10);
+                }
+            }
+        }
+
+        let (Some(ref mut udp), Some(srv_sa)) = (&mut sock, turn_sa) else {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         };
@@ -4394,6 +4550,9 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
         // 1. Allocate TURN relay if needed
         if relayed_addr.is_none() && !auth_throttled && last_alloc_try.elapsed() >= Duration::from_secs(3) {
             last_alloc_try = Instant::now();
+            if !udp.is_tcp() {
+                udp_alloc_attempts = udp_alloc_attempts.saturating_add(1);
+            }
             let tx = next_tx_id(&mut tx_seq, b"TRNA");
             pending_alloc_tx = Some(tx);
             let creds = if !realm.is_empty() && !nonce.is_empty() {
@@ -4437,7 +4596,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                         if let Some(new_sa) = resolve_turn(&active_turn_server) {
                             turn_sa = Some(new_sa);
                         }
-                        sock = bind_turn_udp_socket();
+                        sock = bind_turn_transport(prefer_tcp, turn_sa);
                         realm.clear();
                         nonce.clear();
                         relayed_addr = None;
@@ -4640,8 +4799,14 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
         // 5. Receive TURN responses, ChannelData & Data Indications (non-blocking burst up to 32 packets)
         if !need_rebind {
             for _ in 0..32 {
-                let Ok((n, src)) = udp.recv_from(&mut recv_buf) else {
-                    break;
+                let (n, src) = match udp.recv_from(&mut recv_buf, srv_sa) {
+                    Ok(v) => v,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(_) if udp.is_tcp() => {
+                        need_rebind = true;
+                        break;
+                    }
+                    Err(_) => break,
                 };
                 if src != srv_sa {
                     continue;
@@ -4949,7 +5114,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
                     turn_sa = Some(new_sa);
                 }
             }
-            sock = bind_turn_udp_socket();
+            sock = bind_turn_transport(prefer_tcp, turn_sa);
             realm.clear();
             nonce.clear();
             relayed_addr = None;
@@ -5817,6 +5982,19 @@ mod tests {
 
     fn to_hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn turn_tcp_framing_handles_stun_and_padded_channel_data() {
+        let tx = [9u8; 12];
+        let stun = build_stun_binding_request(tx);
+        assert_eq!(extract_turn_tcp_frame_len(&stun), Some((20, 20)));
+
+        // ChannelData with 5-byte payload -> logical 9 bytes, padded to 12 bytes on TCP
+        let mut cd = build_turn_channel_data(0x4000, &[1, 2, 3, 4, 5]);
+        assert_eq!(extract_turn_tcp_frame_len(&cd), None); // missing 3 padding bytes
+        cd.extend_from_slice(&[0, 0, 0]);
+        assert_eq!(extract_turn_tcp_frame_len(&cd), Some((9, 12)));
     }
 
     #[test]
