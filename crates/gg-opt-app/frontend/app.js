@@ -2506,7 +2506,14 @@
         renderWorkspace();
       };
     });
-    ws.querySelectorAll("[data-gselect]").forEach((c) => { c.onclick = () => { state.greenSelectedId = c.dataset.gselect; renderWorkspace(); }; });
+    ws.querySelectorAll("[data-gselect]").forEach((c) => {
+      c.onclick = () => {
+        state.greenSelectedId = c.dataset.gselect;
+        renderWorkspace();
+        const sc = ws.querySelector(".ps-page-scroll");
+        if (sc) sc.scrollTo({ top: 0, behavior: "smooth" });
+      };
+    });
     ws.querySelectorAll("[data-gach]").forEach((b) => {
       b.onclick = async () => {
         state.greenAchGameId = b.dataset.gach;
