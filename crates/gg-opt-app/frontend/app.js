@@ -3560,16 +3560,25 @@
       } else if (state.activeTab === "shield" && state.shield?.scan?.running) {
         await refreshShield();
         renderWorkspace();
-      } else if (state.activeTab === "greengames" && !document.activeElement?.matches("input,select")) {
+      } else if ((state.activeTab === "greengames" || state.activeTab === "home") && !document.activeElement?.matches("input,select")) {
+        const prevSig = `${state.green?.syncing}|${(state.green?.games || []).length}|${state.green?.last_sync_status || ""}`;
         await refreshGreen();
         patchGreenDownloadModalLive();
-        if (state.greenSubtab === "achievements" && state.greenAchGameId && state.greenAch?.loading) {
+        const nextSig = `${state.green?.syncing}|${(state.green?.games || []).length}|${state.green?.last_sync_status || ""}`;
+        if (state.activeTab === "home") {
+          if (nextSig !== prevSig) renderWorkspace();
+        } else if (state.greenSubtab === "achievements" && state.greenAchGameId && state.greenAch?.loading) {
           const g = (state.green?.games || []).find((x) => x.id === state.greenAchGameId);
           if (g) {
             await refreshGreenAchievements(g.id, g.title);
             renderWorkspace();
           }
-        } else if (state.greenSubtab === "downloads" || state.green?.syncing || Object.values(state.green?.downloads || {}).some((d) => ["downloading", "fetching"].includes(d.state))) {
+        } else if (
+          nextSig !== prevSig ||
+          state.greenSubtab === "downloads" ||
+          state.green?.syncing ||
+          Object.values(state.green?.downloads || {}).some((d) => ["downloading", "fetching"].includes(d.state))
+        ) {
           renderWorkspace();
         }
       } else if (state.greenDlModalGameId) {

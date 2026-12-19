@@ -788,7 +788,7 @@ impl GreenGamesService {
     pub fn sync_from_cloud(&self) {
         if let Ok(mut g) = self.shared.lock() {
             g.syncing = true;
-            g.last_sync_status = Some("Sincronizando catálogo Green Cloud...".to_string());
+            g.last_sync_status = Some("Sincronizando catálogo oficial...".to_string());
         }
         (self.wake_cb)();
 
