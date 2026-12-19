@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use gg_opt_core::{ProfileTier, SnapshotEngine, Tweak};
 use gg_opt_greengames::{
     format_size_bytes, is_safe_deletable_game_dir, query_volume_space, DownloadState,
-    GreenGamesService, SAMPLE_CATALOG_JSON,
+    GreenGamesService,
 };
 use gg_opt_shield::types::ScanMode;
 use gg_opt_shield::ShieldService;
@@ -1580,34 +1580,16 @@ fn green_snapshot_cmd(state: State<'_, AppState>) -> serde_json::Value {
         "games": s.games,
         "installed": s.installed,
         "downloads": downloads,
-        "catalog_url": s.catalog_url,
-        "local_json_path": s.local_json_path,
         "download_dir": s.download_dir,
         "last_sync_status": s.last_sync_status,
         "syncing": s.syncing,
         "achievements_summary": state.green_games.achievements_summary(),
-        "sample_json": SAMPLE_CATALOG_JSON,
     })
 }
 
 #[tauri::command]
 fn green_sync_cloud_cmd(state: State<'_, AppState>) {
     state.green_games.sync_from_cloud();
-}
-
-#[tauri::command]
-fn green_use_cloud_default_cmd(state: State<'_, AppState>) {
-    state.green_games.use_cloud_default();
-}
-
-#[tauri::command]
-fn green_sync_url_cmd(state: State<'_, AppState>, url: String) {
-    state.green_games.sync_from_url(&url);
-}
-
-#[tauri::command]
-fn green_load_local_cmd(state: State<'_, AppState>, path: String) {
-    state.green_games.load_from_file(&path);
 }
 
 #[tauri::command]
@@ -1804,7 +1786,7 @@ fn profile_save_cmd(
 
 fn perform_full_cloud_sync(state: &AppState) -> Result<String, String> {
     if !state.cloud.is_signed_in() {
-        return Err("Faça login para sincronizar com o Supabase.".to_string());
+        return Err("Faça login para sincronizar sua conta na nuvem.".to_string());
     }
     let tag = state.speake.snapshot().user_tag;
 
@@ -1850,7 +1832,7 @@ fn perform_full_cloud_sync(state: &AppState) -> Result<String, String> {
         let _ = state.cloud.push_favorites_batch(&favs);
     }
 
-    Ok("Sincronização completa com o Supabase concluída!".to_string())
+    Ok("Sincronização na nuvem concluída!".to_string())
 }
 
 #[tauri::command]
@@ -2095,9 +2077,6 @@ pub fn run_tauri_app() -> Result<(), String> {
             shield_shred_quarantine_cmd,
             green_snapshot_cmd,
             green_sync_cloud_cmd,
-            green_use_cloud_default_cmd,
-            green_sync_url_cmd,
-            green_load_local_cmd,
             green_set_download_dir_cmd,
             green_start_download_cmd,
             green_start_download_to_cmd,

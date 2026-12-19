@@ -83,7 +83,7 @@ impl CloudDbService {
     pub fn load() -> Self {
         let session = CloudSession::load();
         let sync_status = if session.is_some() {
-            "Conectado à nuvem Supabase".to_string()
+            "Conectado ao GG-OPT Cloud".to_string()
         } else {
             "Modo offline (entre para sincronizar na nuvem)".to_string()
         };
@@ -212,7 +212,7 @@ impl CloudDbService {
                 g.sync_status = format!("Conta criada e sincronizada ({em})");
                 g.last_sync_unix = now_unix();
             }
-            Ok((Some(sess), "Conta criada e conectada ao Supabase!".to_string()))
+            Ok((Some(sess), "Conta criada e sincronizada na nuvem!".to_string()))
         } else {
             Ok((
                 None,
@@ -554,7 +554,7 @@ pub fn merge_playtime_maps(
 
 fn parse_auth_session(resp: &str, fallback_email: &str) -> Result<CloudSession, String> {
     let v: serde_json::Value =
-        serde_json::from_str(resp).map_err(|e| format!("Resposta inválida do Supabase: {e}"))?;
+        serde_json::from_str(resp).map_err(|e| format!("Resposta inválida do servidor: {e}"))?;
     let access_token = v
         .get("access_token")
         .and_then(|x| x.as_str())
@@ -594,11 +594,11 @@ fn extract_supabase_error(resp: &str, code: u16) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(resp) {
         for k in ["error_description", "msg", "message", "error"] {
             if let Some(s) = v.get(k).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
-                return format!("Supabase ({code}): {s}");
+                return format!("Servidor ({code}): {s}");
             }
         }
     }
-    format!("Erro na nuvem Supabase (HTTP {code}).")
+    format!("Erro de conexão com a nuvem (HTTP {code}).")
 }
 
 fn url_encode_simple(s: &str) -> String {

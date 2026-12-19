@@ -128,6 +128,13 @@ impl GreenGamesPersist {
         if st.download_dir.trim().is_empty() {
             st.download_dir = default_download_dir().to_string_lossy().into_owned();
         }
+        // Purge any legacy custom URL or local JSON catalog overrides so only official Cloud catalog is used
+        if !st.catalog_url.is_empty() || !st.local_json_path.is_empty() {
+            st.catalog_url.clear();
+            st.local_json_path.clear();
+            st.cached_games.clear();
+            let _ = st.save();
+        }
         st
     }
 

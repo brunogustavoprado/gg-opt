@@ -1564,7 +1564,7 @@
                     <div class="avatar-circle lg ${sp.remote_speaking ? "speaking" : ""}" style="background:linear-gradient(135deg,#7c3aed,#2563eb)">${esc(initialsOf(sp.call.friend_name || (activeFriend ? activeFriend.name : "Peer")))}</div>
                   </div>
                   <div>
-                    <span class="pill-badge ok">${sp.call.kind === "active" ? "VOZ CONECTADA · CLOUDFLARE TURN" : "CHAMANDO..."}</span>
+                    <span class="pill-badge ok">${sp.call.kind === "active" ? "VOZ CONECTADA · SERVIDOR HD" : "CHAMANDO..."}</span>
                     <div style="font-size:17px;font-weight:800;margin-top:6px;">${esc(sp.call.friend_name || (activeFriend ? activeFriend.name : ""))}</div>
                     <div style="font-family:var(--font-mono);font-size:11.5px;color:#c4b5fd;margin-top:2px;">${sp.latency_ms ? `${sp.latency_ms} ms` : "Conectando..."} · 16 kHz DSP</div>
                   </div>
@@ -1641,7 +1641,7 @@
             <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:24px;">
               <section class="cinema-hero" style="max-width:640px;width:100%;">
                 <div>
-                  <div class="hero-eyebrow">${SVG.headphones}<span>SPEAK CLOUD VOICE · CLOUDFLARE TURN</span></div>
+                  <div class="hero-eyebrow">${SVG.headphones}<span>SPEAK CLOUD VOICE · BAIXA LATÊNCIA</span></div>
                   <div class="hero-headline">Voz Ultra-Baixa Latência & Chat</div>
                   <div class="hero-desc">Compartilhe sua tag permanente <strong style="color:#c4b5fd;font-family:var(--font-mono)">${esc(sp.user_tag)}</strong> ou adicione um amigo para conversar com supressão de ruído DSP e chamadas em segundo plano.</div>
                   <div style="display:flex;gap:10px;margin-top:16px;">
@@ -1690,7 +1690,7 @@
             <div class="spk-voice-strip">
               <div style="min-width:0;">
                 <div style="font-size:11.5px;font-weight:800;color:#22c55e;">${sp.call.kind === "active" ? "Voz Conectada" : "Chamando..."}</div>
-                <div style="font-size:10.5px;color:#a69ec0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sp.call.friend_name || "")} · ${sp.latency_ms ? `${sp.latency_ms}ms` : "TURN"}</div>
+                <div style="font-size:10.5px;color:#a69ec0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sp.call.friend_name || "")} · ${sp.latency_ms ? `${sp.latency_ms}ms` : "Voz HD"}</div>
               </div>
               <button class="spk-dock-btn muted" id="btn-call-hang-dock" title="Desligar">${SVG.phone}</button>
             </div>
@@ -2047,7 +2047,7 @@
               <div style="min-width:0;">
                 <div class="hero-eyebrow">${SVG.shield}<span>GG-OPT SHIELD · HEURÍSTICA + CLOUD + ANTI-RANSOMWARE</span></div>
                 <div class="hero-headline">${statusHeadline}</div>
-                <div class="hero-desc">Motor nativo em Rust com verificação SHA-256, análise de entropia de binários, proteção anti-ransomware Honeypot e bloqueio de servidores C2.</div>
+                <div class="hero-desc">Motor nativo de alta performance com verificação SHA-256, análise de entropia de binários, proteção anti-ransomware Honeypot e bloqueio de domínios maliciosos.</div>
                 <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
                   ${sc.running
                     ? `<button class="btn btn-danger" id="btn-sh-cancel">Cancelar Varredura</button>`
@@ -2272,7 +2272,7 @@
       `;
     } else if (state.greenSubtab === "downloads") {
       bodyHtml = `
-        <div class="page-header"><div class="page-title-group"><div class="page-icon green">${SVG.download}</div><div><div class="page-title">Downloads BitTorrent (${dls.length})</div><div class="page-subtitle">Motor P2P embarcado — sem cliente externo necessário.</div></div></div></div>
+        <div class="page-header"><div class="page-title-group"><div class="page-icon green">${SVG.download}</div><div><div class="page-title">Gerenciador de Downloads (${dls.length})</div><div class="page-subtitle">Motor de download nativo integrado — sem programas externos necessários.</div></div></div></div>
         ${dls.length === 0 ? `<div class="card" style="color:var(--text-muted)">Nenhum download iniciado.</div>` : dls.map((d) => `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -2405,7 +2405,7 @@
         ` : `
           <section class="ps-store-hero">
             <div style="position:relative;z-index:2;">
-              <div class="hero-eyebrow">${SVG.gamepad}<span>LOJA OFICIAL · MOTOR BITTORRENT INTEGRADO</span></div>
+              <div class="hero-eyebrow">${SVG.gamepad}<span>LOJA OFICIAL · DOWNLOAD INTEGRADO</span></div>
               <div class="hero-headline">Sua Loja Oficial com Conquistas Automáticas</div>
               <div class="hero-desc">${esc(gr.last_sync_status || "Conectado ao Catálogo Oficial na nuvem. Clique para sincronizar os jogos disponíveis com capas e conquistas Steam automáticas.")}</div>
               <div style="display:flex;gap:10px;margin-top:16px;">
@@ -2714,7 +2714,7 @@
     const pct = Math.min(100, dl?.progress_pct || 0);
     const stateLabel =
       st === "completed" ? "INSTALAÇÃO CONCLUÍDA" :
-      st === "downloading" ? "BAIXANDO VIA BITTORRENT" :
+      st === "downloading" ? "BAIXANDO JOGO" :
       st === "paused" ? "DOWNLOAD PAUSADO" :
       st === "error" ? "ERRO NO DOWNLOAD" :
       "CONECTANDO PEERS & METADATA...";
@@ -2812,7 +2812,7 @@
     if (badge) {
       badge.textContent =
         dl.state === "completed" ? "INSTALAÇÃO CONCLUÍDA" :
-        dl.state === "downloading" ? "BAIXANDO VIA BITTORRENT" :
+        dl.state === "downloading" ? "BAIXANDO JOGO" :
         dl.state === "paused" ? "DOWNLOAD PAUSADO" :
         dl.state === "error" ? "ERRO NO DOWNLOAD" :
         "CONECTANDO PEERS & METADATA...";
@@ -2935,7 +2935,7 @@
         </div>
         <p style="font-size:12px;color:var(--text-secondary);line-height:1.45;">
           ${mode === "signup"
-            ? "Seus dados de perfil, horas jogadas, conquistas Steam e favoritos ficam salvos no banco Supabase — acessíveis em qualquer PC."
+            ? "Seus dados de perfil, horas jogadas, conquistas Steam e favoritos ficam salvos na nossa nuvem — acessíveis em qualquer PC."
             : "Entre com seu e-mail e senha para puxar seu perfil, horas jogadas, conquistas e favoritos da nuvem."}
         </p>
         ${mode === "signup" ? `
@@ -2985,7 +2985,7 @@
             patchLiveTelemetry();
             closeModal();
             renderWorkspace();
-            toast(res?.message || "Conectado ao Supabase!");
+            toast(res?.message || "Conectado ao GG-OPT Cloud!");
           } catch (err) {
             submitBtn.disabled = false;
             submitBtn.textContent = mode === "signup" ? "Criar Conta & Sincronizar" : "Entrar & Sincronizar";
@@ -3016,7 +3016,7 @@
             <div class="card card-accent" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
               <div>
                 <div style="display:flex;align-items:center;gap:8px;">
-                  <strong>Conta na Nuvem Supabase</strong>
+                  <strong>Conta GG-OPT Cloud</strong>
                   <span class="pill-badge warn">OFFLINE</span>
                 </div>
                 <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">Crie sua conta ou faça login para salvar seu perfil, horas jogadas, conquistas Steam e favoritos no banco de dados em nuvem.</div>
@@ -3029,7 +3029,7 @@
           ` : `
             <div class="card" style="padding:11px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:rgba(34,197,94,0.32);">
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <span class="pill-badge ok">SUPABASE CLOUD ATIVO</span>
+                <span class="pill-badge ok">GG-OPT CLOUD ATIVO</span>
                 <span style="font-size:12px;font-family:var(--font-mono);color:#ded9ee;">${esc(au.email)}</span>
                 <span style="font-size:11.5px;color:var(--text-muted);">· ${esc(au.sync_status || "Sincronizado")}</span>
               </div>
@@ -3154,7 +3154,7 @@
         if (res?.profile) state.profile = res.profile;
         await loadGames();
         renderWorkspace();
-        toast(res?.message || "Sincronizado com o Supabase!");
+        toast(res?.message || "Sincronizado com a nuvem!");
       } catch (err) { toast(String(err), true); }
     };
     const signOutBtn = document.getElementById("btn-cloud-signout");
