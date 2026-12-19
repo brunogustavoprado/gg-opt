@@ -1109,15 +1109,20 @@
       const optScore = Math.round((appliedCount / Math.max(1, totalTweaks)) * 100);
       const circ = 2 * Math.PI * 44;
       const dashOff = circ * (1 - optScore / 100);
+      const cpuPct = Math.min(100, Math.round(ov.cpu_pct || 0));
+      const ramTotal = Math.max(1, Math.round(ov.ram_total_gb || 16));
+      const ramUsed = ov.ram_used_gb || 0;
+      const ramPct = Math.min(100, Math.round((ramUsed / ramTotal) * 100));
+      const gpuPct = Math.min(100, Math.round(ov.gpu_load_pct || 0));
       bodyHtml = `
         <section class="cinema-hero">
           <div>
             <div class="hero-eyebrow">${SVG.bolt}<span>GG-OPT PERFORMANCE ENGINE · ${esc(ov.os_label || "Windows")}</span></div>
             <div class="hero-headline">Central de Otimização Nativa</div>
             <div class="hero-desc">Ajustes profundos de Kernel, Regedit, Rede TCP/UDP, DPC Latency e Debloat com snapshot automático e reversão segura em 1 clique.</div>
-            <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
-              <button class="btn btn-emerald" id="btn-opt-boost">${SVG.bolt}<span>${ov.game_boost_active ? "Game Boost Ativo" : "Ativar Game Boost"}</span></button>
-              <button class="btn" id="btn-create-rp">${SVG.shield}<span>Criar Ponto de Restauração</span></button>
+            <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;align-items:center;">
+              <button class="ps-btn-play" id="btn-opt-boost">${SVG.bolt}<span>${ov.game_boost_active ? "Game Boost Ativo" : "Ativar Game Boost"}</span></button>
+              <button class="ps-btn-list" id="btn-create-rp">${SVG.shield}<span>Criar Ponto de Restauração</span></button>
               <span class="pill-badge ${ov.is_admin ? "ok" : "warn"}">${ov.is_admin ? "ADMINISTRADOR" : "MODO LEITURA"}</span>
             </div>
           </div>
@@ -1126,7 +1131,7 @@
               <svg viewBox="0 0 100 100">
                 <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="7"/>
                 <circle cx="50" cy="50" r="44" fill="none" stroke="url(#optGrad)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOff.toFixed(1)}"/>
-                <defs><linearGradient id="optGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#5e72ff"/><stop offset="100%" stop-color="#2dd4a0"/></linearGradient></defs>
+                <defs><linearGradient id="optGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7c3aed"/><stop offset="100%" stop-color="#c084fc"/></linearGradient></defs>
               </svg>
               <div class="radial-gauge-val"><strong>${optScore}%</strong><span>Score</span></div>
             </div>
@@ -1134,10 +1139,30 @@
         </section>
 
         <div class="grid-4">
-          <div class="card"><div class="stat-label">CPU</div><div class="stat-value">${Math.round(ov.cpu_pct || 0)}%</div><div class="stat-sub">${esc(ov.cpu_name || "Detectando...")}</div></div>
-          <div class="card"><div class="stat-label">Memória RAM</div><div class="stat-value">${(ov.ram_used_gb || 0).toFixed(1)} GB</div><div class="stat-sub">de ${Math.round(ov.ram_total_gb || 16)} GB instalados</div></div>
-          <div class="card"><div class="stat-label">GPU</div><div class="stat-value">${ov.gpu_load_pct || 0}%</div><div class="stat-sub">${ov.gpu_temp_c ? `${ov.gpu_temp_c}°C · ` : ""}${esc(ov.gpu_name || "Detectando...")}</div></div>
-          <div class="card card-emerald"><div class="stat-label">Tweaks Ativos</div><div class="stat-value" style="color:var(--emerald)">${appliedCount}/${totalTweaks}</div><div class="stat-sub">Otimizações aplicadas</div></div>
+          <div class="opt-kpi-card">
+            <div class="opt-kpi-head"><span class="stat-label">Processador (CPU)</span><span class="opt-kpi-ic">${SVG.cpu}</span></div>
+            <div class="stat-value">${cpuPct}%</div>
+            <div class="stat-sub">${esc(ov.cpu_name || "Detectando...")}</div>
+            <div class="opt-kpi-bar"><div class="opt-kpi-bar-fill" style="width:${Math.max(4, cpuPct)}%"></div></div>
+          </div>
+          <div class="opt-kpi-card">
+            <div class="opt-kpi-head"><span class="stat-label">Memória RAM</span><span class="opt-kpi-ic">${SVG.sliders}</span></div>
+            <div class="stat-value">${ramUsed.toFixed(1)} GB</div>
+            <div class="stat-sub">de ${ramTotal} GB instalados (${ramPct}%)</div>
+            <div class="opt-kpi-bar"><div class="opt-kpi-bar-fill" style="width:${Math.max(4, ramPct)}%"></div></div>
+          </div>
+          <div class="opt-kpi-card">
+            <div class="opt-kpi-head"><span class="stat-label">Placa de Vídeo (GPU)</span><span class="opt-kpi-ic">${SVG.bolt}</span></div>
+            <div class="stat-value">${gpuPct}%</div>
+            <div class="stat-sub">${ov.gpu_temp_c ? `${ov.gpu_temp_c}°C · ` : ""}${esc(ov.gpu_name || "Detectando...")}</div>
+            <div class="opt-kpi-bar"><div class="opt-kpi-bar-fill" style="width:${Math.max(4, gpuPct)}%"></div></div>
+          </div>
+          <div class="opt-kpi-card accent">
+            <div class="opt-kpi-head"><span class="stat-label">Tweaks Ativos</span><span class="opt-kpi-ic">${SVG.shield}</span></div>
+            <div class="stat-value" style="color:#c4b5fd">${appliedCount}/${totalTweaks}</div>
+            <div class="stat-sub">${optScore}% das otimizações aplicadas</div>
+            <div class="opt-kpi-bar"><div class="opt-kpi-bar-fill" style="width:${Math.max(4, optScore)}%"></div></div>
+          </div>
         </div>
 
         ${pp.running || pp.logs.length > 0 ? `
@@ -1929,17 +1954,28 @@
         : "Sistema Monitorado e Seguro";
       bodyHtml = `
         <section class="cinema-hero shield-hero">
-          <div style="display:flex;align-items:center;gap:22px;">
-            <div class="shield-emblem ${emblemCls}">${SVG.shield}</div>
-            <div>
-              <div class="hero-eyebrow">${SVG.shield}<span>GG-OPT SHIELD · HEURÍSTICA + CLOUD + ANTI-RANSOMWARE</span></div>
-              <div class="hero-headline">${statusHeadline}</div>
-              <div class="hero-desc">Motor nativo em Rust com verificação SHA-256, entropia de binários, proteção anti-ransomware Honeypot e bloqueio de servidores C2.</div>
-              <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
-                ${sc.running
-                  ? `<button class="btn btn-danger" id="btn-sh-cancel">Cancelar Varredura</button>`
-                  : `<button class="btn btn-emerald" id="btn-sh-quick">${SVG.bolt}<span>Varredura Relâmpago</span></button><button class="btn btn-primary" id="btn-sh-full">${SVG.shield}<span>Varredura Completa</span></button>`}
+          <div class="shield-hero-grid">
+            <div style="display:flex;align-items:center;gap:24px;min-width:0;">
+              <div class="shield-radar-wrap ${emblemCls}">
+                <span class="shield-radar-ring r2"></span>
+                <span class="shield-radar-ring"></span>
+                <div class="shield-radar-core">${SVG.shield}</div>
               </div>
+              <div style="min-width:0;">
+                <div class="hero-eyebrow">${SVG.shield}<span>GG-OPT SHIELD · HEURÍSTICA + CLOUD + ANTI-RANSOMWARE</span></div>
+                <div class="hero-headline">${statusHeadline}</div>
+                <div class="hero-desc">Motor nativo em Rust com verificação SHA-256, análise de entropia de binários, proteção anti-ransomware Honeypot e bloqueio de servidores C2.</div>
+                <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;">
+                  ${sc.running
+                    ? `<button class="btn btn-danger" id="btn-sh-cancel">Cancelar Varredura</button>`
+                    : `<button class="ps-btn-play" id="btn-sh-quick">${SVG.bolt}<span>Varredura Relâmpago</span></button><button class="ps-btn-list" id="btn-sh-full">${SVG.shield}<span>Varredura Completa</span></button>`}
+                </div>
+              </div>
+            </div>
+            <div class="shield-stats-col">
+              <div class="shield-stat-pill"><span>Arquivos Verificados</span><strong>${sc.files_scanned || 0}</strong></div>
+              <div class="shield-stat-pill"><span>Detecções Ativas</span><strong style="color:${sh.findings.length > 0 ? "var(--danger)" : "#22c55e"};">${sh.findings.length}</strong></div>
+              <div class="shield-stat-pill"><span>Cofre Quarentena</span><strong style="color:#c4b5fd;">${sh.quarantine.length}</strong></div>
             </div>
           </div>
         </section>
@@ -1949,22 +1985,49 @@
               <strong>${sc.running ? "Varredura em andamento..." : esc(sc.summary || "Concluída")}</strong>
               <span style="font-family:var(--font-mono);font-size:12px;">${sc.files_scanned || 0} arquivos · ${sc.threats_found || 0} ameaça(s)</span>
             </div>
-            <div class="progress-track"><div class="progress-fill green" style="width:${sc.running ? Math.min(96, Math.max(8, ((sc.files_scanned || 0) / Math.max(1, sc.files_total_est || 1000)) * 100)) : 100}%"></div></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${sc.running ? Math.min(96, Math.max(8, ((sc.files_scanned || 0) / Math.max(1, sc.files_total_est || 1000)) * 100)) : 100}%"></div></div>
             ${sc.current_path ? `<div style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sc.current_path)}</div>` : ""}
           </div>
         ` : ""}
         <div class="grid-3">
-          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-            <div><strong>Proteção em Tempo Real</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Monitoramento de arquivos (desativado por padrão)</div></div>
-            <div class="switch ${cfg.realtime_enabled ? "on" : ""}" id="sw-sh-rt"></div>
+          <div class="shield-mod-card ${cfg.realtime_enabled ? "active" : ""}">
+            <div class="shield-mod-top">
+              <div class="shield-mod-icon">${SVG.bolt}</div>
+              <div class="switch ${cfg.realtime_enabled ? "on" : ""}" id="sw-sh-rt"></div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <strong>Proteção em Tempo Real</strong>
+                <span class="pill-badge ${cfg.realtime_enabled ? "indigo" : ""}">${cfg.realtime_enabled ? "ATIVO" : "DESATIVADO"}</span>
+              </div>
+              <div style="color:var(--text-secondary);font-size:11.5px;line-height:1.45;">Monitora criação e execução de arquivos suspeitos em tempo real (desativado por padrão).</div>
+            </div>
           </div>
-          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-            <div><strong>Anti-Ransomware Honeypot</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Arquivo canário oculto em Documentos</div></div>
-            <div class="switch ${cfg.ransomware_honeypot_enabled ? "on" : ""}" id="sw-sh-hp"></div>
+          <div class="shield-mod-card ${cfg.ransomware_honeypot_enabled ? "active" : ""}">
+            <div class="shield-mod-top">
+              <div class="shield-mod-icon">${SVG.shield}</div>
+              <div class="switch ${cfg.ransomware_honeypot_enabled ? "on" : ""}" id="sw-sh-hp"></div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <strong>Anti-Ransomware Honeypot</strong>
+                <span class="pill-badge ${cfg.ransomware_honeypot_enabled ? "indigo" : ""}">${cfg.ransomware_honeypot_enabled ? "ATIVO" : "DESATIVADO"}</span>
+              </div>
+              <div style="color:var(--text-secondary);font-size:11.5px;line-height:1.45;">Mantém arquivo canário oculto em Documentos para interceptar criptografia maliciosa.</div>
+            </div>
           </div>
-          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-            <div><strong>Bloqueio Hosts C2</strong><div style="color:var(--text-muted);font-size:11.5px;margin-top:3px;">Bloqueia domínios maliciosos conhecidos</div></div>
-            <div class="switch ${cfg.c2_hosts_shield_enabled ? "on" : ""}" id="sw-sh-c2"></div>
+          <div class="shield-mod-card ${cfg.c2_hosts_shield_enabled ? "active" : ""}">
+            <div class="shield-mod-top">
+              <div class="shield-mod-icon">${SVG.globe}</div>
+              <div class="switch ${cfg.c2_hosts_shield_enabled ? "on" : ""}" id="sw-sh-c2"></div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <strong>Bloqueio Hosts C2</strong>
+                <span class="pill-badge ${cfg.c2_hosts_shield_enabled ? "indigo" : ""}">${cfg.c2_hosts_shield_enabled ? "ATIVO" : "DESATIVADO"}</span>
+              </div>
+              <div style="color:var(--text-secondary);font-size:11.5px;line-height:1.45;">Bloqueia automaticamente domínios conhecidos de comando e controle (malware/miners).</div>
+            </div>
           </div>
         </div>
       `;
@@ -2784,9 +2847,9 @@
       showModal(`
         <div style="text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;">
           <div class="ps-pro-crown" style="margin:0;">${SVG.trophy}</div>
-          <h3 style="font-size:18px;font-weight:800;">Playspeak Pro</h3>
+          <h3 style="font-size:18px;font-weight:800;">Cloud-OPT Pro</h3>
           <p style="color:var(--text-secondary);font-size:12.5px;line-height:1.5;">
-            Recursos Pro estão em preparação para os próximos lançamentos. Todos os recursos atuais do GG-OPT (Green Games, Conquistas Steam, Speake Voz, Shield e Otimizações) já estão liberados gratuitamente.
+            Recursos Cloud-OPT Pro estão em preparação para os próximos lançamentos. Todos os recursos atuais do GG-OPT (Loja, Conquistas Steam, Speak Voz, Shield e Otimizações) já estão liberados gratuitamente.
           </p>
           <button class="btn btn-primary" id="pro-ok" style="margin-top:6px;">Entendi</button>
         </div>
