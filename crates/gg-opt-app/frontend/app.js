@@ -1311,17 +1311,18 @@
     }
 
     ws.innerHTML = `
-      <div class="split-layout">
-        <aside class="side-nav">
-          <div class="side-group-title">Otimização</div>
-          <button class="side-item ${state.optSubtab === "dashboard" ? "active" : ""}" data-opt="dashboard">${SVG.bolt}<span>Dashboard & Perfis</span></button>
-          <button class="side-item ${state.optSubtab === "catalog" ? "active" : ""}" data-opt="catalog">${SVG.sliders}<span>Catálogo Tweaks</span><span class="side-badge">${state.tweaks.length || 100}</span></button>
-          <button class="side-item ${state.optSubtab === "exterminator" ? "active" : ""}" data-opt="exterminator">${SVG.shield}<span>Exterminador</span></button>
-          <button class="side-item ${state.optSubtab === "cleaner" ? "active" : ""}" data-opt="cleaner">${SVG.trash}<span>Limpeza</span></button>
-          <button class="side-item ${state.optSubtab === "gpu" ? "active" : ""}" data-opt="gpu">${SVG.cpu}<span>GPU Tuner</span></button>
-          <button class="side-item ${state.optSubtab === "snapshots" ? "active" : ""}" data-opt="snapshots">${SVG.clock}<span>Snapshots</span></button>
-        </aside>
-        <div class="main-scroll">${bodyHtml}</div>
+      <div class="ps-page-wrap">
+        <div class="ps-subbar">
+          <div class="ps-subtabs">
+            <button class="ps-subtab ${state.optSubtab === "dashboard" ? "active" : ""}" data-opt="dashboard">${SVG.bolt}<span>Dashboard & Perfis</span></button>
+            <button class="ps-subtab ${state.optSubtab === "catalog" ? "active" : ""}" data-opt="catalog">${SVG.sliders}<span>Catálogo Tweaks</span><span class="ps-sub-badge">${state.tweaks.length || 100}</span></button>
+            <button class="ps-subtab ${state.optSubtab === "exterminator" ? "active" : ""}" data-opt="exterminator">${SVG.shield}<span>Exterminador</span></button>
+            <button class="ps-subtab ${state.optSubtab === "cleaner" ? "active" : ""}" data-opt="cleaner">${SVG.trash}<span>Limpeza</span></button>
+            <button class="ps-subtab ${state.optSubtab === "gpu" ? "active" : ""}" data-opt="gpu">${SVG.cpu}<span>GPU Tuner</span></button>
+            <button class="ps-subtab ${state.optSubtab === "snapshots" ? "active" : ""}" data-opt="snapshots">${SVG.clock}<span>Snapshots</span></button>
+          </div>
+        </div>
+        <div class="ps-page-scroll">${bodyHtml}</div>
       </div>
     `;
 
@@ -1970,14 +1971,15 @@
     }
 
     ws.innerHTML = `
-      <div class="split-layout">
-        <aside class="side-nav">
-          <div class="side-group-title">Shield Security</div>
-          <button class="side-item ${state.shieldSubtab === "overview" ? "active-green" : ""}" data-sh="overview">${SVG.shield}<span>Proteção & Scanner</span></button>
-          <button class="side-item ${state.shieldSubtab === "findings" ? "active-green" : ""}" data-sh="findings">${SVG.bolt}<span>Detecções</span><span class="side-badge">${sh.findings.length}</span></button>
-          <button class="side-item ${state.shieldSubtab === "quarantine" ? "active-green" : ""}" data-sh="quarantine">${SVG.trash}<span>Quarentena</span><span class="side-badge">${sh.quarantine.length}</span></button>
-        </aside>
-        <div class="main-scroll">${bodyHtml}</div>
+      <div class="ps-page-wrap">
+        <div class="ps-subbar">
+          <div class="ps-subtabs">
+            <button class="ps-subtab ${state.shieldSubtab === "overview" ? "active" : ""}" data-sh="overview">${SVG.shield}<span>Proteção & Scanner</span></button>
+            <button class="ps-subtab ${state.shieldSubtab === "findings" ? "active" : ""}" data-sh="findings">${SVG.bolt}<span>Detecções</span><span class="ps-sub-badge">${sh.findings.length}</span></button>
+            <button class="ps-subtab ${state.shieldSubtab === "quarantine" ? "active" : ""}" data-sh="quarantine">${SVG.trash}<span>Quarentena</span><span class="ps-sub-badge">${sh.quarantine.length}</span></button>
+          </div>
+        </div>
+        <div class="ps-page-scroll">${bodyHtml}</div>
       </div>
     `;
 
@@ -2176,24 +2178,16 @@
       const heroAchPair = hero ? achSummary[hero.id] : null;
 
       bodyHtml = `
-        <div class="page-header">
-          <div class="page-title-group"><div class="page-icon green">${SVG.gamepad}</div><div><div class="page-title">Green Games</div><div class="page-subtitle">Catálogo oficial com download BitTorrent embutido, capas e conquistas Steam automáticas.</div></div></div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <div class="search-box" style="width:240px">${SVG.search}<input id="gr-search" placeholder="Buscar no catálogo..." value="${esc(state.greenSearch)}" /></div>
-            <button class="btn btn-emerald" id="btn-gr-sync-top">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar"}</span></button>
-          </div>
-        </div>
-
         ${hero ? `
-          <section class="cinema-hero green-store-hero green-hero">
-            ${state.greenCoverCache.get(hero.id) ? `<img class="green-backdrop-blur" src="${state.greenCoverCache.get(hero.id)}" alt="" />` : ""}
+          <section class="ps-store-hero">
+            ${(hero.demoImg || state.greenCoverCache.get(hero.id)) ? `<img class="green-backdrop-blur" src="${hero.demoImg || state.greenCoverCache.get(hero.id)}" alt="" />` : ""}
             <div class="green-hero-poster" data-gcover-hero="${esc(hero.id)}">
-              ${state.greenCoverCache.get(hero.id) ? `<img src="${state.greenCoverCache.get(hero.id)}" alt="${esc(hero.title)}" />` : `<div class="game-poster-monogram" style="color:var(--emerald)">${esc(initialsOf(hero.title))}</div>`}
+              ${(hero.demoImg || state.greenCoverCache.get(hero.id)) ? `<img src="${hero.demoImg || state.greenCoverCache.get(hero.id)}" alt="${esc(hero.title)}" />` : `<div class="game-poster-monogram" style="color:#c4b5fd">${esc(initialsOf(hero.title))}</div>`}
             </div>
-            <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+            <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;position:relative;z-index:2;">
               <div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                  <span class="pill-badge ${heroInst ? "ok" : heroDl && heroDl.state === "downloading" ? "indigo" : ""}">${heroInst ? "INSTALADO" : heroDl ? heroDl.state.toUpperCase() : "DISPONÍVEL"}</span>
+                  <span class="pill-badge ${heroInst ? "ok" : "indigo"}">${heroInst ? "INSTALADO" : heroDl ? heroDl.state.toUpperCase() : "LOJA OFICIAL"}</span>
                   ${hero.size ? `<span class="pill-badge">${esc(hero.size)}</span>` : ""}
                   ${hero.author ? `<span class="pill-badge">${esc(hero.author)}</span>` : ""}
                   ${hero.upload_date ? `<span class="pill-badge">${esc(fmtDate(hero.upload_date))}</span>` : ""}
@@ -2203,49 +2197,52 @@
                 ${hero.description ? `<p class="hero-desc">${esc(hero.description)}</p>` : ""}
                 ${heroDl && ["downloading", "fetching", "paused"].includes(heroDl.state) ? `
                   <div style="margin-top:12px;">
-                    <div class="progress-track"><div class="progress-fill green" style="width:${Math.min(100, heroDl.progress_pct || 0)}%"></div></div>
+                    <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, heroDl.progress_pct || 0)}%"></div></div>
                     <div style="font-size:11.5px;font-family:var(--font-mono);color:var(--text-secondary);margin-top:4px;">${(heroDl.progress_pct || 0).toFixed(1)}% · ↓ ${fmtSpeed(heroDl.download_speed_bps)} · ${heroDl.peers_live || 0} peers</div>
                   </div>
                 ` : ""}
               </div>
               <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;">
                 ${heroInst ? `
-                  <button class="btn btn-emerald" data-glaunch="${esc(hero.id)}">${SVG.play}<span>JOGAR</span></button>
-                  <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
+                  <button class="ps-btn-play" data-glaunch="${esc(hero.id)}">${SVG.play}<span>Jogar Agora</span></button>
+                  <button class="ps-btn-list" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn" data-gpickexe="${esc(hero.id)}">${SVG.sliders}<span>Selecionar .exe</span></button>
                   <button class="btn" data-gfolder="${esc(hero.id)}">${SVG.folder}<span>Abrir Pasta</span></button>
                   <button class="btn btn-danger" data-guninstall="${esc(hero.id)}">Desinstalar</button>
                 ` : heroDl && ["downloading", "fetching"].includes(heroDl.state) ? `
-                  <button class="btn btn-emerald" data-gdlmodal="${esc(hero.id)}">${SVG.download}<span>Ver Progresso</span></button>
+                  <button class="ps-btn-play" data-gdlmodal="${esc(hero.id)}">${SVG.download}<span>Ver Progresso</span></button>
                   <button class="btn" data-gpause="${esc(hero.id)}">${SVG.pause}<span>Pausar</span></button>
                   <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
                 ` : heroDl && heroDl.state === "paused" ? `
-                  <button class="btn btn-emerald" data-gdlmodal="${esc(hero.id)}">${SVG.download}<span>Ver Progresso</span></button>
+                  <button class="ps-btn-play" data-gdlmodal="${esc(hero.id)}">${SVG.download}<span>Ver Progresso</span></button>
                   <button class="btn" data-gresume="${esc(hero.id)}">${SVG.play}<span>Retomar</span></button>
                   <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                   <button class="btn btn-danger" data-gcancel="${esc(hero.id)}">Cancelar</button>
                 ` : `
-                  <button class="btn btn-emerald" data-gstart="${esc(hero.id)}">${SVG.download}<span>INSTALAR AGORA</span></button>
-                  <button class="btn" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
+                  <button class="ps-btn-play" data-gstart="${esc(hero.id)}">${SVG.download}<span>Instalar Agora</span></button>
+                  <button class="ps-btn-list" data-gach="${esc(hero.id)}" data-gach-title="${esc(hero.title)}">${SVG.trophy}<span>Conquistas</span></button>
                 `}
               </div>
             </div>
           </section>
 
-          <div class="gaming-grid">
+          <div class="ps-store-grid">
             ${pageGames.map((g) => {
-              const cached = state.greenCoverCache.get(g.id);
+              const cached = g.demoImg || state.greenCoverCache.get(g.id);
               const isInst = Boolean(gr.installed[g.id]);
               return `
-                <article class="game-card" data-gselect="${esc(g.id)}" style="cursor:pointer;${hero.id === g.id ? "border-color:var(--emerald);" : ""}">
-                  <div class="game-poster-wrap">
-                    ${cached ? `<img class="game-poster-img" src="${cached}" alt="${esc(g.title)}" />` : `<div class="game-poster-fallback" data-gcover-slot="${esc(g.id)}"><div class="game-poster-monogram" style="color:var(--emerald)">${esc(initialsOf(g.title))}</div></div>`}
-                    ${isInst ? `<span class="pill-badge ok" style="position:absolute;top:8px;left:8px;background:rgba(10,16,22,0.88);">INSTALADO</span>` : ""}
+                <article class="ps-store-card ${hero.id === g.id ? "selected" : ""}" data-gselect="${esc(g.id)}">
+                  <div class="ps-store-card-media">
+                    ${cached ? `<img src="${cached}" alt="${esc(g.title)}" loading="lazy" />` : `<div class="ps-card-fallback" data-gcover-slot="${esc(g.id)}">${esc(initialsOf(g.title))}</div>`}
+                    ${isInst ? `<span class="pill-badge ok" style="position:absolute;top:8px;left:8px;background:rgba(10,8,18,0.86);">INSTALADO</span>` : ""}
                   </div>
-                  <div class="game-card-body">
+                  <div class="ps-store-card-body">
                     <div class="game-card-title" title="${esc(g.title)}">${esc(g.title)}</div>
-                    <div class="game-card-sub">${esc(g.size || g.author || g.genre)}</div>
+                    <div class="game-card-sub" style="display:flex;justify-content:space-between;align-items:center;">
+                      <span>${esc(g.genre || g.author || "Catálogo")}</span>
+                      <span style="font-family:var(--font-mono);color:#c4b5fd;">${esc(g.size || "")}</span>
+                    </div>
                   </div>
                 </article>
               `;
@@ -2260,14 +2257,14 @@
             </div>
           ` : ""}
         ` : `
-          <section class="cinema-hero green-store-hero">
-            <div>
-              <div class="hero-eyebrow">${SVG.gamepad}<span>GREEN GAMES · EMBEDDED BIT-TORRENT ENGINE</span></div>
+          <section class="ps-store-hero">
+            <div style="position:relative;z-index:2;">
+              <div class="hero-eyebrow">${SVG.gamepad}<span>LOJA OFICIAL · MOTOR BITTORRENT INTEGRADO</span></div>
               <div class="hero-headline">Sua Loja Oficial com Conquistas Automáticas</div>
-              <div class="hero-desc">${esc(gr.last_sync_status || "Conectado ao Catálogo Oficial Green Cloud. Clique para sincronizar os jogos disponíveis.")}</div>
+              <div class="hero-desc">${esc(gr.last_sync_status || "Conectado ao Catálogo Oficial na nuvem. Clique para sincronizar os jogos disponíveis com capas e conquistas Steam automáticas.")}</div>
               <div style="display:flex;gap:10px;margin-top:16px;">
-                <button class="btn btn-emerald" id="btn-gr-cloud-empty">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar Catálogo Cloud"}</span></button>
-                <button class="btn" id="btn-gr-go-src">${SVG.folder}<span>Pasta & Cloud</span></button>
+                <button class="ps-btn-play" id="btn-gr-cloud-empty">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar Catálogo Cloud"}</span></button>
+                <button class="ps-btn-list" id="btn-gr-go-src">${SVG.folder}<span>Pasta & Cloud</span></button>
               </div>
             </div>
           </section>
@@ -2292,20 +2289,20 @@
     }
 
     ws.innerHTML = `
-      <div class="split-layout">
-        <aside class="side-nav">
-          <div class="side-group-title">Green Games</div>
-          <button class="side-item ${state.greenSubtab === "store" ? "active-green" : ""}" data-gr-tab="store">${SVG.gamepad}<span>Loja & Catálogo</span><span class="side-badge">${allGames.length}</span></button>
-          <button class="side-item ${state.greenSubtab === "achievements" ? "active-green" : ""}" data-gr-tab="achievements">${SVG.trophy}<span>Conquistas</span>${totalAchAll > 0 ? `<span class="side-badge">${totalAchUnlocked}/${totalAchAll}</span>` : ""}</button>
-          <button class="side-item ${state.greenSubtab === "downloads" ? "active-green" : ""}" data-gr-tab="downloads">${SVG.download}<span>Downloads</span>${activeDlCount ? `<span class="side-badge">${activeDlCount}</span>` : ""}</button>
-          <button class="side-item ${state.greenSubtab === "sources" ? "active-green" : ""}" data-gr-tab="sources">${SVG.folder}<span>Pasta & Cloud</span></button>
-          <div style="margin-top:auto;" class="card">
-            <div class="stat-label">BitTorrent Engine</div>
-            <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">${Object.keys(gr.installed || {}).length} instalado(s)</div>
-            ${activeDlCount > 0 ? `<div style="font-family:var(--font-mono);color:var(--emerald);font-size:12px;margin-top:4px;">↓ ${fmtSpeed(totalDownBps)} · ${activeDlCount} ativo(s)</div>` : ""}
+      <div class="ps-page-wrap">
+        <div class="ps-subbar">
+          <div class="ps-subtabs">
+            <button class="ps-subtab ${state.greenSubtab === "store" ? "active" : ""}" data-gr-tab="store">${SVG.gamepad}<span>Catálogo</span><span class="ps-sub-badge">${allGames.length}</span></button>
+            <button class="ps-subtab ${state.greenSubtab === "achievements" ? "active" : ""}" data-gr-tab="achievements">${SVG.trophy}<span>Conquistas</span>${totalAchAll > 0 ? `<span class="ps-sub-badge">${totalAchUnlocked}/${totalAchAll}</span>` : ""}</button>
+            <button class="ps-subtab ${state.greenSubtab === "downloads" ? "active" : ""}" data-gr-tab="downloads">${SVG.download}<span>Downloads</span>${activeDlCount ? `<span class="ps-sub-badge">${activeDlCount}</span>` : ""}</button>
+            <button class="ps-subtab ${state.greenSubtab === "sources" ? "active" : ""}" data-gr-tab="sources">${SVG.folder}<span>Pasta & Cloud</span></button>
           </div>
-        </aside>
-        <div class="main-scroll">${bodyHtml}</div>
+          <div class="ps-subbar-right">
+            ${activeDlCount > 0 ? `<span class="pill-badge indigo" style="font-family:var(--font-mono);">↓ ${fmtSpeed(totalDownBps)} · ${activeDlCount} ativo(s)</span>` : ""}
+            <button class="btn btn-primary" id="btn-gr-sync-top">${SVG.refresh}<span>${gr.syncing ? "Sincronizando..." : "Sincronizar"}</span></button>
+          </div>
+        </div>
+        <div class="ps-page-scroll">${bodyHtml}</div>
       </div>
     `;
 
@@ -2905,7 +2902,23 @@
       state.greenSubtab = reqSub;
     }
     const demoMode = params.get("demo");
-    if (demoMode === "home" && !hasTauri) {
+    if (demoMode === "loja" && !hasTauri) {
+      state.green = {
+        games: [
+          { id: "witcher-3", title: "The Witcher 3: Wild Hunt", description: "Uma jornada épica em mundo aberto com escolhas impactantes e conquistas Steam sincronizadas automaticamente.", genre: "RPG", size: "52.4 GB", author: "Green Studio", upload_date: "2025-11-12", demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/292030/header.jpg" },
+          { id: "elden-ring", title: "Elden Ring", description: "RPG de ação em mundo aberto sombrio.", genre: "RPG", size: "64.8 GB", author: "Green Studio", upload_date: "2025-10-04", demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1245620/header.jpg" },
+          { id: "rdr2", title: "Red Dead Redemption 2", description: "Épico de faroeste em mundo aberto.", genre: "Aventura", size: "118.2 GB", author: "Green Studio", upload_date: "2025-09-21", demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/header.jpg" },
+          { id: "forza-5", title: "Forza Horizon 5", description: "Corridas de alta velocidade no México.", genre: "Corrida", size: "102.5 GB", author: "Green Studio", upload_date: "2025-08-15", demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1551360/header.jpg" },
+          { id: "god-of-war", title: "God of War", description: "Jornada nórdica épica de Kratos e Atreus.", genre: "Ação", size: "68.0 GB", author: "Green Studio", upload_date: "2025-07-30", demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1593500/header.jpg" },
+          { id: "cyberpunk", title: "Cyberpunk 2077", description: "RPG futurista em Night City.", genre: "RPG", size: "74.3 GB", author: "Green Studio", upload_date: "2025-06-18", demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/header.jpg" },
+        ],
+        installed: { "witcher-3": { game_id: "witcher-3", install_dir: "D:\\GreenGames\\witcher-3", total_bytes: 52 * 1024 ** 3 } },
+        downloads: {},
+        achievements_summary: { "witcher-3": [14, 78] },
+        download_dir: "D:\\GreenGames",
+        syncing: false,
+      };
+    } else if (demoMode === "home" && !hasTauri) {
       // Visual-comparison preview dataset (only when opened outside Tauri with ?demo=home)
       state.homeDemoItems = [
         { id: "d1", title: "The Witcher 3: Wild Hunt", description: "Uma jornada épica em um mundo aberto repleto de escolhas, monstros e aventura.", genre: "RPG Aventura", statLabel: "12.5M", installed: true, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/292030/library_hero.jpg" },
