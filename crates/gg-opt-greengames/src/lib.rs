@@ -11,9 +11,11 @@ use librqbit::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::oneshot;
 
@@ -45,6 +47,8 @@ pub struct GreenGameEntry {
     #[serde(alias = "magnet_uri", alias = "url")]
     pub magnet: String,
     pub uris: Vec<String>,
+    #[serde(alias = "uriGroups")]
+    pub uri_groups: Vec<Vec<String>>,
     #[serde(alias = "cover", alias = "image")]
     pub cover_url: String,
     #[serde(alias = "desc")]
@@ -69,6 +73,7 @@ impl Default for GreenGameEntry {
             title: String::new(),
             magnet: String::new(),
             uris: Vec::new(),
+            uri_groups: Vec::new(),
             cover_url: String::new(),
             description: String::new(),
             genre: "Indie".to_string(),
@@ -78,6 +83,50 @@ impl Default for GreenGameEntry {
             upload_date: String::new(),
             exe_rel_path: String::new(),
         }
+    }
+}
+
+impl GreenGameEntry {
+    pub fn has_magnet(&self) -> bool {
+        let low = self.magnet.trim().to_ascii_lowercase();
+        low.starts_with("magnet:?") || low.ends_with(".torrent")
+    }
+
+    pub fn direct_http_urls(&self) -> Vec<String> {
+        for group in &self.uri_groups {
+            let valid: Vec<String> = group
+                .iter()
+                .map(|u| u.trim().to_string())
+                .filter(|u| {
+                    let low = u.to_ascii_lowercase();
+                    (low.starts_with("https://") || low.starts_with("http://"))
+                        && !low.ends_with(".torrent")
+                })
+                .collect();
+            if !valid.is_empty() {
+                return valid;
+            }
+        }
+        let mut from_uris: Vec<String> = self
+            .uris
+            .iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| {
+                let low = u.to_ascii_lowercase();
+                low.starts_with("https://") && !low.ends_with(".torrent")
+            })
+            .collect();
+        if from_uris.is_empty() {
+            let low = self.magnet.trim().to_ascii_lowercase();
+            if low.starts_with("https://") && !low.ends_with(".torrent") {
+                from_uris.push(self.magnet.trim().to_string());
+            }
+        }
+        from_uris
+    }
+
+    pub fn has_direct_http(&self) -> bool {
+        !self.direct_http_urls().is_empty()
     }
 }
 
@@ -281,6 +330,20 @@ pub fn parse_catalog_json(raw: &str) -> Result<Vec<GreenGameEntry>, String> {
             .map(|u| u.trim().to_string())
             .filter(|u| !u.is_empty())
             .collect();
+        g.uri_groups = g
+            .uri_groups
+            .into_iter()
+            .map(|grp| {
+                grp.into_iter()
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| {
+                        let low = u.to_ascii_lowercase();
+                        low.starts_with("https://") || low.starts_with("http://")
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .filter(|grp| !grp.is_empty())
+            .collect();
         if g.magnet.is_empty() && !g.uris.is_empty() {
             if let Some(m) = g
                 .uris
@@ -305,7 +368,9 @@ pub fn parse_catalog_json(raw: &str) -> Result<Vec<GreenGameEntry>, String> {
         g.upload_date = g.upload_date.trim().to_string();
         g.exe_rel_path = g.exe_rel_path.trim().to_string();
 
-        if g.title.is_empty() || !is_valid_magnet_or_torrent_url(&g.magnet) {
+        if g.title.is_empty()
+            || (!is_valid_magnet_or_torrent_url(&g.magnet) && !g.has_direct_http())
+        {
             continue;
         }
 
@@ -604,6 +669,7 @@ enum EngineCmd {
     StartDownload {
         game: GreenGameEntry,
         base_download_dir: PathBuf,
+        prefer_direct: bool,
     },
     InspectMagnet {
         magnet: String,
@@ -620,6 +686,11 @@ enum EngineCmd {
         delete_files: bool,
     },
     Shutdown,
+}
+
+struct ActiveHttpDownload {
+    paused: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 struct ActiveTorrent {
@@ -925,10 +996,20 @@ impl GreenGamesService {
     }
 
     pub fn start_download(&self, game_id: &str) {
-        self.start_download_to(game_id, None);
+        self.start_download_with_mode(game_id, None, None);
     }
 
     pub fn start_download_to(&self, game_id: &str, custom_base_dir: Option<&str>) {
+        self.start_download_with_mode(game_id, custom_base_dir, None);
+    }
+
+    /// Starts a download using `"direct"` (HTTP `uriGroups`), `"torrent"` (magnet), or `"auto"`.
+    pub fn start_download_with_mode(
+        &self,
+        game_id: &str,
+        custom_base_dir: Option<&str>,
+        mode: Option<&str>,
+    ) {
         let (game_opt, base_dir) = if let Ok(mut g) = self.shared.lock() {
             let game = g.persist.cached_games.iter().find(|x| x.id == game_id).cloned();
             let base = custom_base_dir
@@ -962,9 +1043,15 @@ impl GreenGamesService {
             (None, default_download_dir())
         };
         if let Some(game) = game_opt {
+            let prefer_direct = match mode.unwrap_or("auto") {
+                "direct" => game.has_direct_http(),
+                "torrent" => !game.has_magnet() && game.has_direct_http(),
+                _ => !game.has_magnet() && game.has_direct_http(),
+            };
             let _ = self.cmd_tx.send(EngineCmd::StartDownload {
                 game,
                 base_download_dir: base_dir,
+                prefer_direct,
             });
             (self.wake_cb)();
         }
@@ -1577,6 +1664,7 @@ fn run_torrent_runtime(
     rt.block_on(async move {
         let mut session_opt: Option<Arc<Session>> = None;
         let mut active: HashMap<String, ActiveTorrent> = HashMap::new();
+        let mut active_http: HashMap<String, ActiveHttpDownload> = HashMap::new();
         let mut pending_adds: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
         let (added_tx, mut added_rx) = mpsc::unbounded_channel::<(
             String,
@@ -1674,7 +1762,7 @@ fn run_torrent_runtime(
                                 }
                             });
                         }
-                        EngineCmd::StartDownload { game, base_download_dir } => {
+                        EngineCmd::StartDownload { game, base_download_dir, prefer_direct } => {
                             if fs::create_dir_all(&base_download_dir).is_err() {
                                 set_dl_error(&shared, &game.id, "Não foi possível criar a pasta de downloads.");
                                 wake();
@@ -1698,6 +1786,37 @@ fn run_torrent_runtime(
                                     continue;
                                 }
                             }
+
+                            if let Some(prev_http) = active_http.remove(&game.id) {
+                                prev_http.task.abort();
+                            }
+                            if let Some(prev_task) = pending_adds.remove(&game.id) {
+                                prev_task.abort();
+                            }
+
+                            // Direct HTTP Multi-Part Download Mode (uriGroups / https://)
+                            if prefer_direct {
+                                let urls = game.direct_http_urls();
+                                if urls.is_empty() {
+                                    set_dl_error(&shared, &game.id, "Nenhum link direto disponível para este jogo.");
+                                    wake();
+                                    continue;
+                                }
+                                let out_dir = base_download_dir.join(slugify_id(&game.id));
+                                let _ = fs::create_dir_all(&out_dir);
+                                let paused = Arc::new(AtomicBool::new(false));
+                                let paused_cl = Arc::clone(&paused);
+                                let sh_cl = Arc::clone(&shared);
+                                let wake_cl = Arc::clone(&wake);
+                                let gid = game.id.clone();
+                                let task = tokio::spawn(async move {
+                                    run_http_direct_download(game, urls, out_dir, paused_cl, sh_cl, wake_cl).await;
+                                });
+                                active_http.insert(gid, ActiveHttpDownload { paused, task });
+                                wake();
+                                continue;
+                            }
+
                             let sess = match get_or_init_session(&mut session_opt, &base_download_dir).await {
                                 Ok(s) => s,
                                 Err(e) => {
@@ -1707,9 +1826,6 @@ fn run_torrent_runtime(
                                 }
                             };
 
-                            if let Some(prev_task) = pending_adds.remove(&game.id) {
-                                prev_task.abort();
-                            }
                             if let Some(prev) = active.remove(&game.id) {
                                 let _ = sess.delete(TorrentIdOrHash::Id(prev.handle.id()), false).await;
                             }
@@ -1731,7 +1847,7 @@ fn run_torrent_runtime(
                                         Some(h) => Ok(h),
                                         None => Err("Torrent não retornou handle válido.".to_string()),
                                     },
-                                    Err(e) => Err(format!("Falha ao adicionar magnet: {e}")),
+                                    Err(e) => Err(format!("Falha ao adicionar download: {e}")),
                                 };
                                 let _ = tx_clone.send((gid, game, out_dir, res));
                             });
@@ -1739,18 +1855,36 @@ fn run_torrent_runtime(
                             wake();
                         }
                         EngineCmd::PauseDownload { game_id } => {
-                            if let (Some(ref sess), Some(entry)) = (&session_opt, active.get(&game_id)) {
+                            if let Some(http_dl) = active_http.get(&game_id) {
+                                http_dl.paused.store(true, Ordering::Relaxed);
+                                if let Ok(mut g) = shared.lock() {
+                                    if let Some(d) = g.downloads.get_mut(&game_id) {
+                                        d.state = DownloadState::Paused;
+                                        d.download_speed_bps = 0.0;
+                                    }
+                                }
+                            } else if let (Some(ref sess), Some(entry)) = (&session_opt, active.get(&game_id)) {
                                 let _ = sess.pause(&entry.handle).await;
                             }
                             wake();
                         }
                         EngineCmd::ResumeDownload { game_id } => {
-                            if let (Some(ref sess), Some(entry)) = (&session_opt, active.get(&game_id)) {
+                            if let Some(http_dl) = active_http.get(&game_id) {
+                                http_dl.paused.store(false, Ordering::Relaxed);
+                                if let Ok(mut g) = shared.lock() {
+                                    if let Some(d) = g.downloads.get_mut(&game_id) {
+                                        d.state = DownloadState::Downloading;
+                                    }
+                                }
+                            } else if let (Some(ref sess), Some(entry)) = (&session_opt, active.get(&game_id)) {
                                 let _ = sess.unpause(&entry.handle).await;
                             }
                             wake();
                         }
                         EngineCmd::CancelDownload { game_id, delete_files } => {
+                            if let Some(http_dl) = active_http.remove(&game_id) {
+                                http_dl.task.abort();
+                            }
                             if let Some(prev_task) = pending_adds.remove(&game_id) {
                                 prev_task.abort();
                             }
@@ -1875,6 +2009,235 @@ fn set_dl_error(shared: &Arc<Mutex<GreenGamesShared>>, game_id: &str, msg: &str)
     }
 }
 
+fn sanitize_filename(raw: &str, fallback_idx: usize) -> String {
+    let cleaned: String = raw
+        .trim()
+        .trim_matches('"')
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        format!("part_{:02}.bin", fallback_idx + 1)
+    } else {
+        cleaned
+    }
+}
+
+fn filename_from_response(url: &str, content_disp: Option<&str>, idx: usize) -> String {
+    if let Some(cd) = content_disp {
+        for part in cd.split(';') {
+            let t = part.trim();
+            if let Some(rest) = t
+                .strip_prefix("filename=")
+                .or_else(|| t.strip_prefix("FILENAME="))
+            {
+                let name = sanitize_filename(rest, idx);
+                if !name.is_empty() {
+                    return name;
+                }
+            }
+        }
+    }
+    if let Some(seg) = url
+        .split('?')
+        .next()
+        .and_then(|u| u.rsplit('/').next())
+        .filter(|s| !s.is_empty() && s.contains('.'))
+    {
+        return sanitize_filename(seg, idx);
+    }
+    format!("part_{:02}.bin", idx + 1)
+}
+
+async fn run_http_direct_download(
+    game: GreenGameEntry,
+    urls: Vec<String>,
+    out_dir: PathBuf,
+    paused: Arc<AtomicBool>,
+    shared: Arc<Mutex<GreenGamesShared>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+    else {
+        set_dl_error(&shared, &game.id, "Falha ao inicializar cliente de download direto.");
+        wake();
+        return;
+    };
+
+    let mut total_est = parse_size_text_to_bytes(&game.size).unwrap_or(0);
+    let mut completed_bytes = 0u64;
+    let total_parts = urls.len();
+
+    for (idx, url) in urls.iter().enumerate() {
+        let resp = match client.get(url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                set_dl_error(
+                    &shared,
+                    &game.id,
+                    &format!("Erro ao conectar na parte {}/{}: {e}", idx + 1, total_parts),
+                );
+                wake();
+                return;
+            }
+        };
+
+        if !resp.status().is_success() {
+            set_dl_error(
+                &shared,
+                &game.id,
+                &format!(
+                    "Servidor retornou HTTP {} na parte {}/{}.",
+                    resp.status().as_u16(),
+                    idx + 1,
+                    total_parts
+                ),
+            );
+            wake();
+            return;
+        }
+
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ct.contains("text/html") {
+            set_dl_error(
+                &shared,
+                &game.id,
+                "Este link direto exige confirmação no navegador (página HTML). Use o modo Download Integrado (Padrão).",
+            );
+            wake();
+            return;
+        }
+
+        let cd = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let part_len = resp.content_length().unwrap_or(0);
+        if total_parts == 1 && part_len > 0 {
+            total_est = part_len;
+        } else if part_len > 0 && completed_bytes + part_len > total_est {
+            total_est = completed_bytes + part_len;
+        }
+
+        let fname = filename_from_response(url, cd.as_deref(), idx);
+        let dest_path = out_dir.join(&fname);
+        let mut file = match fs::File::create(&dest_path) {
+            Ok(f) => f,
+            Err(e) => {
+                set_dl_error(&shared, &game.id, &format!("Falha ao criar arquivo {fname}: {e}"));
+                wake();
+                return;
+            }
+        };
+
+        let mut resp = resp;
+        let mut window_bytes = 0u64;
+        let mut last_tick = Instant::now();
+
+        loop {
+            while paused.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                last_tick = Instant::now();
+                window_bytes = 0;
+            }
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(e) = file.write_all(&chunk) {
+                        set_dl_error(&shared, &game.id, &format!("Erro ao gravar disco: {e}"));
+                        wake();
+                        return;
+                    }
+                    let n = chunk.len() as u64;
+                    completed_bytes = completed_bytes.saturating_add(n);
+                    window_bytes = window_bytes.saturating_add(n);
+
+                    let elapsed = last_tick.elapsed().as_secs_f64();
+                    if elapsed >= 0.35 {
+                        let bps = window_bytes as f64 / elapsed;
+                        let effective_total = total_est.max(completed_bytes);
+                        let pct = if effective_total > 0 {
+                            ((completed_bytes as f64 / effective_total as f64) * 100.0)
+                                .clamp(0.0, 99.9) as f32
+                        } else {
+                            ((idx as f32 / total_parts.max(1) as f32) * 100.0).clamp(0.0, 99.0)
+                        };
+                        let eta_secs = if effective_total > completed_bytes && bps > 1024.0 {
+                            Some(((effective_total - completed_bytes) as f64 / bps).ceil() as u64)
+                        } else {
+                            None
+                        };
+                        if let Ok(mut g) = shared.lock() {
+                            if let Some(d) = g.downloads.get_mut(&game.id) {
+                                d.state = DownloadState::Downloading;
+                                d.progress_bytes = completed_bytes;
+                                d.total_bytes = effective_total;
+                                d.progress_pct = pct;
+                                d.download_speed_bps = bps;
+                                d.peers_live = idx + 1;
+                                d.peers_seen = total_parts;
+                                d.eta_secs = eta_secs;
+                            }
+                        }
+                        wake();
+                        window_bytes = 0;
+                        last_tick = Instant::now();
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    set_dl_error(&shared, &game.id, &format!("Conexão interrompida: {e}"));
+                    wake();
+                    return;
+                }
+            }
+        }
+    }
+
+    let exe_path = find_game_exe(&out_dir, &game.exe_rel_path);
+    let rec = InstalledGreenGame {
+        game_id: game.id.clone(),
+        install_dir: out_dir.to_string_lossy().into_owned(),
+        exe_path,
+        total_bytes: completed_bytes,
+    };
+    let persist_clone = if let Ok(mut g) = shared.lock() {
+        g.downloads.insert(
+            game.id.clone(),
+            DownloadProgress {
+                game_id: game.id.clone(),
+                title: game.title.clone(),
+                state: DownloadState::Completed,
+                progress_bytes: completed_bytes,
+                total_bytes: completed_bytes,
+                progress_pct: 100.0,
+                download_speed_bps: 0.0,
+                upload_speed_bps: 0.0,
+                peers_live: total_parts,
+                peers_seen: total_parts,
+                eta_secs: None,
+                output_dir: out_dir.to_string_lossy().into_owned(),
+            },
+        );
+        g.persist.installed.insert(rec.game_id.clone(), rec);
+        Some(g.persist.clone())
+    } else {
+        None
+    };
+    if let Some(p) = persist_clone {
+        let _ = p.save();
+    }
+    wake();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1941,6 +2304,41 @@ mod tests {
         assert_eq!(games[0].upload_date, "2024-10-10T23:00:00.000Z");
         assert!(games[0].magnet.starts_with("magnet:?"));
         assert!(games[0].version.is_empty());
+    }
+
+    #[test]
+    fn parse_catalog_supports_green2_uri_groups_and_direct_only() {
+        let json = r#"{
+            "name": "Green2",
+            "downloads": [
+                {
+                    "title": "4:AM",
+                    "uris": ["magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"],
+                    "uriGroups": [[
+                        "https://filekeeper.net/4aox",
+                        "https://filekeeper.net/1nvc761",
+                        "https://filekeeper.net/r0h2hzo"
+                    ]],
+                    "uploadDate": "2026-12-15T01:00:23.000Z",
+                    "fileSize": "5.4 GB"
+                },
+                {
+                    "title": "Direct Only Game",
+                    "uris": [],
+                    "uriGroups": [["https://cdn.example.com/game.zip"]],
+                    "fileSize": "1.2 GB"
+                }
+            ]
+        }"#;
+        let games = parse_catalog_json(json).expect("valid green2 schema");
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].author, "Green2");
+        assert!(games[0].has_magnet());
+        assert!(games[0].has_direct_http());
+        assert_eq!(games[0].direct_http_urls().len(), 3);
+        assert!(!games[1].has_magnet());
+        assert!(games[1].has_direct_http());
+        assert_eq!(games[1].direct_http_urls(), vec!["https://cdn.example.com/game.zip"]);
     }
 
     #[test]

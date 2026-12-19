@@ -4,68 +4,118 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, OPTIONS",
 };
 
-const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+interface StorageObject {
+  name: string;
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
-  const catalogUrl = Deno.env.get("GREEN_CATALOG_URL")?.trim() ?? "";
-  if (!catalogUrl || !catalogUrl.startsWith("https://")) {
+  const supaUrl = Deno.env.get("SUPABASE_URL")?.trim() ?? "";
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")?.trim() ?? "";
+  if (!supaUrl || !serviceKey) {
     return new Response(
-      JSON.stringify({
-        error: "Secret GREEN_CATALOG_URL não configurado (ou inválido) no Supabase Edge Functions.",
-      }),
-      {
-        status: 500,
-        headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" },
-      },
+      JSON.stringify({ error: "Ambiente de Storage indisponível." }),
+      { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" } },
     );
   }
 
+  const authHeaders = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+  };
+
   try {
-    const upstream = await fetch(catalogUrl, {
-      method: "GET",
-      redirect: "follow",
-      headers: {
-        "User-Agent": BROWSER_UA,
-        Accept: "application/json, text/plain, */*",
-        "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
-      },
+    // 1. Lista automaticamente TODOS os arquivos .json dentro do bucket privado "catalog"
+    const listRes = await fetch(`${supaUrl}/storage/v1/object/list/catalog`, {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ prefix: "", limit: 100, offset: 0 }),
     });
 
-    if (!upstream.ok) {
+    if (!listRes.ok) {
       return new Response(
-        JSON.stringify({
-          error: `Servidor de catálogo retornou HTTP ${upstream.status}.`,
-        }),
-        {
-          status: 502,
-          headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" },
-        },
+        JSON.stringify({ error: `Falha ao listar bucket 'catalog' (HTTP ${listRes.status}).` }),
+        { status: 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" } },
       );
     }
 
-    const body = await upstream.text();
-    return new Response(body, {
-      status: 200,
-      headers: {
-        ...CORS_HEADERS,
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "public, max-age=300",
+    const objects: StorageObject[] = await listRes.json();
+    const jsonFiles = objects
+      .map((o) => o.name)
+      .filter((n) => typeof n === "string" && n.toLowerCase().endsWith(".json"))
+      .sort();
+
+    if (jsonFiles.length === 0) {
+      return new Response(
+        JSON.stringify({ error: "Nenhum arquivo .json encontrado no bucket 'catalog'." }),
+        { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" } },
+      );
+    }
+
+    // 2. Baixa todos os JSONs em paralelo e junta TUDO sem sobrescrever nem remover nomes repetidos
+    const mergedDownloads: Record<string, unknown>[] = [];
+    const results = await Promise.all(
+      jsonFiles.map(async (fileName) => {
+        const res = await fetch(
+          `${supaUrl}/storage/v1/object/authenticated/catalog/${encodeURIComponent(fileName)}`,
+          { method: "GET", headers: { ...authHeaders, Accept: "application/json" } },
+        );
+        if (!res.ok) return null;
+        const text = await res.text();
+        try {
+          return { fileName, data: JSON.parse(text.replace(/^\uFEFF/, "")) };
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    for (const r of results) {
+      if (!r || !r.data) continue;
+      const d = r.data;
+      const providerName =
+        typeof d.name === "string" && d.name.trim()
+          ? d.name.trim()
+          : r.fileName.replace(/\.json$/i, "");
+      const list: unknown[] = Array.isArray(d)
+        ? d
+        : Array.isArray(d.downloads)
+        ? d.downloads
+        : Array.isArray(d.games)
+        ? d.games
+        : [];
+
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const entry = { ...(item as Record<string, unknown>) };
+        // Preserva o provedor (ex: "Green1", "Green2") em cada item sem sobrescrever duplicados
+        if (!entry.author && !entry.developer) {
+          entry.author = providerName;
+        }
+        mergedDownloads.push(entry);
+      }
+    }
+
+    return new Response(
+      JSON.stringify({ name: "GG-OPT Catalog", downloads: mergedDownloads }),
+      {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=180",
+        },
       },
-    });
+    );
   } catch (err) {
     return new Response(
       JSON.stringify({
-        error: `Falha ao buscar catálogo no servidor: ${err instanceof Error ? err.message : String(err)}`,
+        error: `Erro ao mesclar catálogos: ${err instanceof Error ? err.message : String(err)}`,
       }),
-      {
-        status: 502,
-        headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" },
-      },
+      { status: 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8" } },
     );
   }
 });

@@ -2554,10 +2554,15 @@
     const cover = state.greenCoverCache.get(game.id);
     const drives = demoDrives || (await invoke("list_drives_cmd")) || [];
     let selectedDir = gr.download_dir || (drives[0]?.default_green_dir || "C:\\GreenGames");
+    const hasMagnet = String(game.magnet || "").toLowerCase().startsWith("magnet:?");
+    const directGroups = Array.isArray(game.uri_groups) ? game.uri_groups.filter((g) => Array.isArray(g) && g.length > 0) : [];
+    const directPartCount = directGroups.length > 0 ? directGroups[0].length : 0;
+    const hasDirect = directPartCount > 0 || (String(game.magnet || "").toLowerCase().startsWith("https://") && !String(game.magnet || "").toLowerCase().endsWith(".torrent"));
+    let selectedMode = hasMagnet ? "torrent" : "direct";
     let requiredBytes = parseSizeText(game.size);
-    let requiredLabel = requiredBytes > 0 ? fmtBytes(requiredBytes) : (game.size || "Verificando no magnet...");
-    let fileCount = 0;
-    let probingMagnet = !demoDrives;
+    let requiredLabel = requiredBytes > 0 ? fmtBytes(requiredBytes) : (game.size || "Verificando tamanho...");
+    let fileCount = directPartCount;
+    let probingMagnet = !demoDrives && hasMagnet;
     let magnetVerified = false;
     let currentFreeBytes = 0;
     let currentTotalBytes = 0;
@@ -2598,6 +2603,16 @@
             </div>
           </div>
         </div>
+
+        ${hasMagnet && hasDirect ? `
+          <div>
+            <div class="stat-label" style="margin-bottom:6px;">Método de Download</div>
+            <div style="display:flex;gap:8px;">
+              <button class="ps-subtab ${selectedMode === "torrent" ? "active" : ""}" data-dl-mode="torrent" style="flex:1;justify-content:center;">Download Integrado (Padrão)</button>
+              <button class="ps-subtab ${selectedMode === "direct" ? "active" : ""}" data-dl-mode="direct" style="flex:1;justify-content:center;">Download Direto${directPartCount > 1 ? ` (${directPartCount} partes)` : ""}</button>
+            </div>
+          </div>
+        ` : ""}
 
         ${drives.length > 0 ? `
           <div>
@@ -2648,6 +2663,9 @@
           <button class="btn btn-emerald" id="inst-confirm" ${hasEnough ? "" : "disabled"}>${SVG.download}<span>Iniciar Instalação</span></button>
         </div>
       `, (root) => {
+        root.querySelectorAll("[data-dl-mode]").forEach((btn) => {
+          btn.onclick = () => { selectedMode = btn.dataset.dlMode; draw(); };
+        });
         root.querySelectorAll("[data-pick-drive]").forEach((card) => {
           card.onclick = async () => {
             selectedDir = card.dataset.pickDrive;
@@ -2674,7 +2692,7 @@
         const confirmBtn = document.getElementById("inst-confirm");
         if (confirmBtn) confirmBtn.onclick = async () => {
           const finalDir = (document.getElementById("inst-dir-inp")?.value || selectedDir).trim();
-          await invoke("green_start_download_to_cmd", { gameId: game.id, downloadDir: finalDir || null });
+          await invoke("green_start_download_to_cmd", { gameId: game.id, downloadDir: finalDir || null, mode: selectedMode });
           await refreshGreen();
           renderWorkspace();
           openGreenDownloadModal(game.id);

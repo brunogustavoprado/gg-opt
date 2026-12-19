@@ -1607,10 +1607,11 @@ fn green_start_download_to_cmd(
     state: State<'_, AppState>,
     game_id: String,
     download_dir: Option<String>,
+    mode: Option<String>,
 ) {
     state
         .green_games
-        .start_download_to(&game_id, download_dir.as_deref());
+        .start_download_with_mode(&game_id, download_dir.as_deref(), mode.as_deref());
 }
 
 #[tauri::command]
