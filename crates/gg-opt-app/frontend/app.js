@@ -56,6 +56,7 @@
   const state = {
     activeTab: "home",
     overview: null,
+    profile: null,
     // Home (Playspeak / GG-OPT Cinema Reference)
     homeHeroIdx: 0,
     homeCategory: null, // null | category key
@@ -415,11 +416,18 @@
         ? `Servidores estáveis · ${ov.speake_latency_ms}ms`
         : "Servidores estáveis";
     }
-    if (state.speake && state.speake.display_name) {
+    const profName = state.profile?.display_name || state.speake?.display_name;
+    if (profName) {
       const avName = document.getElementById("tb-avatar-name");
       const avInit = document.getElementById("tb-avatar-init");
-      if (avName) avName.textContent = state.speake.display_name;
-      if (avInit) avInit.textContent = (state.speake.display_name[0] || "G").toUpperCase();
+      if (avName) avName.textContent = profName;
+      if (avInit) {
+        if (state.profile?.avatar_data_url) {
+          avInit.innerHTML = `<img src="${state.profile.avatar_data_url}" alt="" />`;
+        } else {
+          avInit.textContent = (profName[0] || "G").toUpperCase();
+        }
+      }
     }
     const notifDot = document.getElementById("notif-dot");
     if (notifDot) {
@@ -879,10 +887,14 @@
                       `}
                       <button class="fav-btn ${g.favorite ? "active" : ""}" data-fav="${esc(g.id)}" title="Favoritar">${SVG.star}</button>
                       ${platformBadgeHtml(g.platform_key)}
+                      ${g.ach_total > 0 ? `<span class="game-ach-badge" title="Conquistas Steam">${SVG.trophy}<span>${g.ach_unlocked}/${g.ach_total}</span></span>` : ""}
                     </div>
                     <div class="game-card-body">
                       <div class="game-card-title" title="${esc(g.title)}">${esc(g.title)}</div>
-                      <div class="game-card-sub">${esc(g.size_bytes > 0 ? g.size_label : g.platform)}${!g.has_exe ? ` · <span style="color:var(--amber);">Sem .exe</span>` : ""}</div>
+                      <div class="game-card-sub">
+                        ${g.playtime_secs > 0 ? `<span style="color:#c4b5fd;font-weight:600;">${esc(g.playtime_label)} jogadas</span>` : esc(g.size_bytes > 0 ? g.size_label : g.platform)}
+                        ${!g.has_exe ? ` · <span style="color:var(--amber);">Sem .exe</span>` : ""}
+                      </div>
                       <div class="game-card-footer">
                         <button class="btn-play-emerald" data-play="${esc(g.id)}">${SVG.play}<span>${g.has_exe ? "Jogar" : "Escolher .exe"}</span></button>
                         <button class="btn-manage-game" data-manage="${esc(g.id)}" title="Gerenciar jogo (Pasta, .exe, Excluir)">${SVG.sliders}</button>
@@ -985,6 +997,17 @@
               <div style="font-size:11.5px;font-family:var(--font-mono);color:var(--text-muted);word-break:break-all;">${esc(g.install_dir || "Pasta não informada")}</div>
             </div>
             <button class="btn" id="mg-close">Fechar</button>
+          </div>
+
+          <div class="grid-2">
+            <div class="card" style="padding:11px 14px;">
+              <div class="stat-label">Tempo Jogado</div>
+              <div style="font-size:15px;font-weight:800;font-family:var(--font-mono);color:#c4b5fd;margin-top:3px;">${g.playtime_secs > 0 ? esc(g.playtime_label) : "Ainda não jogado"}</div>
+            </div>
+            <div class="card" style="padding:11px 14px;">
+              <div class="stat-label">Conquistas</div>
+              <div style="font-size:15px;font-weight:800;font-family:var(--font-mono);color:${g.ach_total > 0 ? "#fbbf24" : "var(--text-muted)"};margin-top:3px;">${g.ach_total > 0 ? `${g.ach_unlocked} / ${g.ach_total}` : "Nenhuma sincronizada"}</div>
+            </div>
           </div>
 
           <div class="card" style="padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
@@ -2799,11 +2822,246 @@
     }
   }
 
+  // ============================================================================
+  // RENDER TAB 6: PERFIL & CONTA DO JOGADOR (v8.4.0)
+  // ============================================================================
+  function openProfileEditModal() {
+    const p = state.profile || {
+      account_created: false, display_name: "Player", handle: "@player",
+      bio: "", avatar_data_url: "", banner_theme: "violet",
+    };
+    let draftAvatar = p.avatar_data_url || "";
+    let draftTheme = p.banner_theme || "violet";
+    const themes = [
+      { id: "violet", bg: "linear-gradient(135deg,#7c3aed,#3b137a)" },
+      { id: "crimson", bg: "linear-gradient(135deg,#ef4444,#7f1d1d)" },
+      { id: "gold", bg: "linear-gradient(135deg,#f59e0b,#78350f)" },
+      { id: "emerald", bg: "linear-gradient(135deg,#22c55e,#14532d)" },
+      { id: "cyber", bg: "linear-gradient(135deg,#38bdf8,#0c4a6e)" },
+    ];
+
+    const draw = () => {
+      showModal(`
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="font-size:17px;font-weight:800;">${p.account_created ? "Editar Meu Perfil" : "Criar Minha Conta GG-OPT"}</h3>
+          <button class="btn" id="pe-close">Fechar</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;">
+          <div class="prof-avatar-lg" style="width:66px;height:66px;font-size:22px;">
+            ${draftAvatar ? `<img src="${draftAvatar}" alt="" />` : esc(initialsOf(p.display_name))}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="pe-av-file" type="file" accept="image/*" style="display:none" />
+            <button class="btn btn-primary" id="pe-av-pick">${SVG.image}<span>Escolher Foto</span></button>
+            ${draftAvatar ? `<button class="btn" id="pe-av-clear">Remover Foto</button>` : ""}
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label class="stat-label">Nome de Exibição</label>
+            <input id="pe-name" class="input-field" style="margin-top:6px" value="${esc(p.display_name)}" placeholder="Seu nickname" />
+          </div>
+          <div>
+            <label class="stat-label">Usuário (@handle)</label>
+            <input id="pe-handle" class="input-field" style="margin-top:6px" value="${esc(p.handle)}" placeholder="@seunome" />
+          </div>
+        </div>
+        <div>
+          <label class="stat-label">Bio do Perfil</label>
+          <input id="pe-bio" class="input-field" style="margin-top:6px" value="${esc(p.bio)}" placeholder="Conte o que você curte jogar..." />
+        </div>
+        <div>
+          <label class="stat-label">Tema do Banner</label>
+          <div class="prof-theme-swatches">
+            ${themes.map((t) => `<button class="prof-swatch ${draftTheme === t.id ? "active" : ""}" data-ptheme="${t.id}" style="background:${t.bg}" title="${t.id}"></button>`).join("")}
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button class="btn" id="pe-cancel">Cancelar</button>
+          <button class="ps-btn-play" id="pe-save">${p.account_created ? "Salvar Alterações" : "Criar Conta"}</button>
+        </div>
+      `, (root) => {
+        document.getElementById("pe-close").onclick = closeModal;
+        document.getElementById("pe-cancel").onclick = closeModal;
+        const fileInp = document.getElementById("pe-av-file");
+        document.getElementById("pe-av-pick").onclick = () => fileInp.click();
+        fileInp.onchange = async (e) => {
+          const f = e.target.files && e.target.files[0];
+          if (!f) return;
+          try {
+            const { mime, dataB64 } = await compressImageFile(f);
+            draftAvatar = `data:${mime};base64,${dataB64}`;
+            draw();
+          } catch (err) { toast(String(err), true); }
+        };
+        const clr = document.getElementById("pe-av-clear");
+        if (clr) clr.onclick = () => { draftAvatar = ""; draw(); };
+        root.querySelectorAll("[data-ptheme]").forEach((b) => {
+          b.onclick = () => { draftTheme = b.dataset.ptheme; draw(); };
+        });
+        document.getElementById("pe-save").onclick = async () => {
+          const displayName = document.getElementById("pe-name").value.trim();
+          const handle = document.getElementById("pe-handle").value.trim();
+          const bio = document.getElementById("pe-bio").value.trim();
+          try {
+            const updated = await invoke("profile_save_cmd", {
+              displayName, handle, bio, avatarDataUrl: draftAvatar, bannerTheme: draftTheme,
+            });
+            if (updated) state.profile = updated;
+            await refreshSpeake();
+            patchLiveTelemetry();
+            closeModal();
+            renderWorkspace();
+            toast("Perfil salvo com sucesso!");
+          } catch (err) { toast(String(err), true); }
+        };
+      }, true);
+    };
+    draw();
+  }
+
+  function renderProfile(ws) {
+    const p = state.profile || {
+      account_created: false, display_name: "Player", handle: "@player", user_tag: "player#0000",
+      bio: "Crie sua conta local para acompanhar horas jogadas, conquistas Steam e histórico recente.",
+      avatar_data_url: "", banner_theme: "violet", level: 1, xp_in_level: 0, xp_needed: 250,
+      total_playtime_label: "0h", games_played_count: 0, library_count: 0,
+      ach_unlocked_total: 0, ach_total_all: 0, recent_games: [],
+    };
+    const xpPct = Math.min(100, Math.round(((p.xp_in_level || 0) / Math.max(1, p.xp_needed || 250)) * 100));
+    const achPct = p.ach_total_all > 0 ? Math.round((p.ach_unlocked_total / p.ach_total_all) * 100) : 0;
+
+    ws.innerHTML = `
+      <div class="ps-page-wrap">
+        <div class="ps-page-scroll">
+          ${!p.account_created ? `
+            <div class="card card-accent" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+              <div>
+                <strong>Crie sua conta GG-OPT</strong>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">Personalize seu nickname, foto de perfil, banner e acompanhe suas horas jogadas e conquistas automaticamente.</div>
+              </div>
+              <button class="ps-btn-play" id="btn-prof-create-cta">${SVG.plus}<span>Criar Minha Conta</span></button>
+            </div>
+          ` : ""}
+
+          <section class="prof-banner theme-${esc(p.banner_theme || "violet")}">
+            <div style="display:flex;align-items:center;gap:20px;min-width:0;flex:1;">
+              <div class="prof-avatar-lg">
+                ${p.avatar_data_url ? `<img src="${p.avatar_data_url}" alt="${esc(p.display_name)}" />` : esc(initialsOf(p.display_name))}
+              </div>
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <h1 style="font-size:26px;font-weight:900;color:#ffffff;">${esc(p.display_name)}</h1>
+                  <span class="pill-badge indigo" style="font-family:var(--font-mono);">${esc(p.handle || "")}</span>
+                  ${p.user_tag ? `<span class="pill-badge" style="font-family:var(--font-mono);">${esc(p.user_tag)}</span>` : ""}
+                </div>
+                <p style="font-size:13px;color:rgba(235,231,248,0.86);margin-top:6px;max-width:560px;line-height:1.45;">${esc(p.bio || "")}</p>
+                <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+                  <button class="ps-btn-play" id="btn-prof-edit">${SVG.sliders}<span>${p.account_created ? "Editar Perfil" : "Criar Conta"}</span></button>
+                  <button class="ps-btn-list" id="btn-prof-lib">${SVG.gamepad}<span>Ver Biblioteca</span></button>
+                  <button class="ps-btn-list" id="btn-prof-ach">${SVG.trophy}<span>Ver Conquistas</span></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="prof-lvl-box">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                <span class="stat-label">Nível Gamer</span>
+                <strong style="font-size:20px;font-family:var(--font-mono);color:#c4b5fd;">Lv. ${p.level || 1}</strong>
+              </div>
+              <div class="opt-kpi-bar"><div class="opt-kpi-bar-fill" style="width:${Math.max(5, xpPct)}%"></div></div>
+              <div style="font-size:10.5px;font-family:var(--font-mono);color:var(--text-muted);">${p.xp_in_level || 0} / ${p.xp_needed || 250} XP</div>
+            </div>
+          </section>
+
+          <div class="grid-4">
+            <div class="opt-kpi-card accent">
+              <div class="opt-kpi-head"><span class="stat-label">Tempo Total Jogado</span><span class="opt-kpi-ic">${SVG.clock}</span></div>
+              <div class="stat-value" style="color:#c4b5fd">${esc(p.total_playtime_label || "0h")}</div>
+              <div class="stat-sub">Rastreado automaticamente ao jogar</div>
+            </div>
+            <div class="opt-kpi-card">
+              <div class="opt-kpi-head"><span class="stat-label">Jogos Jogados</span><span class="opt-kpi-ic">${SVG.gamepad}</span></div>
+              <div class="stat-value">${p.games_played_count || 0}</div>
+              <div class="stat-sub">de ${p.library_count || 0} na biblioteca</div>
+            </div>
+            <div class="opt-kpi-card">
+              <div class="opt-kpi-head"><span class="stat-label">Conquistas Liberadas</span><span class="opt-kpi-ic">${SVG.trophy}</span></div>
+              <div class="stat-value" style="color:#fbbf24">${p.ach_unlocked_total || 0}<span style="font-size:14px;color:var(--text-muted)">/${p.ach_total_all || 0}</span></div>
+              <div class="opt-kpi-bar"><div class="opt-kpi-bar-fill" style="width:${achPct}%;background:linear-gradient(90deg,#f59e0b,#fbbf24);"></div></div>
+            </div>
+            <div class="opt-kpi-card">
+              <div class="opt-kpi-head"><span class="stat-label">Biblioteca Total</span><span class="opt-kpi-ic">${SVG.grid}</span></div>
+              <div class="stat-value">${p.library_count || 0}</div>
+              <div class="stat-sub">Steam, Epic, Xbox & Loja</div>
+            </div>
+          </div>
+
+          <section class="ps-section">
+            <div class="ps-sec-head">
+              <div class="ps-sec-title"><span class="ic-purple">${SVG.clock}</span><span>Jogos Jogados Recentemente</span></div>
+              <button class="ps-sec-more" id="btn-prof-more-lib"><span>Ir para Biblioteca</span>${SVG.arrowRight}</button>
+            </div>
+            ${(p.recent_games || []).length === 0 ? `
+              <div class="card" style="color:var(--text-secondary);padding:20px;">
+                Nenhum jogo iniciado pelo GG-OPT ainda. Inicie qualquer jogo na aba <strong>Biblioteca</strong> ou <strong>Loja</strong> para começar a contabilizar suas horas e conquistas automaticamente!
+              </div>
+            ` : `
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                ${p.recent_games.map((g) => {
+                  const gPct = g.ach_total > 0 ? Math.round((g.ach_unlocked / g.ach_total) * 100) : 0;
+                  const lastDate = g.last_played_unix > 0 ? new Date(g.last_played_unix * 1000).toLocaleDateString("pt-BR") : "";
+                  return `
+                    <div class="prof-recent-row">
+                      <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+                        <div class="spk-av sm">${esc(initialsOf(g.title))}</div>
+                        <div style="min-width:0;">
+                          <div style="font-size:13.5px;font-weight:700;color:#ffffff;">${esc(g.title)}</div>
+                          <div style="font-size:11px;color:var(--text-muted);">${esc(g.platform)} · ${g.sessions || 1} sessão(ões)${lastDate ? ` · Última vez ${lastDate}` : ""}</div>
+                        </div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:18px;flex-shrink:0;">
+                        ${g.ach_total > 0 ? `
+                          <div style="width:130px;">
+                            <div style="display:flex;justify-content:space-between;font-size:10.5px;font-family:var(--font-mono);color:#fbbf24;margin-bottom:3px;">
+                              <span>Conquistas</span><span>${g.ach_unlocked}/${g.ach_total}</span>
+                            </div>
+                            <div class="opt-kpi-bar"><div class="opt-kpi-bar-fill" style="width:${gPct}%;background:linear-gradient(90deg,#f59e0b,#fbbf24);"></div></div>
+                          </div>
+                        ` : ""}
+                        <div style="text-align:right;min-width:74px;">
+                          <div style="font-size:14px;font-weight:800;font-family:var(--font-mono);color:#c4b5fd;">${esc(g.playtime_label || "< 1 min")}</div>
+                          <div style="font-size:10px;color:var(--text-muted);">jogadas</div>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            `}
+          </section>
+        </div>
+      </div>
+    `;
+
+    const editBtn = document.getElementById("btn-prof-edit");
+    if (editBtn) editBtn.onclick = openProfileEditModal;
+    const createCta = document.getElementById("btn-prof-create-cta");
+    if (createCta) createCta.onclick = openProfileEditModal;
+    const goLib = document.getElementById("btn-prof-lib");
+    if (goLib) goLib.onclick = () => switchTab("gaming");
+    const goMoreLib = document.getElementById("btn-prof-more-lib");
+    if (goMoreLib) goMoreLib.onclick = () => switchTab("gaming");
+    const goAch = document.getElementById("btn-prof-ach");
+    if (goAch) goAch.onclick = async () => { state.greenSubtab = "achievements"; await switchTab("greengames"); };
+  }
+
   // ---------------- Master Router & Data Refresh ----------------
   function renderWorkspace() {
     const ws = document.getElementById("workspace");
     if (!ws) return;
     if (state.activeTab === "home") renderHome(ws);
+    else if (state.activeTab === "profile") renderProfile(ws);
     else if (state.activeTab === "gaming") renderGaming(ws);
     else if (state.activeTab === "optimization") renderOptimization(ws);
     else if (state.activeTab === "speake") renderSpeake(ws);
@@ -2811,12 +3069,15 @@
     else if (state.activeTab === "greengames") renderGreenGames(ws);
   }
 
+  async function refreshProfile() { const p = await invoke("profile_get_cmd"); if (p) { state.profile = p; patchLiveTelemetry(); } }
+
   async function switchTab(tab) {
     state.activeTab = tab;
     document.querySelectorAll(".ps-nav-item").forEach((x) => {
       x.classList.toggle("active", x.dataset.tab === tab);
     });
     if (tab === "home") { await Promise.all([refreshGreen(), loadGames()]); }
+    else if (tab === "profile") await refreshProfile();
     else if (tab === "gaming") await loadGames();
     else if (tab === "optimization") await loadOptSubtabData();
     else if (tab === "speake") await refreshSpeake();
@@ -2897,7 +3158,7 @@
 
   const userProfileBtn = document.getElementById("btn-user-profile");
   if (userProfileBtn) {
-    userProfileBtn.onclick = () => switchTab("speake");
+    userProfileBtn.onclick = () => switchTab("profile");
   }
 
   const proBtn = document.getElementById("btn-pro-cta");
@@ -3013,7 +3274,7 @@
   async function boot() {
     const params = new URLSearchParams(window.location.search);
     const reqTab = params.get("tab");
-    if (reqTab && ["home", "optimization", "gaming", "speake", "shield", "greengames"].includes(reqTab)) {
+    if (reqTab && ["home", "profile", "optimization", "gaming", "speake", "shield", "greengames"].includes(reqTab)) {
       state.activeTab = reqTab;
       document.querySelectorAll(".ps-nav-item").forEach((x) => {
         x.classList.toggle("active", x.dataset.tab === reqTab);
@@ -3024,7 +3285,30 @@
       state.greenSubtab = reqSub;
     }
     const demoMode = params.get("demo");
-    if (demoMode === "speak" && !hasTauri) {
+    if (demoMode === "profile" && !hasTauri) {
+      state.profile = {
+        account_created: true,
+        display_name: "brgus",
+        handle: "@brgus",
+        user_tag: "brgus#4821",
+        bio: "Desenvolvedor indie e jogador competitivo · Testando novos títulos no GG-OPT.",
+        avatar_data_url: "",
+        banner_theme: "violet",
+        level: 14,
+        xp_in_level: 185,
+        xp_needed: 250,
+        total_playtime_label: "148.5h",
+        games_played_count: 6,
+        library_count: 12,
+        ach_unlocked_total: 42,
+        ach_total_all: 118,
+        recent_games: [
+          { game_id: "green:witcher-3", title: "The Witcher 3: Wild Hunt", platform: "Green Games", playtime_label: "64.2h", sessions: 28, last_played_unix: Math.floor(Date.now() / 1000) - 3600, ach_unlocked: 24, ach_total: 78 },
+          { game_id: "steam:526870", title: "Satisfactory", platform: "Steam", playtime_label: "48.8h", sessions: 19, last_played_unix: Math.floor(Date.now() / 1000) - 86400, ach_unlocked: 12, ach_total: 40 },
+          { game_id: "steam:730", title: "Counter-Strike 2", platform: "Steam", playtime_label: "35.5h", sessions: 41, last_played_unix: Math.floor(Date.now() / 1000) - 172800, ach_unlocked: 6, ach_total: 0 },
+        ],
+      };
+    } else if (demoMode === "speak" && !hasTauri) {
       state.speake = {
         display_name: "brgus",
         user_tag: "brgus#4821",
@@ -3110,7 +3394,7 @@
         output_dir: "D:\\GreenGames\\lake-ville",
       });
     }
-    await Promise.all([refreshOverview(), loadGames(), refreshGreen(), refreshSpeake()]);
+    await Promise.all([refreshOverview(), refreshProfile(), loadGames(), refreshGreen(), refreshSpeake()]);
     if (state.activeTab === "home") renderWorkspace();
     setTimeout(async () => { await Promise.all([loadGames(), refreshGreen()]); if (state.activeTab === "home") renderWorkspace(); }, 1800);
 

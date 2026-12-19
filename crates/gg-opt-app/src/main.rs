@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod profile;
 mod tauri_backend;
 
 use gg_opt_core::{ProfileTier, Tweak};

@@ -3728,3 +3728,143 @@ input[type="range"]::-webkit-slider-thumb {
 .spk-composer .spk-inp::placeholder {
   color: #6f6886;
 }
+
+/* ============================================================================
+   GAMER PROFILE, ACCOUNT CREATION & BIBLIOTECA PLAYTIME / ACHIEVEMENTS (v8.4.0)
+   ============================================================================ */
+.tb-avatar-circle img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
+.prof-banner {
+  position: relative;
+  border-radius: 16px;
+  padding: 26px 28px;
+  overflow: hidden;
+  border: 1px solid rgba(139, 92, 246, 0.34);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  flex-wrap: wrap;
+}
+
+.prof-banner.theme-violet {
+  background: radial-gradient(600px 260px at 85% 15%, rgba(139, 92, 246, 0.36), transparent 68%),
+              linear-gradient(135deg, #1b1138 0%, #0b0816 100%);
+}
+.prof-banner.theme-crimson {
+  background: radial-gradient(600px 260px at 85% 15%, rgba(239, 68, 68, 0.30), transparent 68%),
+              linear-gradient(135deg, #2b1019 0%, #0b0816 100%);
+}
+.prof-banner.theme-gold {
+  background: radial-gradient(600px 260px at 85% 15%, rgba(245, 158, 11, 0.30), transparent 68%),
+              linear-gradient(135deg, #291c0b 0%, #0b0816 100%);
+}
+.prof-banner.theme-emerald {
+  background: radial-gradient(600px 260px at 85% 15%, rgba(34, 197, 94, 0.28), transparent 68%),
+              linear-gradient(135deg, #0c261b 0%, #0b0816 100%);
+}
+.prof-banner.theme-cyber {
+  background: radial-gradient(600px 260px at 85% 15%, rgba(56, 189, 248, 0.30), transparent 68%),
+              linear-gradient(135deg, #0d1d33 0%, #0b0816 100%);
+}
+
+.prof-avatar-lg {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #7c3aed 0%, #4c1d95 100%);
+  border: 3px solid rgba(196, 181, 253, 0.55);
+  box-shadow: 0 0 32px rgba(124, 58, 237, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  font-weight: 900;
+  color: #ffffff;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.prof-avatar-lg img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.prof-lvl-box {
+  min-width: 190px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: rgba(10, 8, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prof-theme-swatches {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.prof-swatch {
+  width: 34px;
+  height: 26px;
+  border-radius: 7px;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.prof-swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 12px rgba(167, 139, 250, 0.6);
+}
+
+.prof-recent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: #120f1e;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: border-color 0.15s ease;
+}
+
+.prof-recent-row:hover {
+  border-color: rgba(139, 92, 246, 0.42);
+}
+
+/* Biblioteca Card Achievement & Playtime Badges */
+.game-ach-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 2;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: rgba(10, 8, 18, 0.86);
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  color: #e9d5ff;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  backdrop-filter: blur(6px);
+}
+
+.game-ach-badge svg {
+  width: 11px;
+  height: 11px;
+  color: #fbbf24;
+}

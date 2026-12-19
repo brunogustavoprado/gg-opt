@@ -1,3 +1,6 @@
+use crate::profile::{
+    compute_gamer_level, format_playtime, tick_running_games_playtime, ProfileService,
+};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use gg_opt_core::{ProfileTier, SnapshotEngine, Tweak};
 use gg_opt_greengames::{
@@ -63,6 +66,7 @@ pub struct AppState {
     pub games_scanning: Arc<Mutex<bool>>,
     pub favorites: Arc<Mutex<HashSet<String>>>,
     pub exe_overrides: Arc<Mutex<HashMap<String, String>>>,
+    pub profile: ProfileService,
     pub profile_progress: Arc<Mutex<ProfileProgress>>,
 }
 
@@ -76,10 +80,57 @@ impl AppState {
         let green_games = GreenGamesService::start(Box::new(|| {}));
         let gpu_engine = GpuTunerEngine::detect();
         let gpu_caps = gpu_engine.list_gpus();
-        let games = Arc::new(Mutex::new(Vec::new()));
+        let games = Arc::new(Mutex::new(Vec::<DetectedGame>::new()));
         let games_scanning = Arc::new(Mutex::new(true));
         let favorites = Arc::new(Mutex::new(load_favorites()));
         let exe_overrides = Arc::new(Mutex::new(load_exe_overrides()));
+        let profile = ProfileService::load();
+        if profile.snapshot().account_created {
+            speake.set_display_name(&profile.snapshot().display_name);
+        }
+
+        // Background playtime tracker: checks running game processes every 15s
+        let pt_profile = profile.clone_arc();
+        let pt_games = Arc::clone(&games);
+        let pt_overrides = Arc::clone(&exe_overrides);
+        let _ = std::thread::Builder::new()
+            .name("gg-opt-playtime-watch".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                let overrides_map = pt_overrides
+                    .lock()
+                    .map(|m| m.clone())
+                    .unwrap_or_default();
+                let mut known: Vec<(String, String, String, String)> = pt_games
+                    .lock()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|g| {
+                                let exe = overrides_map
+                                    .get(&g.id)
+                                    .and_then(|p| std::path::Path::new(p).file_name())
+                                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                                    .or_else(|| g.exe_name.as_ref().map(|n| n.to_ascii_lowercase()))?;
+                                Some((g.id.clone(), g.title.clone(), g.platform.label().to_string(), exe))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // Also include previously played Green Games exes saved in profile
+                if let Ok(p) = pt_profile.lock() {
+                    for gp in p.playtime.values() {
+                        if !gp.exe_name.is_empty() && !known.iter().any(|k| k.0 == gp.game_id) {
+                            known.push((
+                                gp.game_id.clone(),
+                                gp.title.clone(),
+                                gp.platform.clone(),
+                                gp.exe_name.to_ascii_lowercase(),
+                            ));
+                        }
+                    }
+                }
+                tick_running_games_playtime(&pt_profile, &known, 15);
+            });
 
         // Initial background game scan
         let bg_games = Arc::clone(&games);
@@ -107,6 +158,7 @@ impl AppState {
             games_scanning,
             favorites,
             exe_overrides,
+            profile,
             profile_progress: Arc::new(Mutex::new(ProfileProgress::default())),
         }
     }
@@ -383,6 +435,11 @@ struct GameDto {
     favorite: bool,
     has_exe: bool,
     can_delete: bool,
+    playtime_secs: u64,
+    playtime_label: String,
+    last_played_unix: u64,
+    ach_unlocked: usize,
+    ach_total: usize,
 }
 
 #[derive(Serialize)]
@@ -423,6 +480,7 @@ fn get_games(state: State<'_, AppState>) -> GamesListDto {
         }
     }
 
+    let ach_summary = state.green_games.achievements_summary();
     let games = list
         .into_iter()
         .map(|g| {
@@ -455,6 +513,15 @@ fn get_games(state: State<'_, AppState>) -> GamesListDto {
                     && (g.launch_uri.contains("://")
                         || std::path::Path::new(&g.launch_uri).is_file()));
             let can_delete = is_safe_deletable_game_dir(std::path::Path::new(&g.install_dir));
+            let (playtime_secs, last_played_unix) = state.profile.playtime_for(&g.id);
+            let playtime_label = format_playtime(playtime_secs);
+            let green_key = g.id.strip_prefix("green:").unwrap_or(&g.id);
+            let slug_title = gg_opt_greengames::slugify_id(&g.title);
+            let (ach_unlocked, ach_total) = ach_summary
+                .get(green_key)
+                .or_else(|| ach_summary.get(&slug_title))
+                .copied()
+                .unwrap_or((0, 0));
             GameDto {
                 favorite: favs.contains(&g.id),
                 size_label: format_game_size(g.size_bytes),
@@ -468,6 +535,11 @@ fn get_games(state: State<'_, AppState>) -> GamesListDto {
                 size_bytes: g.size_bytes,
                 has_exe,
                 can_delete,
+                playtime_secs,
+                playtime_label,
+                last_played_unix,
+                ach_unlocked,
+                ach_total,
             }
         })
         .collect();
@@ -570,6 +642,17 @@ fn launch_game_boost(state: State<'_, AppState>, game_id: String) -> Result<Stri
     }
 
     launch_game(&target).map_err(|e| e.to_string())?;
+    let plat_lbl = if target.id.starts_with("green:") {
+        "Green Games"
+    } else {
+        target.platform.label()
+    };
+    state.profile.record_launch(
+        &target.id,
+        &target.title,
+        plat_lbl,
+        target.exe_name.as_deref(),
+    );
     let _ = purge_memory_list(MemoryCleanCommand::PurgeStandbyList);
     let _ = set_timer_resolution(5000, true);
     state
@@ -1532,7 +1615,124 @@ fn green_cancel_download_cmd(
 
 #[tauri::command]
 fn green_launch_cmd(state: State<'_, AppState>, game_id: String) -> Result<(), String> {
-    state.green_games.launch_installed(&game_id)
+    let snap = state.green_games.snapshot();
+    let title = snap
+        .games
+        .iter()
+        .find(|g| g.id == game_id)
+        .map(|g| g.title.clone())
+        .unwrap_or_else(|| game_id.clone());
+    let exe_name = snap
+        .installed
+        .get(&game_id)
+        .and_then(|i| i.exe_path.as_deref())
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    state.green_games.launch_installed(&game_id)?;
+    state.profile.record_launch(
+        &format!("green:{game_id}"),
+        &title,
+        "Green Games",
+        exe_name.as_deref(),
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// User Profile & Playtime Commands (v8.4.0)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn profile_get_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    let prof = state.profile.snapshot();
+    let sp = state.speake.snapshot();
+    let ach_summary = state.green_games.achievements_summary();
+
+    let mut ach_unlocked_total = 0usize;
+    let mut ach_total_all = 0usize;
+    for &(u, t) in ach_summary.values() {
+        ach_unlocked_total += u;
+        ach_total_all += t;
+    }
+
+    let mut played: Vec<_> = prof.playtime.values().cloned().collect();
+    played.sort_by(|a, b| {
+        b.last_played_unix
+            .cmp(&a.last_played_unix)
+            .then_with(|| b.playtime_secs.cmp(&a.playtime_secs))
+    });
+    let total_playtime_secs: u64 = played.iter().map(|p| p.playtime_secs).sum();
+    let games_played_count = played.len();
+    let library_count = state.games.lock().map(|g| g.len()).unwrap_or(0)
+        + state.green_games.snapshot().installed.len();
+    let (level, xp_in_level, xp_needed) =
+        compute_gamer_level(total_playtime_secs, ach_unlocked_total);
+
+    let recent_games: Vec<serde_json::Value> = played
+        .into_iter()
+        .take(12)
+        .map(|gp| {
+            let green_key = gp.game_id.strip_prefix("green:").unwrap_or(&gp.game_id);
+            let slug_title = gg_opt_greengames::slugify_id(&gp.title);
+            let (au, at) = ach_summary
+                .get(green_key)
+                .or_else(|| ach_summary.get(&slug_title))
+                .copied()
+                .unwrap_or((0, 0));
+            serde_json::json!({
+                "game_id": gp.game_id,
+                "title": gp.title,
+                "platform": gp.platform,
+                "playtime_secs": gp.playtime_secs,
+                "playtime_label": format_playtime(gp.playtime_secs),
+                "last_played_unix": gp.last_played_unix,
+                "sessions": gp.sessions,
+                "ach_unlocked": au,
+                "ach_total": at,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "account_created": prof.account_created,
+        "display_name": prof.display_name,
+        "handle": prof.handle,
+        "user_tag": sp.user_tag,
+        "bio": prof.bio,
+        "avatar_data_url": prof.avatar_data_url,
+        "banner_theme": prof.banner_theme,
+        "created_unix": prof.created_unix,
+        "level": level,
+        "xp_in_level": xp_in_level,
+        "xp_needed": xp_needed,
+        "total_playtime_secs": total_playtime_secs,
+        "total_playtime_label": if total_playtime_secs > 0 { format_playtime(total_playtime_secs) } else { "0h".to_string() },
+        "games_played_count": games_played_count,
+        "library_count": library_count,
+        "ach_unlocked_total": ach_unlocked_total,
+        "ach_total_all": ach_total_all,
+        "recent_games": recent_games,
+    })
+}
+
+#[tauri::command]
+fn profile_save_cmd(
+    state: State<'_, AppState>,
+    display_name: String,
+    handle: String,
+    bio: String,
+    avatar_data_url: Option<String>,
+    banner_theme: String,
+) -> Result<serde_json::Value, String> {
+    let updated = state.profile.update_profile(
+        &display_name,
+        &handle,
+        &bio,
+        avatar_data_url.as_deref(),
+        &banner_theme,
+    )?;
+    state.speake.set_display_name(&updated.display_name);
+    Ok(profile_get_cmd(state))
 }
 
 #[tauri::command]
@@ -1725,6 +1925,8 @@ pub fn run_tauri_app() -> Result<(), String> {
             green_get_achievements_cmd,
             green_sync_achievements_cmd,
             green_poll_achievement_toasts_cmd,
+            profile_get_cmd,
+            profile_save_cmd,
         ])
         .run(tauri::generate_context!())
         .map_err(|e| e.to_string())
