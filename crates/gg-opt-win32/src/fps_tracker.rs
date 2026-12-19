@@ -458,6 +458,7 @@ pub struct FpsTrackerService {
     snapshot: Arc<Mutex<FpsSnapshot>>,
     stop_flag: Arc<AtomicBool>,
     target_pid: Arc<std::sync::atomic::AtomicU32>,
+    active_consumer: Arc<AtomicBool>,
     #[cfg(windows)]
     trace_handle: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -532,6 +533,7 @@ impl FpsTrackerService {
         let snapshot = Arc::new(Mutex::new(FpsSnapshot::default()));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let target_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let active_consumer = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let trace_handle = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
 
@@ -566,19 +568,25 @@ impl FpsTrackerService {
         let snap_bg = Arc::clone(&snapshot);
         let stop_bg = Arc::clone(&stop_flag);
         let pid_bg = Arc::clone(&target_pid);
+        let active_bg = Arc::clone(&active_consumer);
         let etw_pub = Arc::clone(&etw_state);
 
         std::thread::spawn(move || {
-            run_fps_loop(snap_bg, stop_bg, pid_bg, etw_pub);
+            run_fps_loop(snap_bg, stop_bg, pid_bg, active_bg, etw_pub);
         });
 
         Self {
             snapshot,
             stop_flag,
             target_pid,
+            active_consumer,
             #[cfg(windows)]
             trace_handle,
         }
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.active_consumer.store(active, Ordering::Relaxed);
     }
 
     pub fn set_target_pid(&self, pid: u32) {
@@ -653,11 +661,10 @@ fn flush_etw_session(sess_handle: u64) {
             ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_FLUSH, EVENT_TRACE_PROPERTIES,
             WNODE_FLAG_TRACED_GUID,
         };
-        let prop_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 512;
-        let words = prop_size.div_ceil(std::mem::size_of::<u64>());
-        let mut buf = vec![0u64; words];
+        let mut buf = [0u64; 128];
+        let buf_bytes = buf.len() * std::mem::size_of::<u64>();
         let props = &mut *(buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
-        props.Wnode.BufferSize = (words * std::mem::size_of::<u64>()) as u32;
+        props.Wnode.BufferSize = buf_bytes as u32;
         props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         props.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
         let _ = ControlTraceW(
@@ -720,7 +727,7 @@ fn run_dxgi_etw_consumer(
 
         let qpc = rec.EventHeader.TimeStamp;
         let now = Instant::now();
-        if let Ok(mut g) = state.inner.lock() {
+        if let Ok(mut g) = state.inner.try_lock() {
             if g.active_pid != target_pid {
                 g.active_pid = target_pid;
                 g.dxgi.reset();
@@ -856,6 +863,7 @@ fn run_fps_loop(
     snap_bg: Arc<Mutex<FpsSnapshot>>,
     stop_bg: Arc<AtomicBool>,
     target_pid: Arc<std::sync::atomic::AtomicU32>,
+    active_consumer: Arc<AtomicBool>,
     etw_state: Arc<EtwState>,
 ) {
     #[cfg(windows)]
@@ -895,6 +903,12 @@ fn run_fps_loop(
 
         while !stop_bg.load(Ordering::Relaxed) {
             let pid = target_pid.load(Ordering::Relaxed);
+            let consumer_on = active_consumer.load(Ordering::Relaxed);
+            if pid == 0 && !consumer_on {
+                etw_state.target_pid.store(0, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
             etw_state.target_pid.store(pid, Ordering::Relaxed);
             if pid != prev_pid {
                 prev_pid = pid;
@@ -910,8 +924,8 @@ fn run_fps_loop(
 
             let etw_active = etw_state.etw_active.load(Ordering::Relaxed);
 
-            // Active 50ms ETW buffer flush cuts kernel trace lag from ~1000ms down to ~50ms
-            if pid != 0 && etw_active && last_flush.elapsed() >= Duration::from_millis(50) {
+            // Calm 250ms ETW buffer flush cuts kernel trace lag without causing micro-stutters
+            if pid != 0 && etw_active && last_flush.elapsed() >= Duration::from_millis(250) {
                 last_flush = Instant::now();
                 let sh = etw_state.sess_handle.load(Ordering::Relaxed);
                 if sh != 0 {
@@ -1100,7 +1114,7 @@ fn run_fps_loop(
                 }
             }
 
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_millis(80));
         }
 
         if !h_dwm.is_null() {

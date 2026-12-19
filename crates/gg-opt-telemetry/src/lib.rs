@@ -130,6 +130,7 @@ pub struct DaemonControls {
     pub active_gpu_idx: AtomicU32,
     pub auto_game_oc_enabled: AtomicBool,
     pub stock_restore_needed: AtomicBool,
+    pub ui_or_overlay_active: AtomicBool,
     pub stop_flag: AtomicBool,
     watchlist: Mutex<Vec<String>>,
     gpu_fan_curve: Mutex<FanCurveConfig>,
@@ -148,6 +149,7 @@ impl Default for DaemonControls {
             active_gpu_idx: AtomicU32::new(0),
             auto_game_oc_enabled: AtomicBool::new(false),
             stock_restore_needed: AtomicBool::new(false),
+            ui_or_overlay_active: AtomicBool::new(true),
             stop_flag: AtomicBool::new(false),
             watchlist: Mutex::new(GgOptConfig::default().game_watchlist),
             gpu_fan_curve: Mutex::new(FanCurveConfig::default()),
@@ -258,7 +260,20 @@ impl TelemetryService {
             let _ = sample_cpu_usage(&mut prev_idle, &mut prev_kernel, &mut prev_user);
             std::thread::sleep(Duration::from_millis(150));
 
+            let mut tick_idx: u64 = 0;
             while !ctrl_bg.stop_flag.load(Ordering::Relaxed) {
+                tick_idx = tick_idx.wrapping_add(1);
+                let ui_active = ctrl_bg.ui_or_overlay_active.load(Ordering::Relaxed);
+                let boost_on = ctrl_bg.game_boost_enabled.load(Ordering::Relaxed);
+                let pb_on = ctrl_bg.probalance_enabled.load(Ordering::Relaxed);
+                let islc_on = ctrl_bg.islc_enabled.load(Ordering::Relaxed);
+                let fan_on = ctrl_bg.gpu_fan_daemon_enabled.load(Ordering::Relaxed);
+
+                if !ui_active && !boost_on && !pb_on && !islc_on && !fan_on {
+                    std::thread::sleep(Duration::from_millis(2000));
+                    continue;
+                }
+
                 let cpu_pct = sample_cpu_usage(&mut prev_idle, &mut prev_kernel, &mut prev_user);
                 let mem = get_memory_status();
                 let ram_total_gb = mem.total_phys_bytes as f32 / (1024.0 * 1024.0 * 1024.0);
@@ -267,30 +282,38 @@ impl TelemetryService {
                 let ram_used_gb = (mem.total_phys_bytes.saturating_sub(mem.avail_phys_bytes)) as f32
                     / (1024.0 * 1024.0 * 1024.0);
 
-                let processes = list_processes();
-                let proc_count = processes.len();
+                let need_procs = boost_on || (pb_on && cpu_pct > 75.0) || (ui_active && tick_idx % 3 == 1);
+                let processes = if need_procs { list_processes() } else { Vec::new() };
+                let proc_count = if need_procs {
+                    processes.len()
+                } else {
+                    snap_bg.lock().map(|g| g.process_count).unwrap_or(0)
+                };
 
-                let watchlist = ctrl_bg.get_watchlist();
-                let detected_game = processes.iter().find_map(|p| {
-                    let low = p.name.to_lowercase();
-                    if watchlist.iter().any(|w| {
-                        let trimmed = w.trim();
-                        !trimmed.is_empty() && trimmed.to_lowercase() == low
-                    }) {
-                        Some(p.name.clone())
-                    } else {
-                        None
-                    }
-                });
+                let detected_game = if boost_on && !processes.is_empty() {
+                    let watchlist = ctrl_bg.get_watchlist();
+                    processes.iter().find_map(|p| {
+                        if watchlist.iter().any(|w| {
+                            let trimmed = w.trim();
+                            !trimmed.is_empty() && p.name.eq_ignore_ascii_case(trimmed)
+                        }) {
+                            Some(p.name.clone())
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
 
                 // Auto-Game Boost + Auto-Game OC lifecycle
                 let gpu_idx = ctrl_bg.active_gpu_idx.load(Ordering::Relaxed);
                 let mut boost_inc = 0u64;
-                if ctrl_bg.game_boost_enabled.load(Ordering::Relaxed) {
+                if boost_on {
                     if let Some(ref game_name) = detected_game {
                         if prev_boost_game.is_none() {
                             let _ = purge_memory_list(MemoryCleanCommand::PurgeStandbyList);
-                            let _ = restrain_noisy_updaters();
+                            let _ = restrain_noisy_updaters(&processes);
                             let _ = set_timer_resolution(5000, true);
                             game_timer_active = true;
                             boost_inc = 1;
@@ -364,8 +387,12 @@ impl TelemetryService {
                     prev_boost_game = None;
                 }
 
-                // Live GPU Telemetry & Dynamic Fan Curve Daemon
-                let gpu_snap = gpu_bg.poll_telemetry(gpu_idx);
+                // Live GPU Telemetry & Dynamic Fan Curve Daemon (skip when UI/overlay hidden and fan daemon off)
+                let gpu_snap = if ui_active || fan_on {
+                    gpu_bg.poll_telemetry(gpu_idx)
+                } else {
+                    None
+                };
                 if ctrl_bg.gpu_fan_daemon_enabled.load(Ordering::Relaxed) {
                     if let Some(ref g) = gpu_snap {
                         let curve = ctrl_bg.get_gpu_fan_curve();
@@ -437,8 +464,8 @@ impl TelemetryService {
                 }
 
                 let mut pb_inc = 0u64;
-                if ctrl_bg.probalance_enabled.load(Ordering::Relaxed) && cpu_pct > 75.0 {
-                    pb_inc = restrain_noisy_updaters();
+                if pb_on && cpu_pct > 75.0 {
+                    pb_inc = restrain_noisy_updaters(&processes);
                 }
 
                 if let Ok(mut guard) = snap_bg.lock() {
@@ -508,7 +535,7 @@ impl Drop for TelemetryService {
     }
 }
 
-fn restrain_noisy_updaters() -> u64 {
+fn restrain_noisy_updaters(processes: &[gg_opt_win32::process::ProcessEntry]) -> u64 {
     let targets = [
         "tiworker.exe",
         "trustedinstaller.exe",
@@ -517,9 +544,8 @@ fn restrain_noisy_updaters() -> u64 {
         "onedrive.exe",
     ];
     let mut count = 0;
-    for p in list_processes() {
-        let low = p.name.to_lowercase();
-        if targets.iter().any(|t| low == *t)
+    for p in processes {
+        if targets.iter().any(|t| p.name.eq_ignore_ascii_case(t))
             && set_process_priority(p.pid, ProcessPriority::BelowNormal).is_ok()
         {
             count += 1;

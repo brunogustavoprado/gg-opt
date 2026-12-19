@@ -32,7 +32,7 @@ pub fn list_processes() -> Vec<ProcessEntry> {
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(256);
         if Process32FirstW(snap, &mut entry) != 0 {
             loop {
                 out.push(ProcessEntry {
@@ -267,7 +267,7 @@ pub fn list_processes_detailed() -> Vec<DetailedProcess> {
         let get_mem_info = resolve_k32_get_process_memory_info();
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(256);
 
         if Process32FirstW(snap, &mut entry) != 0 {
             loop {
@@ -425,6 +425,16 @@ pub fn launch_explorer() -> Result<()> {
     #[cfg(not(windows))]
     {
         Ok(())
+    }
+}
+
+/// Hint Windows to trim idle pages from the current process working set (e.g. when hiding to tray).
+pub fn trim_current_process_working_set() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
     }
 }
 

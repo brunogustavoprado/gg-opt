@@ -119,18 +119,16 @@ impl ShieldService {
                     None
                 });
             let cfg_loop = Arc::clone(&config);
-            std::thread::spawn(move || {
-                realtime::start_realtime_loop(
-                    cfg_loop,
-                    alerts_w,
-                    wa_w,
-                    hp_w,
-                    hpath_w,
-                    stop_w,
-                    wake_w,
-                    on_finding,
-                );
-            });
+            realtime::start_realtime_loop(
+                cfg_loop,
+                alerts_w,
+                wa_w,
+                hp_w,
+                hpath_w,
+                stop_w,
+                wake_w,
+                on_finding,
+            );
         }
 
         Self {

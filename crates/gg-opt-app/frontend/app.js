@@ -187,13 +187,21 @@
     });
   }
 
-  function compressImageFile(file) {
+  function setBoundedCache(map, key, value, maxSize = 64) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    if (map.size > maxSize) {
+      const oldest = map.keys().next().value;
+      map.delete(oldest);
+    }
+  }
+
+  function compressImageFile(file, maxDim = 1280) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
         try {
-          const maxDim = 1280;
           let w = img.naturalWidth || img.width;
           let h = img.naturalHeight || img.height;
           if (w > maxDim || h > maxDim) {
@@ -375,7 +383,7 @@
         </linearGradient>
       </defs>
       <path d="${areaD}" fill="url(#ggWaveFill)"/>
-      <path d="${d}" fill="none" stroke="#2dd4a0" stroke-width="2" stroke-linecap="round" filter="drop-shadow(0 0 5px rgba(45,212,160,0.65))"/>
+      <path d="${d}" fill="none" stroke="#2dd4a0" stroke-width="2" stroke-linecap="round"/>
     </svg>`;
   }
 
@@ -423,12 +431,23 @@
       const avInit = document.getElementById("tb-avatar-init");
       if (avName) avName.textContent = profName;
       if (avInit) {
-        if (state.profile?.avatar_data_url) {
-          avInit.innerHTML = `<img src="${state.profile.avatar_data_url}" alt="" />`;
-        } else {
-          avInit.textContent = (profName[0] || "G").toUpperCase();
+        const avUrl = state.profile?.avatar_data_url || "";
+        const avKey = avUrl ? `img:${avUrl.length}:${avUrl.slice(-24)}` : `txt:${(profName[0] || "G").toUpperCase()}`;
+        if (avInit.dataset.avKey !== avKey) {
+          avInit.dataset.avKey = avKey;
+          if (avUrl) {
+            avInit.innerHTML = `<img src="${avUrl}" alt="" />`;
+          } else {
+            avInit.textContent = (profName[0] || "G").toUpperCase();
+          }
         }
       }
+    }
+    const ovBtn = document.getElementById("btn-toggle-overlay");
+    if (ovBtn && typeof ov.overlay_enabled === "boolean") {
+      ovBtn.classList.toggle("active", ov.overlay_enabled);
+      const sp = ovBtn.querySelector("span");
+      if (sp) sp.textContent = ov.overlay_enabled ? "Overlay FPS: ON (Alt+F9)" : "Overlay FPS: OFF (Alt+F9)";
     }
     const notifDot = document.getElementById("notif-dot");
     if (notifDot) {
@@ -787,11 +806,13 @@
           if (resolveHomeItemCover(it)) return;
           let uri = null;
           if (it.greenId) {
+            if (state.greenCoverCache.has(it.greenId)) return;
             uri = await invoke("green_get_cover_cmd", { gameId: it.greenId, title: it.title, coverUrl: it.coverUrl || "" });
-            if (uri) state.greenCoverCache.set(it.greenId, uri);
+            setBoundedCache(state.greenCoverCache, it.greenId, uri || null, 64);
           } else {
+            if (state.coverCache.has(it.id)) return;
             uri = await invoke("get_game_cover", { gameId: it.id, title: it.title, coverPath: it.coverPath || null });
-            if (uri) state.coverCache.set(it.id, uri);
+            setBoundedCache(state.coverCache, it.id, uri || null, 64);
           }
           if (uri) {
             if (hero && hero.id === it.id) {
@@ -840,6 +861,7 @@
           </div>
 
           <div class="hero-corner-actions">
+            <button class="glass-btn ${ov.overlay_enabled ? "active" : ""}" id="btn-toggle-overlay" title="Ativar/Desativar Overlay de FPS nativo em jogos (funciona em segundo plano · Atalho: Alt+F9)">${SVG.cpu}<span>${ov.overlay_enabled ? "Overlay FPS: ON (Alt+F9)" : "Overlay FPS: OFF (Alt+F9)"}</span></button>
             <button class="glass-btn" id="btn-rescan-games" title="Reescanear jogos instalados">${SVG.refresh}<span>${state.gamesScanning ? "Escaneando..." : "Reescanear"}</span></button>
             <button class="glass-btn" id="btn-add-game" title="Adicionar jogo manualmente (.exe)">${SVG.plus}<span>Adicionar .exe</span></button>
           </div>
@@ -881,7 +903,7 @@
                 return `
                   <article class="game-card" data-gid="${esc(g.id)}">
                     <div class="game-poster-wrap">
-                      ${cached ? `<img class="game-poster-img" src="${cached}" alt="${esc(g.title)}" />` : `
+                      ${cached ? `<img class="game-poster-img" src="${cached}" alt="${esc(g.title)}" loading="lazy" decoding="async" />` : `
                         <div class="game-poster-fallback" data-cover-slot="${esc(g.id)}">
                           <div class="game-poster-monogram">${esc(initialsOf(g.title))}</div>
                         </div>
@@ -911,13 +933,27 @@
     `;
 
     // Bindings
+    const ovToggleBtn = document.getElementById("btn-toggle-overlay");
+    if (ovToggleBtn) {
+      ovToggleBtn.onclick = async () => {
+        const next = await invoke("toggle_overlay_cmd");
+        if (state.overview) state.overview.overlay_enabled = Boolean(next);
+        patchLiveTelemetry();
+        toast(next ? "Overlay FPS ativado (funciona em segundo plano · Alt+F9)." : "Overlay FPS desativado.");
+      };
+    }
+
     const searchEl = document.getElementById("gaming-search-input");
     if (searchEl) {
+      let gSearchT = null;
       searchEl.oninput = (e) => {
         state.gameSearch = e.target.value;
-        renderWorkspace();
-        const next = document.getElementById("gaming-search-input");
-        if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+        clearTimeout(gSearchT);
+        gSearchT = setTimeout(() => {
+          renderWorkspace();
+          const next = document.getElementById("gaming-search-input");
+          if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+        }, 180);
       };
     }
 
@@ -1100,22 +1136,30 @@
       };
     });
 
-    // Lazy load covers for visible gaming cards
-    filtered.forEach(async (g) => {
-      if (state.coverCache.has(g.id)) return;
-      const uri = await invoke("get_game_cover", {
-        gameId: g.id,
-        title: g.title,
-        coverPath: g.cover_path || null,
-      });
-      if (uri) {
-        state.coverCache.set(g.id, uri);
-        const slot = ws.querySelector(`[data-cover-slot="${CSS.escape(g.id)}"]`);
-        if (slot) {
-          slot.outerHTML = `<img class="game-poster-img" src="${uri}" alt="${esc(g.title)}" />`;
+    // Lazy load covers for visible gaming cards with bounded concurrency (max 4 IPCs) & negative cache
+    const coverQueue = filtered.filter((g) => !state.coverCache.has(g.id));
+    const loadToken = (state._gamingCoverToken = (state._gamingCoverToken || 0) + 1);
+    let qIdx = 0;
+    async function coverWorker() {
+      while (qIdx < coverQueue.length && state._gamingCoverToken === loadToken) {
+        const g = coverQueue[qIdx++];
+        if (state.coverCache.has(g.id)) continue;
+        const uri = await invoke("get_game_cover", {
+          gameId: g.id,
+          title: g.title,
+          coverPath: g.cover_path || null,
+        });
+        setBoundedCache(state.coverCache, g.id, uri || null, 64);
+        if (uri && state._gamingCoverToken === loadToken) {
+          const slot = ws.querySelector(`[data-cover-slot="${CSS.escape(g.id)}"]`);
+          if (slot) {
+            slot.outerHTML = `<img class="game-poster-img" src="${uri}" alt="${esc(g.title)}" loading="lazy" decoding="async" />`;
+          }
         }
       }
-    });
+    }
+    const workers = Math.min(4, coverQueue.length);
+    for (let w = 0; w < workers; w++) coverWorker();
   }
 
   // ============================================================================
@@ -2423,12 +2467,12 @@
         targets.slice(0, 14).forEach(async (g) => {
           if (state.greenCoverCache.has(g.id)) return;
           const uri = await invoke("green_get_cover_cmd", { gameId: g.id, title: g.title, coverUrl: g.cover_url || "" });
+          setBoundedCache(state.greenCoverCache, g.id, uri || null, 64);
           if (uri) {
-            state.greenCoverCache.set(g.id, uri);
             const slot = ws.querySelector(`[data-gcover-slot="${CSS.escape(g.id)}"]`);
-            if (slot) slot.outerHTML = `<img class="game-poster-img" src="${uri}" alt="${esc(g.title)}" />`;
+            if (slot) slot.outerHTML = `<img class="game-poster-img" src="${uri}" alt="${esc(g.title)}" loading="lazy" decoding="async" />`;
             const hSlot = ws.querySelector(`[data-gcover-hero="${CSS.escape(g.id)}"]`);
-            if (hSlot) hSlot.innerHTML = `<img src="${uri}" alt="${esc(g.title)}" />`;
+            if (hSlot) hSlot.innerHTML = `<img src="${uri}" alt="${esc(g.title)}" decoding="async" />`;
           }
         });
       }, 30);
@@ -2908,7 +2952,7 @@
           const f = e.target.files && e.target.files[0];
           if (!f) return;
           try {
-            const { mime, dataB64 } = await compressImageFile(f);
+            const { mime, dataB64 } = await compressImageFile(f, 256);
             draftAvatar = `data:${mime};base64,${dataB64}`;
             draw();
           } catch (err) { toast(String(err), true); }
@@ -3210,6 +3254,10 @@
   }
 
   async function switchTab(tab) {
+    if (state.activeTab === "speake" && tab !== "speake") {
+      if (typeof cancelVoiceRecording === "function") cancelVoiceRecording();
+      if (typeof stopActiveVoicePlayback === "function") stopActiveVoicePlayback();
+    }
     state.activeTab = tab;
     document.querySelectorAll(".ps-nav-item").forEach((x) => {
       x.classList.toggle("active", x.dataset.tab === tab);
@@ -3224,9 +3272,16 @@
     renderWorkspace();
   }
 
+  let _overviewInFlight = false;
   async function refreshOverview() {
-    const ov = await invoke("get_system_overview");
-    if (ov) { state.overview = ov; patchLiveTelemetry(); }
+    if (document.hidden || _overviewInFlight) return;
+    _overviewInFlight = true;
+    try {
+      const ov = await invoke("get_system_overview");
+      if (ov) { state.overview = ov; patchLiveTelemetry(); }
+    } finally {
+      _overviewInFlight = false;
+    }
   }
 
   async function loadGames() {
@@ -3265,6 +3320,21 @@
   async function refreshSpeake() { const s = await invoke("speake_snapshot_cmd"); if (s) state.speake = s; }
   async function refreshShield() { const s = await invoke("shield_snapshot_cmd"); if (s) state.shield = s; }
   async function refreshGreen() { const s = await invoke("green_snapshot_cmd"); if (s) state.green = s; }
+  async function refreshGreenStatus() {
+    const st = await invoke("green_status_cmd");
+    if (!st) return;
+    if (!state.green || !Array.isArray(state.green.games) || state.green.catalog_version !== st.catalog_version) {
+      await refreshGreen();
+      return;
+    }
+    state.green.catalog_version = st.catalog_version;
+    state.green.installed = st.installed;
+    state.green.downloads = st.downloads;
+    state.green.download_dir = st.download_dir;
+    state.green.last_sync_status = st.last_sync_status;
+    state.green.syncing = st.syncing;
+    state.green.achievements_summary = st.achievements_summary;
+  }
   async function refreshGreenAchievements(gameId, title) {
     if (!gameId) return;
     const snap = await invoke("green_get_achievements_cmd", { gameId, title: title || "" });
@@ -3278,13 +3348,15 @@
 
   const globalSearch = document.getElementById("global-search-input");
   if (globalSearch) {
+    let gsTimer = null;
     globalSearch.oninput = (e) => {
       const val = e.target.value;
       state.homeSearch = val;
       state.greenSearch = val;
       state.gameSearch = val;
       if (["home", "greengames", "gaming"].includes(state.activeTab)) {
-        renderWorkspace();
+        clearTimeout(gsTimer);
+        gsTimer = setTimeout(() => renderWorkspace(), 180);
       }
     };
     globalSearch.onkeydown = (e) => {
@@ -3536,9 +3608,18 @@
     if (state.activeTab === "home") renderWorkspace();
     setTimeout(async () => { await Promise.all([loadGames(), refreshGreen()]); if (state.activeTab === "home") renderWorkspace(); }, 1800);
 
-    setInterval(refreshOverview, 800);
-    // Global live Steam-style Achievement Unlock Toast poller (works on any tab)
+    // Pause CSS animations & backend polling automatically when minimized/hidden in tray
+    document.addEventListener("visibilitychange", () => {
+      const visible = !document.hidden;
+      document.body.classList.toggle("app-hidden", !visible);
+      invoke("set_ui_visible_cmd", { visible });
+      if (visible) refreshOverview();
+    });
+
+    setInterval(refreshOverview, 1200);
+    // Global live Steam-style Achievement Unlock Toast poller (paused when hidden)
     setInterval(async () => {
+      if (document.hidden) return;
       const toasts = await invoke("green_poll_achievement_toasts_cmd");
       if (Array.isArray(toasts) && toasts.length > 0) {
         toasts.forEach((t) => {
@@ -3557,8 +3638,9 @@
           }
         }
       }
-    }, 2500);
+    }, 3500);
     setInterval(async () => {
+      if (document.hidden) return;
       if (
         state.activeTab === "speake" &&
         !state.speakeRec &&
@@ -3579,10 +3661,10 @@
         await refreshShield();
         renderWorkspace();
       } else if ((state.activeTab === "greengames" || state.activeTab === "home") && !document.activeElement?.matches("input,select")) {
-        const prevSig = `${state.green?.syncing}|${(state.green?.games || []).length}|${state.green?.last_sync_status || ""}`;
-        await refreshGreen();
+        const prevSig = `${state.green?.syncing}|${state.green?.catalog_version || 0}|${(state.green?.games || []).length}|${state.green?.last_sync_status || ""}`;
+        await refreshGreenStatus();
         patchGreenDownloadModalLive();
-        const nextSig = `${state.green?.syncing}|${(state.green?.games || []).length}|${state.green?.last_sync_status || ""}`;
+        const nextSig = `${state.green?.syncing}|${state.green?.catalog_version || 0}|${(state.green?.games || []).length}|${state.green?.last_sync_status || ""}`;
         if (state.activeTab === "home") {
           if (nextSig !== prevSig) renderWorkspace();
         } else if (state.greenSubtab === "achievements" && state.greenAchGameId && state.greenAch?.loading) {
@@ -3600,7 +3682,7 @@
           renderWorkspace();
         }
       } else if (state.greenDlModalGameId) {
-        await refreshGreen();
+        await refreshGreenStatus();
         patchGreenDownloadModalLive();
       }
     }, 1500);

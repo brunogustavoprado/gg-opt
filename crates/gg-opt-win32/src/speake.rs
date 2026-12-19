@@ -2400,6 +2400,14 @@ impl SpeakeService {
         Self { shared, stop_flag }
     }
 
+    /// Lightweight stats for system overview polling without cloning friends, chat history or audio devices.
+    pub fn overview_stats(&self) -> (Option<u32>, bool) {
+        let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let ping_ms = g.turn_latency_ms.or(g.supabase_latency_ms);
+        let in_call = !matches!(g.call_state, CallState::Idle);
+        (ping_ms, in_call)
+    }
+
     pub fn snapshot(&self) -> SpeakeSnapshot {
         let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         let remote_alive = g
@@ -3634,8 +3642,24 @@ fn run_supabase_loop(
             }
         }
 
-        // 3. Poll incoming messages & call signals (every 1.2s)
-        if last_poll.elapsed() >= Duration::from_millis(1200) {
+        // 3. Adaptive poll for incoming messages & call signals
+        let (poll_interval_ms, is_idle_loop) = shared
+            .lock()
+            .map(|g| {
+                let busy = !matches!(g.call_state, CallState::Idle)
+                    || g.meter_active
+                    || !g.outgoing_cloud.is_empty();
+                if busy {
+                    (1200u64, false)
+                } else if g.persist.friends.is_empty() && g.persist.friend_requests.is_empty() {
+                    (10000u64, true)
+                } else {
+                    (4500u64, true)
+                }
+            })
+            .unwrap_or((3000, true));
+
+        if last_poll.elapsed() >= Duration::from_millis(poll_interval_ms) {
             last_poll = Instant::now();
             let enc_tag = url_encode_component(&my_tag_lc);
 
@@ -4035,7 +4059,7 @@ fn run_supabase_loop(
             }
         }
 
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(if is_idle_loop { 250 } else { 80 }));
     }
 }
 
@@ -4167,9 +4191,32 @@ fn enqueue_decoded_remote_frame(shared: &Arc<Mutex<SpeakeShared>>, data: &[u8]) 
     };
     let sr = (sr_khz as u32 * 1000).clamp(8_000, 48_000);
     let cur_samples = decode_adpcm(cur_adpcm, count as usize);
-    let prev_samples = prev_adpcm
-        .map(|p| decode_adpcm(p, count as usize))
-        .filter(|s| !s.is_empty());
+
+    // Only decode FEC recovery frame if seq-1 is actually missing (cuts decode CPU in half on clean links)
+    let need_prev = if prev_adpcm.is_some() {
+        let prev_seq = seq.wrapping_sub(1);
+        shared
+            .lock()
+            .map(|g| {
+                matches!(g.call_state, CallState::Active { .. })
+                    && !g.playback_queue
+                        .iter()
+                        .any(|f| f.kind == PlaybackKind::Remote && f.seq == Some(prev_seq))
+                    && g.last_played_seq
+                        .map(|last| (prev_seq.wrapping_sub(last) as i32) > 0)
+                        .unwrap_or(true)
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let prev_samples = if need_prev {
+        prev_adpcm
+            .map(|p| decode_adpcm(p, count as usize))
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
 
     if let Ok(mut g) = shared.lock() {
         g.packets_recv = g.packets_recv.saturating_add(1);
@@ -4964,7 +5011,7 @@ fn run_turn_voice_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBo
             continue;
         }
         if !did_io {
-            std::thread::sleep(Duration::from_millis(if in_call { 2 } else { 8 }));
+            std::thread::sleep(Duration::from_millis(if in_call { 2 } else { 80 }));
         }
     }
 }
@@ -5076,7 +5123,7 @@ fn run_capture_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool>
                 g.local_speaking = false;
                 g.gate_open = false;
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(200));
             continue;
         }
 
@@ -5494,7 +5541,7 @@ fn run_playback_loop(shared: Arc<Mutex<SpeakeShared>>, stop_flag: Arc<AtomicBool
                 g.remote_speaking = false;
                 g.remote_level_db = -60.0;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(200));
             continue;
         }
         drain_started_at = None;

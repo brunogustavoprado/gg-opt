@@ -17,13 +17,15 @@ use gg_opt_win32::cleaner::{clean_junk_categories, scan_junk_categories};
 use gg_opt_win32::exterminator::{
     bad_process_catalog, block_process_ifeo, is_ifeo_blocked, unblock_process_ifeo,
 };
-use gg_opt_win32::fps_tracker::FpsTrackerService;
+use gg_opt_win32::fps_tracker::{foreground_any_app_pid, FpsTrackerService};
 use gg_opt_win32::game_scanner::{
     add_custom_game, format_game_size, launch_game, open_install_folder, scan_installed_games,
     DetectedGame,
 };
 use gg_opt_win32::gpu_tuner::{FanControlMode, GpuCapabilities, GpuOcProfile, GpuTunerEngine};
 use gg_opt_win32::memory_timer::{purge_memory_list, set_timer_resolution, MemoryCleanCommand};
+use gg_opt_win32::native_overlay::{NativeOverlayService, OverlayMetrics};
+use gg_opt_win32::process::trim_current_process_working_set;
 use gg_opt_win32::restore::create_restore_point;
 use gg_opt_win32::speake::{CallState, NoiseSuppressionLevel, SpeakeService};
 use gg_opt_win32::updater::{
@@ -33,7 +35,7 @@ use gg_opt_win32::updater::{
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
@@ -56,8 +58,10 @@ pub struct ProfileProgress {
 
 pub struct AppState {
     pub sys: SystemContext,
-    pub telemetry: TelemetryService,
-    pub fps_tracker: FpsTrackerService,
+    pub telemetry: Arc<TelemetryService>,
+    pub fps_tracker: Arc<FpsTrackerService>,
+    pub overlay: NativeOverlayService,
+    pub ui_visible: Arc<AtomicBool>,
     pub speake: SpeakeService,
     pub shield: ShieldService,
     pub green_games: GreenGamesService,
@@ -75,8 +79,61 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let sys = detect_system_context();
-        let telemetry = TelemetryService::start();
-        let fps_tracker = FpsTrackerService::start();
+        let telemetry = Arc::new(TelemetryService::start());
+        let fps_tracker = Arc::new(FpsTrackerService::start());
+        let ui_visible = Arc::new(AtomicBool::new(true));
+        fps_tracker.set_active(true);
+
+        // Native Win32 FPS Overlay: runs on its own OS thread, works even when main app is in tray
+        let ov_tel = Arc::clone(&telemetry);
+        let ov_fps = Arc::clone(&fps_tracker);
+        let ov_self_pid = std::process::id();
+        let ov_provider = Arc::new(move || {
+            // Auto-bind foreground app/game PID for accurate ETW FPS even when GG-OPT is in tray
+            if let Some((exe, pid)) = foreground_any_app_pid() {
+                let low = exe.to_ascii_lowercase();
+                let ignore = pid == ov_self_pid
+                    || low == "explorer.exe"
+                    || low == "searchhost.exe"
+                    || low == "shellexperiencehost.exe"
+                    || low == "startmenuexperiencehost.exe"
+                    || low == "applicationframehost.exe"
+                    || low == "dwm.exe";
+                if !ignore {
+                    ov_fps.set_target_pid(pid);
+                }
+            }
+            let f = ov_fps.latest();
+            let t = ov_tel.latest();
+            OverlayMetrics {
+                fps: f.fps.round().max(0.0) as u32,
+                fps_1pct: f.fps_1pct_low.round().max(0.0) as u32,
+                frametime_ms: f.frametime_ms,
+                gpu_pct: t.gpu.as_ref().map(|g| g.gpu_load_pct).unwrap_or(0),
+                gpu_temp_c: t.gpu.as_ref().map(|g| g.temp_c).unwrap_or(0),
+                cpu_pct: t.cpu_usage_pct.round().max(0.0) as u32,
+                ram_used_gb: t.ram_used_gb,
+            }
+        });
+
+        let tog_tel = Arc::clone(&telemetry);
+        let tog_fps = Arc::clone(&fps_tracker);
+        let tog_ui = Arc::clone(&ui_visible);
+        let overlay = NativeOverlayService::start(
+            ov_provider,
+            Some(Arc::new(move |ov_on: bool| {
+                let active = ov_on || tog_ui.load(Ordering::Relaxed);
+                tog_tel
+                    .controls
+                    .ui_or_overlay_active
+                    .store(active, Ordering::Relaxed);
+                tog_fps.set_active(active);
+                if !ov_on {
+                    tog_fps.set_target_pid(0);
+                }
+            })),
+        );
+
         let speake = SpeakeService::start(Box::new(|| {}));
         let shield = ShieldService::start(Box::new(|| {}));
         let green_games = GreenGamesService::start(Box::new(|| {}));
@@ -101,6 +158,7 @@ impl AppState {
             .name("gg-opt-playtime-watch".to_string())
             .spawn(move || {
                 let mut tick_count = 0u64;
+                let mut playtime_dirty = false;
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(15));
                     tick_count += 1;
@@ -135,12 +193,16 @@ impl AppState {
                             }
                         }
                     }
-                    tick_running_games_playtime(&pt_profile, &known, 15);
-                    if tick_count % 4 == 0 && pt_cloud.is_signed_in() {
+                    if tick_running_games_playtime(&pt_profile, &known, 15) {
+                        playtime_dirty = true;
+                    }
+                    if playtime_dirty && tick_count % 4 == 0 && pt_cloud.is_signed_in() {
                         if let Ok(p) = pt_profile.lock() {
                             let items: Vec<_> = p.playtime.values().cloned().collect();
                             drop(p);
-                            let _ = pt_cloud.push_playtime_batch(&items);
+                            if pt_cloud.push_playtime_batch(&items).is_ok() {
+                                playtime_dirty = false;
+                            }
                         }
                     }
                 }
@@ -197,6 +259,8 @@ impl AppState {
             sys,
             telemetry,
             fps_tracker,
+            overlay,
+            ui_visible,
             speake,
             shield,
             green_games,
@@ -314,14 +378,15 @@ struct SystemOverviewDto {
     speake_in_call: bool,
     games_count: usize,
     green_active_downloads: usize,
+    overlay_enabled: bool,
 }
 
 #[tauri::command]
 fn get_system_overview(state: State<'_, AppState>) -> SystemOverviewDto {
     let snap = state.telemetry.latest();
     let fps = state.fps_tracker.latest();
-    let speake = state.speake.snapshot();
-    let green = state.green_games.snapshot();
+    let (speake_latency_ms, speake_in_call) = state.speake.overview_stats();
+    let green_active = state.green_games.active_downloads_count();
     let games_count = state.games.lock().map(|g| g.len()).unwrap_or(0);
     let gpu_name = state
         .gpu_caps
@@ -329,16 +394,6 @@ fn get_system_overview(state: State<'_, AppState>) -> SystemOverviewDto {
         .map(|c| c.name.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| state.sys.gpu_vendor.label().to_string());
-    let green_active = green
-        .downloads
-        .values()
-        .filter(|d| {
-            matches!(
-                d.state,
-                DownloadState::Downloading | DownloadState::FetchingMetadata
-            )
-        })
-        .count();
 
     SystemOverviewDto {
         version: LOCAL_VERSION.to_string(),
@@ -369,11 +424,48 @@ fn get_system_overview(state: State<'_, AppState>) -> SystemOverviewDto {
             .controls
             .game_boost_enabled
             .load(Ordering::Relaxed),
-        speake_latency_ms: speake.turn_latency_ms.or(speake.supabase_latency_ms),
-        speake_in_call: !matches!(speake.call_state, CallState::Idle),
+        speake_latency_ms,
+        speake_in_call,
         games_count,
         green_active_downloads: green_active,
+        overlay_enabled: state.overlay.is_enabled(),
     }
+}
+
+#[tauri::command]
+fn toggle_overlay_cmd(state: State<'_, AppState>) -> bool {
+    state.overlay.toggle()
+}
+
+#[tauri::command]
+fn set_overlay_enabled_cmd(state: State<'_, AppState>, enabled: bool) -> bool {
+    state.overlay.set_enabled(enabled);
+    state.overlay.is_enabled()
+}
+
+fn sync_background_activity(state: &AppState, visible: bool) {
+    state.ui_visible.store(visible, Ordering::Relaxed);
+    let active = visible || state.overlay.is_enabled();
+    state
+        .telemetry
+        .controls
+        .ui_or_overlay_active
+        .store(active, Ordering::Relaxed);
+    state.fps_tracker.set_active(active);
+    if !visible {
+        let ui_flag = Arc::clone(&state.ui_visible);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            if !ui_flag.load(Ordering::Relaxed) {
+                trim_current_process_working_set();
+            }
+        });
+    }
+}
+
+#[tauri::command]
+fn set_ui_visible_cmd(state: State<'_, AppState>, visible: bool) {
+    sync_background_activity(&state, visible);
 }
 
 #[tauri::command]
@@ -454,7 +546,8 @@ fn open_external_url_cmd(url: String) {
 }
 
 #[tauri::command]
-fn window_hide_to_tray(app: AppHandle) {
+fn window_hide_to_tray(app: AppHandle, state: State<'_, AppState>) {
+    sync_background_activity(&state, false);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
@@ -1577,7 +1670,56 @@ fn green_snapshot_cmd(state: State<'_, AppState>) -> serde_json::Value {
         })
         .collect();
     serde_json::json!({
+        "catalog_version": state.green_games.catalog_version(),
         "games": s.games,
+        "installed": s.installed,
+        "downloads": downloads,
+        "download_dir": s.download_dir,
+        "last_sync_status": s.last_sync_status,
+        "syncing": s.syncing,
+        "achievements_summary": state.green_games.achievements_summary(),
+    })
+}
+
+/// Lightweight status polling command that omits the full `games` array.
+#[tauri::command]
+fn green_status_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    let s = state.green_games.status_snapshot();
+    let downloads: HashMap<String, serde_json::Value> = s
+        .downloads
+        .into_iter()
+        .map(|(k, d)| {
+            let (st_key, err) = match d.state {
+                DownloadState::Idle => ("idle", None),
+                DownloadState::FetchingMetadata => ("fetching", None),
+                DownloadState::Downloading => ("downloading", None),
+                DownloadState::Paused => ("paused", None),
+                DownloadState::Completed => ("completed", None),
+                DownloadState::Error(e) => ("error", Some(e)),
+            };
+            (
+                k,
+                serde_json::json!({
+                    "game_id": d.game_id,
+                    "title": d.title,
+                    "state": st_key,
+                    "error": err,
+                    "progress_bytes": d.progress_bytes,
+                    "total_bytes": d.total_bytes,
+                    "progress_pct": d.progress_pct,
+                    "download_speed_bps": d.download_speed_bps,
+                    "upload_speed_bps": d.upload_speed_bps,
+                    "peers_live": d.peers_live,
+                    "peers_seen": d.peers_seen,
+                    "eta_secs": d.eta_secs,
+                    "output_dir": d.output_dir,
+                }),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "catalog_version": s.catalog_version,
+        "games_count": s.games_count,
         "installed": s.installed,
         "downloads": downloads,
         "download_dir": s.download_dir,
@@ -1702,7 +1844,7 @@ fn profile_get_cmd(state: State<'_, AppState>) -> serde_json::Value {
     let total_playtime_secs: u64 = played.iter().map(|p| p.playtime_secs).sum();
     let games_played_count = played.len();
     let library_count = state.games.lock().map(|g| g.len()).unwrap_or(0)
-        + state.green_games.snapshot().installed.len();
+        + state.green_games.installed_count();
     let (level, xp_in_level, xp_needed) =
         compute_gamer_level(total_playtime_secs, ach_unlocked_total);
 
@@ -1970,8 +2112,15 @@ pub fn run_tauri_app() -> Result<(), String> {
                     let _ = win.set_icon(icon.clone());
                 }
                 let show_i = MenuItem::with_id(app, "show", "Abrir GG-OPT", true, None::<&str>)?;
+                let overlay_i = MenuItem::with_id(
+                    app,
+                    "toggle_overlay",
+                    "Overlay FPS (Alt+F9)",
+                    true,
+                    None::<&str>,
+                )?;
                 let quit_i = MenuItem::with_id(app, "quit", "Sair do GG-OPT", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+                let menu = Menu::with_items(app, &[&show_i, &overlay_i, &quit_i])?;
                 let _tray = TrayIconBuilder::new()
                     .icon(icon)
                     .tooltip("GG-OPT — Performance & Gaming Suite")
@@ -1979,11 +2128,17 @@ pub fn run_tauri_app() -> Result<(), String> {
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => {
+                            let st: State<'_, AppState> = app.state();
+                            sync_background_activity(&st, true);
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
                                 let _ = w.unminimize();
                                 let _ = w.set_focus();
                             }
+                        }
+                        "toggle_overlay" => {
+                            let st: State<'_, AppState> = app.state();
+                            let _ = st.overlay.toggle();
                         }
                         "quit" => {
                             let st: State<'_, AppState> = app.state();
@@ -2000,6 +2155,8 @@ pub fn run_tauri_app() -> Result<(), String> {
                         } = event
                         {
                             let app = tray.app_handle();
+                            let st: State<'_, AppState> = app.state();
+                            sync_background_activity(&st, true);
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
                                 let _ = w.unminimize();
@@ -2014,11 +2171,16 @@ pub fn run_tauri_app() -> Result<(), String> {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                let st: State<'_, AppState> = window.state();
+                sync_background_activity(&st, false);
                 let _ = window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
             get_system_overview,
+            toggle_overlay_cmd,
+            set_overlay_enabled_cmd,
+            set_ui_visible_cmd,
             toggle_game_boost,
             check_update_cmd,
             apply_update_cmd,
@@ -2077,6 +2239,7 @@ pub fn run_tauri_app() -> Result<(), String> {
             shield_restore_quarantine_cmd,
             shield_shred_quarantine_cmd,
             green_snapshot_cmd,
+            green_status_cmd,
             green_sync_cloud_cmd,
             green_set_download_dir_cmd,
             green_start_download_cmd,

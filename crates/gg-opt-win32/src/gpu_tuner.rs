@@ -1520,12 +1520,13 @@ impl GpuTunerEngine {
             }
         }
 
+        let needs_pdh = gpus.iter().all(|g| g.caps.backend == GpuBackend::None);
         Self {
             inner: Arc::new(EngineInner {
                 nvml,
                 nvapi,
                 adl,
-                pdh: Mutex::new(win_ffi::PdhGpuMonitor::new()),
+                pdh: Mutex::new(if needs_pdh { win_ffi::PdhGpuMonitor::new() } else { None }),
                 gpus,
             }),
         }
@@ -1650,17 +1651,8 @@ impl GpuTunerEngine {
                             }
                         }
                     }
-                    if let Some(f) = api.get_pstates20 {
-                        let mut ps: NvGpuPerfPstates20InfoV2 = std::mem::zeroed();
-                        ps.version =
-                            (std::mem::size_of::<NvGpuPerfPstates20InfoV2>() as u32) | (2 << 16);
-                        if f(h, &mut ps) == 0 && ps.num_pstates > 0 {
-                            let v = ps.pstates[0].base_voltages[0].volt_uv;
-                            if v > 0 {
-                                t.voltage_mv = Some(v / 1000);
-                            }
-                        }
-                    }
+                    // Note: NvAPI_GPU_GetPstates20 intentionally omitted from 1Hz polling
+                    // because periodic PStates20 IOCTLs cause frametime micro-stutters in games.
                 }
             }
         }
@@ -1727,7 +1719,7 @@ impl GpuTunerEngine {
             }
         }
 
-        if t.gpu_load_pct == 0 || t.vram_used_mb == 0 {
+        if slot.caps.backend == GpuBackend::None {
             if let Ok(mut pdh_guard) = self.inner.pdh.lock() {
                 if let Some(ref mut pdh) = *pdh_guard {
                     let (pdh_util, pdh_vram) = pdh.sample();

@@ -8,6 +8,7 @@ pub mod game_scanner;
 pub mod gpu_tuner;
 pub mod managers;
 pub mod memory_timer;
+pub mod native_overlay;
 pub mod pci_msi;
 pub mod process;
 pub mod registry;

@@ -244,20 +244,26 @@ impl CloudDbService {
     }
 
     pub fn sign_out(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            if let Some(ref s) = g.session {
+        let token = if let Ok(mut g) = self.inner.lock() {
+            let tok = g.session.as_ref().map(|s| s.access_token.clone());
+            g.session = None;
+            g.sync_status = "Desconectado (modo offline)".to_string();
+            tok
+        } else {
+            None
+        };
+        CloudSession::clear_disk();
+        if let Some(access_token) = token {
+            std::thread::spawn(move || {
                 let url = format!("{SUPABASE_URL}/auth/v1/logout");
                 let _ = winhttp_request(
                     "POST",
                     &url,
-                    &Self::auth_headers(Some(&s.access_token), false),
+                    &Self::auth_headers(Some(&access_token), false),
                     None,
                 );
-            }
-            g.session = None;
-            g.sync_status = "Desconectado (modo offline)".to_string();
+            });
         }
-        CloudSession::clear_disk();
     }
 
     // ---------------- Cloud Tables Push & Pull ----------------

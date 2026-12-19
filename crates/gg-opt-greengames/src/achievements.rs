@@ -110,6 +110,7 @@ struct AchievementsShared {
     in_flight: HashSet<String>,
     failed: HashSet<String>,
     save_paths: HashMap<String, Vec<String>>,
+    file_mtimes: HashMap<PathBuf, (u64, u64)>,
     pending_toasts: VecDeque<AchievementUnlockToast>,
 }
 
@@ -126,6 +127,7 @@ impl AchievementsManager {
                 in_flight: HashSet::new(),
                 failed: HashSet::new(),
                 save_paths: HashMap::new(),
+                file_mtimes: HashMap::new(),
                 pending_toasts: VecDeque::new(),
             })),
         }
@@ -393,6 +395,20 @@ fn sync_game_saves_locked(
 
     let mut found_unlocks: Vec<(String, u64, String)> = Vec::new();
     for path in candidates {
+        // Skip reading & parsing if file metadata (mtime + size) has not changed since last check
+        if let Ok(meta) = fs::metadata(&path) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let stamp = (mtime, meta.len());
+            if g.file_mtimes.get(&path).copied() == Some(stamp) {
+                continue;
+            }
+            g.file_mtimes.insert(path.clone(), stamp);
+        }
         if let Ok(content) = fs::read_to_string(&path) {
             let src = path.to_string_lossy().into_owned();
             let parsed = if path

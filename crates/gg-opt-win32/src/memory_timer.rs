@@ -152,20 +152,24 @@ pub fn purge_memory_list(cmd: MemoryCleanCommand) -> Result<()> {
 pub fn query_timer_resolution() -> Result<TimerResolutionInfo> {
     #[cfg(windows)]
     unsafe {
+        use std::sync::OnceLock;
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-        let ntdll_w = to_wide_null("ntdll.dll");
-        let hmod = GetModuleHandleW(ntdll_w.as_ptr());
-        if hmod.is_null() {
-            return Err(Win32Error::InvalidInput("ntdll.dll handle unavailable".into()));
-        }
-        let proc = GetProcAddress(hmod, b"NtQueryTimerResolution\0".as_ptr());
-        let Some(func) = proc else {
+        type NtQueryTimerFn = unsafe extern "system" fn(*mut u32, *mut u32, *mut u32) -> i32;
+        static FN_CACHE: OnceLock<Option<NtQueryTimerFn>> = OnceLock::new();
+        let func = *FN_CACHE.get_or_init(|| {
+            let ntdll_w = to_wide_null("ntdll.dll");
+            let hmod = GetModuleHandleW(ntdll_w.as_ptr());
+            if hmod.is_null() {
+                return None;
+            }
+            GetProcAddress(hmod, b"NtQueryTimerResolution\0".as_ptr())
+                .map(|p| std::mem::transmute(p))
+        });
+        let Some(f) = func else {
             return Err(Win32Error::InvalidInput(
                 "NtQueryTimerResolution missing".into(),
             ));
         };
-        type NtQueryTimerFn = unsafe extern "system" fn(*mut u32, *mut u32, *mut u32) -> i32;
-        let f: NtQueryTimerFn = std::mem::transmute(func);
         let (mut min_r, mut max_r, mut cur_r) = (0u32, 0u32, 0u32);
         let st = f(&mut min_r, &mut max_r, &mut cur_r);
         if st < 0 {

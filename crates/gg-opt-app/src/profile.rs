@@ -210,21 +210,21 @@ pub fn tick_running_games_playtime(
     profile_arc: &Arc<Mutex<UserProfilePersist>>,
     known_games: &[(String, String, String, String)], // (game_id, title, platform, exe_name_lower)
     interval_secs: u64,
-) {
+) -> bool {
     if known_games.is_empty() {
-        return;
+        return false;
     }
-    let running: HashSet<String> = gg_opt_win32::process::list_processes_detailed()
+    let running: HashSet<String> = gg_opt_win32::process::list_processes()
         .into_iter()
         .map(|p| p.name.to_ascii_lowercase())
         .collect();
     if running.is_empty() {
-        return;
+        return false;
     }
 
     let mut changed = false;
     let now = now_unix();
-    if let Ok(mut g) = profile_arc.lock() {
+    let to_save = if let Ok(mut g) = profile_arc.lock() {
         for (gid, title, platform, exe_low) in known_games {
             if exe_low.is_empty() || !running.contains(exe_low) {
                 continue;
@@ -248,9 +248,17 @@ pub fn tick_running_games_playtime(
             changed = true;
         }
         if changed {
-            g.save();
+            Some(g.clone())
+        } else {
+            None
         }
+    } else {
+        None
+    };
+    if let Some(snapshot) = to_save {
+        snapshot.save();
     }
+    changed
 }
 
 pub fn format_playtime(secs: u64) -> String {

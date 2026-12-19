@@ -359,6 +359,27 @@ pub fn start_realtime_loop(
             let mut baseline_built = false;
 
             while !stop_flag.load(Ordering::Relaxed) {
+                let (rt_on, hp_on) = config
+                    .lock()
+                    .map(|g| (g.realtime_enabled, g.ransomware_honeypot_enabled))
+                    .unwrap_or((false, false));
+
+                if !rt_on && !hp_on {
+                    watcher_active.store(false, Ordering::Relaxed);
+                    if !snapshot.is_empty() {
+                        snapshot.clear();
+                        baseline_built = false;
+                    }
+                    // Idle sleep: minimal wakeups when Shield realtime is disabled.
+                    for _ in 0..4 {
+                        if stop_flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    continue;
+                }
+
                 let cfg = config
                     .lock()
                     .map(|g| g.clone())

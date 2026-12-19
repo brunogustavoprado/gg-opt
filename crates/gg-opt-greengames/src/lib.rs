@@ -705,8 +705,21 @@ struct GreenGamesShared {
     downloads: HashMap<String, DownloadProgress>,
     last_sync_status: Option<String>,
     syncing: bool,
+    catalog_version: u64,
     covers_in_flight: HashSet<String>,
     covers_failed: HashSet<String>,
+}
+
+/// Lightweight status snapshot without cloning the full games catalog.
+#[derive(Debug, Clone)]
+pub struct GreenGamesStatusSnapshot {
+    pub catalog_version: u64,
+    pub games_count: usize,
+    pub installed: HashMap<String, InstalledGreenGame>,
+    pub downloads: HashMap<String, DownloadProgress>,
+    pub download_dir: String,
+    pub last_sync_status: Option<String>,
+    pub syncing: bool,
 }
 
 pub struct GreenGamesService {
@@ -751,6 +764,7 @@ impl GreenGamesService {
             downloads,
             last_sync_status: None,
             syncing: false,
+            catalog_version: 1,
             covers_in_flight: HashSet::new(),
             covers_failed: HashSet::new(),
         }));
@@ -767,13 +781,13 @@ impl GreenGamesService {
 
         let achievements = Arc::new(AchievementsManager::new());
 
-        // Background achievement watcher: monitors installed games' save/achievement files every 3s
+        // Background achievement watcher: monitors installed games' save/achievement files every 12s
         let watch_shared = Arc::clone(&shared);
         let watch_ach = Arc::clone(&achievements);
         let _ = std::thread::Builder::new()
             .name("gg-opt-green-ach-watch".to_string())
             .spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(12));
                 let targets: Vec<(String, String, Option<String>)> =
                     if let Ok(g) = watch_shared.lock() {
                         g.persist
@@ -810,6 +824,67 @@ impl GreenGamesService {
         svc.sync_from_cloud();
 
         svc
+    }
+
+    /// Count active downloads without cloning the games catalog.
+    pub fn active_downloads_count(&self) -> usize {
+        self.shared
+            .lock()
+            .map(|g| {
+                g.downloads
+                    .values()
+                    .filter(|d| {
+                        matches!(
+                            d.state,
+                            DownloadState::FetchingMetadata
+                                | DownloadState::Downloading
+                                | DownloadState::Paused
+                        )
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Count installed games without cloning the games catalog.
+    pub fn installed_count(&self) -> usize {
+        self.shared
+            .lock()
+            .map(|g| g.persist.installed.len())
+            .unwrap_or(0)
+    }
+
+    /// Current catalog version counter (increments whenever the games list changes).
+    pub fn catalog_version(&self) -> u64 {
+        self.shared
+            .lock()
+            .map(|g| g.catalog_version)
+            .unwrap_or(0)
+    }
+
+    /// Lightweight status snapshot (excludes the full `games` Vec to keep IPC polling cheap).
+    pub fn status_snapshot(&self) -> GreenGamesStatusSnapshot {
+        if let Ok(g) = self.shared.lock() {
+            GreenGamesStatusSnapshot {
+                catalog_version: g.catalog_version,
+                games_count: g.persist.cached_games.len(),
+                installed: g.persist.installed.clone(),
+                downloads: g.downloads.clone(),
+                download_dir: g.persist.download_dir.clone(),
+                last_sync_status: g.last_sync_status.clone(),
+                syncing: g.syncing,
+            }
+        } else {
+            GreenGamesStatusSnapshot {
+                catalog_version: 0,
+                games_count: 0,
+                installed: HashMap::new(),
+                downloads: HashMap::new(),
+                download_dir: default_download_dir().to_string_lossy().into_owned(),
+                last_sync_status: None,
+                syncing: false,
+            }
+        }
     }
 
     pub fn snapshot(&self) -> GreenGamesSnapshot {
@@ -937,6 +1012,7 @@ impl GreenGamesService {
                     Ok(games) => {
                         let count = games.len();
                         g.persist.cached_games = games;
+                        g.catalog_version = g.catalog_version.wrapping_add(1);
                         g.covers_failed.clear();
                         g.last_sync_status =
                             Some(format!("Catálogo sincronizado: {count} jogo(s) carregado(s)."));
@@ -1672,7 +1748,9 @@ fn run_torrent_runtime(
             PathBuf,
             Result<Arc<ManagedTorrent>, String>,
         )>();
-        let mut ticker = tokio::time::interval(Duration::from_millis(400));
+        let mut idle_since: Option<Instant> = None;
+        let mut ticker = tokio::time::interval(Duration::from_millis(500));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         async fn get_or_init_session(
             slot: &mut Option<Arc<Session>>,
@@ -1895,10 +1973,21 @@ fn run_torrent_runtime(
                         }
                     }
                 }
-                _ = ticker.tick() => {
+                _ = ticker.tick(), if !active.is_empty() || session_opt.is_some() => {
                     if active.is_empty() {
+                        if pending_adds.is_empty() && active_http.is_empty() {
+                            let started = *idle_since.get_or_insert_with(Instant::now);
+                            if started.elapsed() >= Duration::from_secs(60) {
+                                // Tear down idle session to release DHT/TCP sockets and RAM
+                                session_opt = None;
+                                idle_since = None;
+                            }
+                        } else {
+                            idle_since = None;
+                        }
                         continue;
                     }
+                    idle_since = None;
                     let mut dirty = false;
                     let mut completed_records: Vec<InstalledGreenGame> = Vec::new();
                     let mut snapshots: Vec<DownloadProgress> = Vec::new();
