@@ -38,12 +38,29 @@
     copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     image: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
     trophy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`,
+    flame: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.9 2.3c.3 2.5-1.1 4.4-2.4 5.8C9.2 9.5 8 11 8 13.4c0 2.1 1.6 3.9 3.8 4.1-1-.9-1.4-2.2-1-3.5.3-1.1 1.1-2 2.1-2.7.2 1.4 1.1 2.4 2.1 3.3.9.8 1.6 1.8 1.6 3.1 0 1.4-.7 2.6-1.9 3.4 2.8-.8 4.8-3.4 4.8-6.6 0-3.6-2.3-6.4-4.3-8.4-.9-.9-1.8-2-2.3-3.8zM12 22c-4.1 0-7.5-3.2-7.5-7.4 0-3.1 1.7-5.5 3.6-7.5.8-.9 1.6-1.7 2.2-2.8-.2 2.1 1 3.5 2.2 4.8 1.5 1.6 3 3.2 3 5.5 0 1.8-1.1 3.5-2.8 4.1 1.2-.2 2.1-1.1 2.1-2.4 0-.9-.5-1.6-1.2-2.2-.3 1.2-1.1 2.1-2.1 2.5-.2.1-.4.1-.6.1-1.3 0-2.3-1.1-2.3-2.5 0-1.3.7-2.4 1.6-3.3-1.6 1.5-2.7 3.3-2.7 5.5 0 3.1 2.4 5.6 5.5 5.6h-1z"/></svg>`,
+    chevronLeft: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
+    chevronRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+    arrowRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>`,
+    target: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>`,
+    sword: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" y1="19" x2="19" y2="13"/><line x1="16" y1="16" x2="20" y2="20"/><line x1="19" y1="21" x2="21" y2="19"/></svg>`,
+    compass: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`,
+    gear: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`,
+    chess: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21h14"/><path d="M6 18h12l-1-5-3-2 2-4-2-3-3 1-2 3 2 2-4 3-1 5Z"/></svg>`,
+    ball: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="12 7 16 10 14.5 15 9.5 15 8 10 12 7"/></svg>`,
+    flag: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`,
+    heart: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`,
   };
 
   // ---------------- Reactive Client State ----------------
   const state = {
-    activeTab: "gaming",
+    activeTab: "home",
     overview: null,
+    // Home (Playspeak / GG-OPT Cinema Reference)
+    homeHeroIdx: 0,
+    homeCategory: null, // null | category key
+    homeSearch: "",
+    recentNotifs: [],
     // Gaming
     games: [],
     gamesScanning: true,
@@ -386,6 +403,31 @@
       engEl.textContent = `GG-OPT Engine Active · ${right}`;
     }
 
+    // Patch sidebar connection status & topbar avatar live
+    const stDot = document.getElementById("ps-status-dot");
+    const stTitle = document.getElementById("ps-status-title");
+    const stSub = document.getElementById("ps-status-sub");
+    if (stDot && stTitle && stSub) {
+      const online = state.speake ? Boolean(state.speake.connected) : true;
+      stDot.classList.toggle("offline", !online);
+      stTitle.textContent = online ? "Online" : "Reconectando";
+      stSub.textContent = ov.speake_latency_ms
+        ? `Servidores estáveis · ${ov.speake_latency_ms}ms`
+        : "Servidores estáveis";
+    }
+    if (state.speake && state.speake.display_name) {
+      const avName = document.getElementById("tb-avatar-name");
+      const avInit = document.getElementById("tb-avatar-init");
+      if (avName) avName.textContent = state.speake.display_name;
+      if (avInit) avInit.textContent = (state.speake.display_name[0] || "G").toUpperCase();
+    }
+    const notifDot = document.getElementById("notif-dot");
+    if (notifDot) {
+      const pendingReqs = (state.speake?.requests || []).length;
+      const activeDls = ov.green_active_downloads || 0;
+      notifDot.className = (pendingReqs + activeDls + state.recentNotifs.length) > 0 ? "update-dot available" : "update-dot";
+    }
+
     // Patch Gaming Hero HUD live if currently visible
     const gpuEl = document.getElementById("hud-gpu");
     if (gpuEl) {
@@ -400,6 +442,359 @@
       }
       const waveEl = document.getElementById("hud-wave");
       if (waveEl) waveEl.innerHTML = buildWaveSvg(ov.frametime_history);
+    }
+  }
+
+  // ============================================================================
+  // RENDER TAB 0: CINEMA HOME (EXACT PLAYSPEAK / NETFLIX x STEAM REFERENCE)
+  // ============================================================================
+  const HOME_CATEGORIES = [
+    { key: "acao", label: "Ação", icon: "target", kw: ["ação", "acao", "action", "shooter", "fps", "luta", "combat"] },
+    { key: "rpg", label: "RPG", icon: "sword", kw: ["rpg", "witcher", "elden", "cyberpunk", "role", "souls", "fantasy"] },
+    { key: "aventura", label: "Aventura", icon: "compass", kw: ["aventura", "adventure", "open world", "mundo aberto", "horizon", "red dead", "god of war"] },
+    { key: "simulacao", label: "Simulação", icon: "gear", kw: ["simulação", "simulacao", "sim", "simulator", "satisfactory", "stardew", "minecraft"] },
+    { key: "estrategia", label: "Estratégia", icon: "chess", kw: ["estratégia", "estrategia", "strategy", "tactics", "rts", "city"] },
+    { key: "esportes", label: "Esportes", icon: "ball", kw: ["esportes", "sport", "sports", "fifa", "fc ", "nba", "football"] },
+    { key: "corrida", label: "Corrida", icon: "flag", kw: ["corrida", "racing", "race", "forza", "drift", "car", "rally"] },
+    { key: "indie", label: "Indie", icon: "heart", kw: ["indie", "hollow", "stardew", "green", "pixel", "roguelike"] },
+  ];
+
+  function buildUnifiedHomeCatalog() {
+    const gr = state.green || { games: [], installed: {}, downloads: {}, achievements_summary: {} };
+    const out = [];
+    const seen = new Set();
+
+    // 1. Green Games Cloud catalog (real titles, descriptions, sizes, magnets)
+    for (const g of gr.games || []) {
+      const norm = String(g.title || "").trim().toLowerCase();
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      const isInst = Boolean((gr.installed || {})[g.id]);
+      const libMatch = (state.games || []).find((x) => x.id === `green:${g.id}` || x.title.toLowerCase() === norm);
+      out.push({
+        id: libMatch ? libMatch.id : `green:${g.id}`,
+        greenId: g.id,
+        title: g.title,
+        description: g.description || (g.author ? `Publicado por ${g.author} · Disponível no catálogo oficial Green Games com conquistas Steam automáticas.` : "Disponível no catálogo oficial com download nativo integrado."),
+        genre: g.genre || "Indie",
+        sizeLabel: g.size || (libMatch && libMatch.size_bytes > 0 ? libMatch.size_label : "Catálogo"),
+        installed: isInst || Boolean(libMatch),
+        favorite: Boolean(libMatch && libMatch.favorite),
+        source: "green",
+        rawGreen: g,
+        rawLib: libMatch || null,
+        coverUrl: g.cover_url || "",
+        coverPath: libMatch?.cover_path || null,
+        statLabel: g.size || (isInst ? "Instalado" : "Disponível"),
+      });
+    }
+
+    // 2. Installed Gaming Library games (Steam, Epic, Xbox, Riot, GOG, Custom)
+    for (const g of state.games || []) {
+      const norm = String(g.title || "").trim().toLowerCase();
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push({
+        id: g.id,
+        greenId: g.id.startsWith("green:") ? g.id.slice(6) : null,
+        title: g.title,
+        description: `Instalado via ${g.platform} · Pronto para iniciar com Game Boost (RAM Standby + Timer 0.5ms).`,
+        genre: g.platform,
+        sizeLabel: g.size_bytes > 0 ? g.size_label : g.platform,
+        installed: true,
+        favorite: Boolean(g.favorite),
+        source: "library",
+        rawGreen: null,
+        rawLib: g,
+        coverUrl: "",
+        coverPath: g.cover_path || null,
+        statLabel: g.size_bytes > 0 ? g.size_label : g.platform,
+      });
+    }
+
+    return out;
+  }
+
+  function resolveHomeItemCover(item) {
+    if (item.demoImg) return item.demoImg;
+    if (item.greenId && state.greenCoverCache.has(item.greenId)) return state.greenCoverCache.get(item.greenId);
+    if (state.coverCache.has(item.id)) return state.coverCache.get(item.id);
+    return null;
+  }
+
+  function openGameDetailModal(item) {
+    const cover = resolveHomeItemCover(item);
+    const achPair = item.greenId && state.green?.achievements_summary ? state.green.achievements_summary[item.greenId] : null;
+    showModal(`
+      <div class="install-modal-head">
+        <div class="install-modal-poster">
+          ${cover ? `<img src="${cover}" alt="${esc(item.title)}" />` : `<div class="game-poster-monogram" style="color:#a78bfa;font-size:22px;">${esc(initialsOf(item.title))}</div>`}
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+            <span class="pill-badge ${item.installed ? "ok" : "indigo"}">${item.installed ? "INSTALADO" : "CATÁLOGO GREEN"}</span>
+            ${item.sizeLabel ? `<span class="pill-badge">${esc(item.sizeLabel)}</span>` : ""}
+            ${item.genre ? `<span class="pill-badge">${esc(item.genre)}</span>` : ""}
+            ${achPair && achPair[1] > 0 ? `<span class="pill-badge ok">${achPair[0]}/${achPair[1]} Conquistas</span>` : ""}
+          </div>
+          <h3 style="font-size:19px;font-weight:800;">${esc(item.title)}</h3>
+          <p style="font-size:12.5px;color:var(--text-secondary);margin-top:6px;line-height:1.45;">${esc(item.description)}</p>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
+        <div style="display:flex;gap:8px;">
+          <button class="ps-btn-play" id="gd-play">${SVG.play}<span>${item.installed ? "Jogar Agora" : "Instalar Agora"}</span></button>
+          <button class="ps-btn-list ${item.favorite ? "saved" : ""}" id="gd-fav">${SVG.star}<span>${item.favorite ? "Na sua Lista" : "Adicionar à Lista"}</span></button>
+          ${item.greenId ? `<button class="btn" id="gd-ach">${SVG.trophy}<span>Conquistas</span></button>` : ""}
+        </div>
+        <button class="btn" id="gd-close">Fechar</button>
+      </div>
+    `, () => {
+      document.getElementById("gd-close").onclick = closeModal;
+      document.getElementById("gd-play").onclick = async () => {
+        closeModal();
+        await triggerHomeItemAction(item);
+      };
+      document.getElementById("gd-fav").onclick = async () => {
+        const nowFav = await invoke("toggle_favorite", { gameId: item.id });
+        item.favorite = Boolean(nowFav);
+        const lib = state.games.find((x) => x.id === item.id);
+        if (lib) lib.favorite = item.favorite;
+        toast(item.favorite ? `"${item.title}" adicionado à sua lista.` : `"${item.title}" removido da sua lista.`);
+        closeModal();
+        renderWorkspace();
+      };
+      const achBtn = document.getElementById("gd-ach");
+      if (achBtn && item.greenId) {
+        achBtn.onclick = async () => {
+          closeModal();
+          state.greenAchGameId = item.greenId;
+          state.greenSubtab = "achievements";
+          await switchTab("greengames");
+          await refreshGreenAchievements(item.greenId, item.title);
+          renderWorkspace();
+        };
+      }
+    }, true);
+  }
+
+  async function triggerHomeItemAction(item) {
+    if (item.installed && item.rawLib) {
+      try {
+        const msg = await invoke("launch_game_boost", { gameId: item.rawLib.id });
+        toast(msg || `Iniciando ${item.title}...`);
+      } catch (err) { toast(String(err), true); }
+    } else if (item.installed && item.greenId) {
+      try {
+        await invoke("green_launch_cmd", { gameId: item.greenId });
+        toast(`Iniciando ${item.title}...`);
+      } catch (err) { toast(String(err), true); }
+    } else if (item.rawGreen) {
+      openGreenInstallModal(item.rawGreen);
+    } else {
+      toast("Abra a Loja ou Biblioteca para gerenciar este jogo.");
+    }
+  }
+
+  function renderHome(ws) {
+    const baseItems = state.homeDemoItems || buildUnifiedHomeCatalog();
+    const q = state.homeSearch.trim().toLowerCase();
+    const catObj = state.homeCategory ? HOME_CATEGORIES.find((c) => c.key === state.homeCategory) : null;
+
+    const filtered = baseItems.filter((it) => {
+      if (q && !`${it.title} ${it.genre} ${it.description}`.toLowerCase().includes(q)) return false;
+      if (catObj) {
+        const hay = `${it.title} ${it.genre} ${it.description}`.toLowerCase();
+        return catObj.kw.some((k) => hay.includes(k));
+      }
+      return true;
+    });
+
+    const heroPool = (filtered.length > 0 ? filtered : baseItems).slice(0, 6);
+    if (state.homeHeroIdx >= heroPool.length) state.homeHeroIdx = 0;
+    const hero = heroPool[state.homeHeroIdx] || null;
+    const heroCover = hero ? resolveHomeItemCover(hero) : null;
+
+    const trending = filtered.slice(0, 6);
+    const recommended = filtered.length > 6
+      ? filtered.slice(6, 12)
+      : [...filtered].reverse().slice(0, 6);
+
+    ws.innerHTML = `
+      <div class="ps-home">
+        <!-- 1. Cinema Hero Banner Carousel -->
+        <section class="ps-hero" id="ps-hero">
+          <img class="ps-hero-bg" id="ps-hero-img" src="${heroCover || "assets/gaming_hero_bg.jpg"}" alt="${hero ? esc(hero.title) : "GG-OPT"}" draggable="false" />
+          <div class="ps-hero-scrim"></div>
+
+          <button class="ps-hero-arrow prev" id="ps-hero-prev" title="Anterior">${SVG.chevronLeft}</button>
+          <button class="ps-hero-arrow next" id="ps-hero-next" title="Próximo">${SVG.chevronRight}</button>
+
+          <div class="ps-hero-content">
+            <h1 class="ps-hero-title">${hero ? esc(hero.title) : "GG-OPT CINEMA HUB"}</h1>
+            <p class="ps-hero-desc">${hero ? esc(hero.description) : "Sincronizando seu catálogo Green Games e biblioteca Steam, Epic e Xbox com otimização nativa."}</p>
+            <div class="ps-hero-actions">
+              <button class="ps-btn-play" id="ps-hero-play">${SVG.play}<span>${hero && !hero.installed ? "Instalar Agora" : "Jogar Agora"}</span></button>
+              <button class="ps-btn-list ${hero && hero.favorite ? "saved" : ""}" id="ps-hero-fav">${SVG.star}<span>${hero && hero.favorite ? "Na sua Lista" : "Adicionar à Lista"}</span></button>
+            </div>
+          </div>
+
+          ${heroPool.length > 1 ? `
+            <div class="ps-hero-dots">
+              ${heroPool.map((_, i) => `<button class="ps-hero-dot ${i === state.homeHeroIdx ? "active" : ""}" data-hdot="${i}"></button>`).join("")}
+            </div>
+          ` : ""}
+        </section>
+
+        <!-- 2. Section: Em alta agora -->
+        <section class="ps-section">
+          <div class="ps-sec-head">
+            <div class="ps-sec-title"><span class="ic-purple">${SVG.flame}</span><span>Em alta agora${catObj ? ` · ${esc(catObj.label)}` : ""}</span></div>
+            <button class="ps-sec-more" id="ps-more-trending"><span>Ver mais</span>${SVG.arrowRight}</button>
+          </div>
+          ${trending.length === 0 ? `
+            <div class="card" style="color:var(--text-secondary);padding:18px;">
+              ${catObj ? `Nenhum jogo encontrado na categoria "${esc(catObj.label)}". Clique novamente na categoria para ver todos.` : "Carregando catálogo oficial e biblioteca instalada..."}
+            </div>
+          ` : `
+            <div class="ps-row-trending">
+              ${trending.map((it, idx) => {
+                const cov = resolveHomeItemCover(it);
+                return `
+                  <article class="ps-card trending ${idx === 1 ? "featured-ring" : ""}" data-hcard="${esc(it.id)}">
+                    ${cov ? `<img class="ps-card-img" src="${cov}" alt="${esc(it.title)}" loading="lazy" />` : `<div class="ps-card-fallback" data-hcov="${esc(it.id)}">${esc(initialsOf(it.title))}</div>`}
+                    <div class="ps-card-scrim"></div>
+                    ${idx === 0 ? `<span class="ps-badge-popular">${SVG.star}<span>Popular</span></span>` : ""}
+                    <div class="ps-card-overlay">
+                      <div class="ps-card-title" title="${esc(it.title)}">${esc(it.title)}</div>
+                      <div class="ps-card-stat">${SVG.download}<span>${esc(it.statLabel)}</span></div>
+                    </div>
+                  </article>
+                `;
+              }).join("")}
+            </div>
+          `}
+        </section>
+
+        <!-- 3. Section: Recomendados para você -->
+        <section class="ps-section">
+          <div class="ps-sec-head">
+            <div class="ps-sec-title"><span class="ic-gold">${SVG.star}</span><span>Recomendados para você</span></div>
+            <button class="ps-sec-more" id="ps-more-rec"><span>Ver mais</span>${SVG.arrowRight}</button>
+          </div>
+          ${recommended.length === 0 ? `
+            <div class="card" style="color:var(--text-muted);padding:16px;">Adicione ou sincronize jogos para ver recomendações personalizadas.</div>
+          ` : `
+            <div class="ps-row-recommended">
+              ${recommended.map((it) => {
+                const cov = resolveHomeItemCover(it);
+                return `
+                  <article class="ps-card recommended" data-hcard="${esc(it.id)}">
+                    ${cov ? `<img class="ps-card-img" src="${cov}" alt="${esc(it.title)}" loading="lazy" />` : `<div class="ps-card-fallback" data-hcov="${esc(it.id)}">${esc(initialsOf(it.title))}</div>`}
+                    <div class="ps-card-scrim"></div>
+                    <div class="ps-card-overlay">
+                      <div class="ps-card-title" title="${esc(it.title)}">${esc(it.title)}</div>
+                    </div>
+                  </article>
+                `;
+              }).join("")}
+            </div>
+          `}
+        </section>
+
+        <!-- 4. Section: Categorias -->
+        <section class="ps-section">
+          <div class="ps-sec-head">
+            <div class="ps-sec-title"><span class="ic-purple">${SVG.grid}</span><span>Categorias</span></div>
+            ${catObj ? `<button class="ps-sec-more" id="ps-clear-cat"><span>Limpar filtro</span></button>` : ""}
+          </div>
+          <div class="ps-cat-row">
+            ${HOME_CATEGORIES.map((c) => `
+              <button class="ps-cat-pill ${state.homeCategory === c.key ? "active" : ""}" data-hcat="${c.key}">
+                ${SVG[c.icon]}
+                <span>${c.label}</span>
+              </button>
+            `).join("")}
+          </div>
+        </section>
+      </div>
+    `;
+
+    // Bind Hero controls
+    const prevBtn = document.getElementById("ps-hero-prev");
+    if (prevBtn && heroPool.length > 1) prevBtn.onclick = () => {
+      state.homeHeroIdx = (state.homeHeroIdx - 1 + heroPool.length) % heroPool.length;
+      renderWorkspace();
+    };
+    const nextBtn = document.getElementById("ps-hero-next");
+    if (nextBtn && heroPool.length > 1) nextBtn.onclick = () => {
+      state.homeHeroIdx = (state.homeHeroIdx + 1) % heroPool.length;
+      renderWorkspace();
+    };
+    ws.querySelectorAll("[data-hdot]").forEach((d) => {
+      d.onclick = () => { state.homeHeroIdx = Number(d.dataset.hdot) || 0; renderWorkspace(); };
+    });
+    const heroPlay = document.getElementById("ps-hero-play");
+    if (heroPlay && hero) heroPlay.onclick = () => triggerHomeItemAction(hero);
+    const heroFav = document.getElementById("ps-hero-fav");
+    if (heroFav && hero) heroFav.onclick = async () => {
+      const nowFav = await invoke("toggle_favorite", { gameId: hero.id });
+      const lib = state.games.find((x) => x.id === hero.id);
+      if (lib) lib.favorite = Boolean(nowFav);
+      hero.favorite = Boolean(nowFav);
+      toast(hero.favorite ? `"${hero.title}" adicionado à sua lista.` : `"${hero.title}" removido da sua lista.`);
+      renderWorkspace();
+    };
+
+    // Bind Cards -> Real Game Details Modal
+    const itemMap = new Map(baseItems.map((it) => [it.id, it]));
+    ws.querySelectorAll("[data-hcard]").forEach((card) => {
+      card.onclick = () => {
+        const it = itemMap.get(card.dataset.hcard);
+        if (it) openGameDetailModal(it);
+      };
+    });
+
+    // Bind Ver mais & Categories
+    const moreTr = document.getElementById("ps-more-trending");
+    if (moreTr) moreTr.onclick = () => switchTab("greengames");
+    const moreRec = document.getElementById("ps-more-rec");
+    if (moreRec) moreRec.onclick = () => switchTab("gaming");
+    const clrCat = document.getElementById("ps-clear-cat");
+    if (clrCat) clrCat.onclick = () => { state.homeCategory = null; renderWorkspace(); };
+    ws.querySelectorAll("[data-hcat]").forEach((btn) => {
+      btn.onclick = () => {
+        state.homeCategory = state.homeCategory === btn.dataset.hcat ? null : btn.dataset.hcat;
+        state.homeHeroIdx = 0;
+        renderWorkspace();
+      };
+    });
+
+    // Lazy-load real covers for visible Home items without blocking initial render
+    if (!state.homeDemoItems) {
+      const visible = [...new Map([...(hero ? [hero] : []), ...trending, ...recommended].map((x) => [x.id, x])).values()];
+      setTimeout(() => {
+        visible.slice(0, 14).forEach(async (it) => {
+          if (resolveHomeItemCover(it)) return;
+          let uri = null;
+          if (it.greenId) {
+            uri = await invoke("green_get_cover_cmd", { gameId: it.greenId, title: it.title, coverUrl: it.coverUrl || "" });
+            if (uri) state.greenCoverCache.set(it.greenId, uri);
+          } else {
+            uri = await invoke("get_game_cover", { gameId: it.id, title: it.title, coverPath: it.coverPath || null });
+            if (uri) state.coverCache.set(it.id, uri);
+          }
+          if (uri) {
+            if (hero && hero.id === it.id) {
+              const hImg = document.getElementById("ps-hero-img");
+              if (hImg) hImg.src = uri;
+            }
+            ws.querySelectorAll(`[data-hcov="${CSS.escape(it.id)}"]`).forEach((slot) => {
+              slot.outerHTML = `<img class="ps-card-img" src="${uri}" alt="${esc(it.title)}" loading="lazy" />`;
+            });
+          }
+        });
+      }, 30);
     }
   }
 
@@ -2289,11 +2684,26 @@
   function renderWorkspace() {
     const ws = document.getElementById("workspace");
     if (!ws) return;
-    if (state.activeTab === "gaming") renderGaming(ws);
+    if (state.activeTab === "home") renderHome(ws);
+    else if (state.activeTab === "gaming") renderGaming(ws);
     else if (state.activeTab === "optimization") renderOptimization(ws);
     else if (state.activeTab === "speake") renderSpeake(ws);
     else if (state.activeTab === "shield") renderShield(ws);
     else if (state.activeTab === "greengames") renderGreenGames(ws);
+  }
+
+  async function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".ps-nav-item").forEach((x) => {
+      x.classList.toggle("active", x.dataset.tab === tab);
+    });
+    if (tab === "home") { await Promise.all([refreshGreen(), loadGames()]); }
+    else if (tab === "gaming") await loadGames();
+    else if (tab === "optimization") await loadOptSubtabData();
+    else if (tab === "speake") await refreshSpeake();
+    else if (tab === "shield") await refreshShield();
+    else if (tab === "greengames") await refreshGreen();
+    renderWorkspace();
   }
 
   async function refreshOverview() {
@@ -2343,20 +2753,90 @@
     if (snap) state.greenAch = snap;
   }
 
-  // ---------------- Titlebar & Window Controls ----------------
-  document.querySelectorAll(".nav-tab").forEach((btn) => {
-    btn.onclick = async () => {
-      document.querySelectorAll(".nav-tab").forEach((x) => x.classList.remove("active"));
-      btn.classList.add("active");
-      state.activeTab = btn.dataset.tab;
-      if (state.activeTab === "gaming") await loadGames();
-      else if (state.activeTab === "optimization") await loadOptSubtabData();
-      else if (state.activeTab === "speake") await refreshSpeake();
-      else if (state.activeTab === "shield") await refreshShield();
-      else if (state.activeTab === "greengames") await refreshGreen();
-      renderWorkspace();
-    };
+  // ---------------- Sidebar, Titlebar, Search, Notifications & Window Controls ----------------
+  document.querySelectorAll(".ps-nav-item").forEach((btn) => {
+    btn.onclick = () => switchTab(btn.dataset.tab);
   });
+
+  const globalSearch = document.getElementById("global-search-input");
+  if (globalSearch) {
+    globalSearch.oninput = (e) => {
+      const val = e.target.value;
+      state.homeSearch = val;
+      state.greenSearch = val;
+      state.gameSearch = val;
+      if (["home", "greengames", "gaming"].includes(state.activeTab)) {
+        renderWorkspace();
+      }
+    };
+    globalSearch.onkeydown = (e) => {
+      if (e.key === "Enter" && !["home", "greengames", "gaming"].includes(state.activeTab)) {
+        switchTab("home");
+      }
+    };
+  }
+
+  const userProfileBtn = document.getElementById("btn-user-profile");
+  if (userProfileBtn) {
+    userProfileBtn.onclick = () => switchTab("speake");
+  }
+
+  const proBtn = document.getElementById("btn-pro-cta");
+  if (proBtn) {
+    proBtn.onclick = () => {
+      showModal(`
+        <div style="text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;">
+          <div class="ps-pro-crown" style="margin:0;">${SVG.trophy}</div>
+          <h3 style="font-size:18px;font-weight:800;">Playspeak Pro</h3>
+          <p style="color:var(--text-secondary);font-size:12.5px;line-height:1.5;">
+            Recursos Pro estão em preparação para os próximos lançamentos. Todos os recursos atuais do GG-OPT (Green Games, Conquistas Steam, Speake Voz, Shield e Otimizações) já estão liberados gratuitamente.
+          </p>
+          <button class="btn btn-primary" id="pro-ok" style="margin-top:6px;">Entendi</button>
+        </div>
+      `, () => {
+        document.getElementById("pro-ok").onclick = closeModal;
+      });
+    };
+  }
+
+  const notifsBtn = document.getElementById("btn-notifs");
+  if (notifsBtn) {
+    notifsBtn.onclick = () => {
+      const reqs = state.speake?.requests || [];
+      const activeDls = Object.values(state.green?.downloads || {}).filter((d) => ["downloading", "fetching"].includes(d.state));
+      showModal(`
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="font-size:16px;font-weight:800;">Notificações</h3>
+          <button class="btn" id="nt-close">Fechar</button>
+        </div>
+        ${reqs.length === 0 && activeDls.length === 0 && state.recentNotifs.length === 0 ? `
+          <div class="card" style="color:var(--text-muted);text-align:center;padding:22px;">Nenhuma notificação pendente no momento.</div>
+        ` : `
+          <div style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;">
+            ${reqs.map((r) => `
+              <div class="list-row">
+                <div><strong>Pedido de amizade</strong><div style="font-size:11.5px;color:var(--text-secondary);">${esc(r.from_name || r.from_tag)}</div></div>
+                <button class="btn btn-primary" data-nt-go="speake">Ver</button>
+              </div>
+            `).join("")}
+            ${activeDls.map((d) => `
+              <div class="list-row">
+                <div><strong>Baixando ${esc(d.title)}</strong><div style="font-size:11.5px;font-family:var(--font-mono);color:var(--emerald);">${(d.progress_pct || 0).toFixed(1)}% · ↓ ${fmtSpeed(d.download_speed_bps)}</div></div>
+                <button class="btn" data-nt-dl="${esc(d.game_id)}">Abrir</button>
+              </div>
+            `).join("")}
+            ${state.recentNotifs.slice(0, 8).map((n) => `
+              <div class="list-row"><div><strong>${esc(n.title)}</strong><div style="font-size:11.5px;color:var(--text-secondary);">${esc(n.body)}</div></div></div>
+            `).join("")}
+          </div>
+        `}
+      `, (root) => {
+        document.getElementById("nt-close").onclick = closeModal;
+        root.querySelectorAll("[data-nt-go]").forEach((b) => { b.onclick = () => { closeModal(); switchTab(b.dataset.ntGo); }; });
+        root.querySelectorAll("[data-nt-dl]").forEach((b) => { b.onclick = () => { closeModal(); openGreenDownloadModal(b.dataset.ntDl); }; });
+      });
+    };
+  }
 
   document.getElementById("btn-min").onclick = () => currentWin()?.minimize();
   document.getElementById("btn-max").onclick = () => currentWin()?.toggleMaximize();
@@ -2414,9 +2894,9 @@
   async function boot() {
     const params = new URLSearchParams(window.location.search);
     const reqTab = params.get("tab");
-    if (reqTab && ["optimization", "gaming", "speake", "shield", "greengames"].includes(reqTab)) {
+    if (reqTab && ["home", "optimization", "gaming", "speake", "shield", "greengames"].includes(reqTab)) {
       state.activeTab = reqTab;
-      document.querySelectorAll(".nav-tab").forEach((x) => {
+      document.querySelectorAll(".ps-nav-item").forEach((x) => {
         x.classList.toggle("active", x.dataset.tab === reqTab);
       });
     }
@@ -2424,8 +2904,25 @@
     if (reqTab === "greengames" && reqSub && ["store", "achievements", "downloads", "sources"].includes(reqSub)) {
       state.greenSubtab = reqSub;
     }
-    renderWorkspace();
     const demoMode = params.get("demo");
+    if (demoMode === "home" && !hasTauri) {
+      // Visual-comparison preview dataset (only when opened outside Tauri with ?demo=home)
+      state.homeDemoItems = [
+        { id: "d1", title: "The Witcher 3: Wild Hunt", description: "Uma jornada épica em um mundo aberto repleto de escolhas, monstros e aventura.", genre: "RPG Aventura", statLabel: "12.5M", installed: true, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/292030/library_hero.jpg" },
+        { id: "d2", title: "Minecraft", description: "Explore mundos infinitos e construa tudo o que imaginar.", genre: "Simulação Aventura", statLabel: "12.5M", installed: true, favorite: true, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1672970/header.jpg" },
+        { id: "d3", title: "Grand Theft Auto V", description: "Mundo aberto lendário em Los Santos.", genre: "Ação Aventura", statLabel: "8.7M", installed: true, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/271590/header.jpg" },
+        { id: "d4", title: "Elden Ring", description: "RPG de ação em mundo sombrio.", genre: "RPG Ação", statLabel: "6.4M", installed: false, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1245620/header.jpg" },
+        { id: "d5", title: "Red Dead Redemption 2", description: "Épico de faroeste em mundo aberto.", genre: "Ação Aventura", statLabel: "5.1M", installed: false, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1174180/header.jpg" },
+        { id: "d6", title: "Forza Horizon 5", description: "Corridas de alta velocidade no México.", genre: "Corrida Esportes", statLabel: "4.8M", installed: false, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1551360/header.jpg" },
+        { id: "d7", title: "God of War", description: "Jornada nórdica épica de Kratos e Atreus.", genre: "Ação Aventura", statLabel: "4.2M", installed: true, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1593500/header.jpg" },
+        { id: "d8", title: "Horizon Zero Dawn", description: "Explore um futuro dominado por máquinas.", genre: "RPG Aventura", statLabel: "3.9M", installed: false, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1151640/header.jpg" },
+        { id: "d9", title: "Spider-Man Remastered", description: "Balance por Nova York como o Homem-Aranha.", genre: "Ação Aventura", statLabel: "3.6M", installed: false, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1817070/header.jpg" },
+        { id: "d10", title: "Cyberpunk 2077", description: "RPG futurista em Night City.", genre: "RPG Ação", statLabel: "3.4M", installed: false, favorite: false, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/header.jpg" },
+        { id: "d11", title: "Stardew Valley", description: "Construa a fazenda dos seus sonhos.", genre: "Simulação Indie", statLabel: "3.1M", installed: true, favorite: true, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/413150/header.jpg" },
+        { id: "d12", title: "Hollow Knight", description: "Aventura indie premiada em Hallownest.", genre: "Indie Aventura", statLabel: "2.9M", installed: true, favorite: true, demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/367520/header.jpg" },
+      ];
+    }
+    renderWorkspace();
     if (demoMode === "install") {
       openGreenInstallModal(
         { id: "lake-ville", title: "Lake Ville: Director's Cut", size: "48.6 GB" },
@@ -2449,16 +2946,23 @@
         output_dir: "D:\\GreenGames\\lake-ville",
       });
     }
-    await refreshOverview();
-    await loadGames();
-    setTimeout(loadGames, 1800);
+    await Promise.all([refreshOverview(), loadGames(), refreshGreen(), refreshSpeake()]);
+    if (state.activeTab === "home") renderWorkspace();
+    setTimeout(async () => { await Promise.all([loadGames(), refreshGreen()]); if (state.activeTab === "home") renderWorkspace(); }, 1800);
 
     setInterval(refreshOverview, 800);
     // Global live Steam-style Achievement Unlock Toast poller (works on any tab)
     setInterval(async () => {
       const toasts = await invoke("green_poll_achievement_toasts_cmd");
       if (Array.isArray(toasts) && toasts.length > 0) {
-        toasts.forEach((t) => showAchievementToast(t));
+        toasts.forEach((t) => {
+          showAchievementToast(t);
+          state.recentNotifs.unshift({
+            title: `Conquista: ${t.display_name || t.api_name}`,
+            body: t.game_title || "Green Games",
+          });
+        });
+        state.recentNotifs = state.recentNotifs.slice(0, 20);
         if (state.activeTab === "greengames" && state.greenSubtab === "achievements" && state.greenAchGameId) {
           const g = (state.green?.games || []).find((x) => x.id === state.greenAchGameId);
           if (g) {
