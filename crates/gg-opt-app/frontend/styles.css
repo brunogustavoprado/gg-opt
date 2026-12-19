@@ -3348,3 +3348,383 @@ input[type="range"]::-webkit-slider-thumb {
   width: 17px;
   height: 17px;
 }
+
+/* ============================================================================
+   SPEAK MODERN VOICE & CHAT CLIENT (v8.3.0 — Obsidian-Violet)
+   ============================================================================ */
+.spk-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: #080610;
+}
+
+.spk-rail {
+  width: 248px;
+  min-width: 248px;
+  background: #0d0a18;
+  border-right: 1px solid rgba(255, 255, 255, 0.055);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.spk-rail-head {
+  height: 50px;
+  padding: 0 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.spk-rail-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f4f1ff;
+  letter-spacing: 0.02em;
+}
+
+.spk-rail-nav {
+  padding: 10px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.spk-rail-btn {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #a69ec0;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.spk-rail-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.spk-rail-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #f6f4ff;
+}
+
+.spk-rail-btn.active {
+  background: rgba(124, 58, 237, 0.22);
+  border-color: rgba(139, 92, 246, 0.35);
+  color: #ffffff;
+}
+
+.spk-dm-label {
+  padding: 10px 14px 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #6f6886;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.spk-dm-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.spk-dm-item {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #b7b0cc;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.spk-dm-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #ffffff;
+}
+
+.spk-dm-item.active {
+  background: rgba(124, 58, 237, 0.22);
+  border-color: rgba(139, 92, 246, 0.32);
+  color: #ffffff;
+}
+
+.spk-av {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #6d28d9 0%, #3b137a 100%);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.spk-av.sm {
+  width: 30px;
+  height: 30px;
+  font-size: 11px;
+}
+
+.spk-av.alt {
+  background: linear-gradient(135deg, #7c3aed 0%, #2563eb 100%);
+}
+
+.spk-av-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #524c66;
+  border: 2px solid #0d0a18;
+}
+
+.spk-av-dot.online {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.65);
+}
+
+.spk-dm-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.spk-dm-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spk-dm-sub {
+  font-size: 10.5px;
+  color: #77708f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Voice Connected Strip (docked above user bar) */
+.spk-voice-strip {
+  padding: 9px 11px;
+  background: linear-gradient(135deg, rgba(34, 197, 94, 0.12) 0%, #110d1f 100%);
+  border-top: 1px solid rgba(34, 197, 94, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Sticky Bottom User Dock */
+.spk-user-dock {
+  padding: 9px 10px;
+  background: #090712;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.spk-dock-me {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  padding: 3px 5px;
+  border-radius: 7px;
+  transition: background 0.14s ease;
+}
+
+.spk-dock-me:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.spk-dock-btns {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.spk-dock-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: #a69ec0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.spk-dock-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.spk-dock-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.spk-dock-btn.muted {
+  background: rgba(255, 90, 95, 0.18);
+  color: #ff787c;
+}
+
+/* Right Main Conversation Stage */
+.spk-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #090712;
+}
+
+.spk-header {
+  height: 50px;
+  min-height: 50px;
+  padding: 0 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  background: rgba(13, 10, 24, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.spk-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.spk-msg-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  transition: background 0.12s ease;
+}
+
+.spk-msg-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.spk-msg-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.spk-msg-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.spk-msg-author {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f4f1ff;
+}
+
+.spk-msg-author.me {
+  color: #c4b5fd;
+}
+
+.spk-msg-time {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: #6c6582;
+}
+
+.spk-msg-text {
+  font-size: 13px;
+  line-height: 1.48;
+  color: #ded9ee;
+}
+
+/* Floating Pill Composer */
+.spk-composer-wrap {
+  padding: 8px 18px 14px;
+  flex-shrink: 0;
+}
+
+.spk-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 12px;
+  background: #141024;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.spk-composer:focus-within {
+  border-color: rgba(139, 92, 246, 0.55);
+  box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.14);
+}
+
+.spk-composer input[type="text"],
+.spk-composer .spk-inp {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #f6f4ff;
+  font-size: 13px;
+  padding: 4px 4px;
+}
+
+.spk-composer .spk-inp::placeholder {
+  color: #6f6886;
+}

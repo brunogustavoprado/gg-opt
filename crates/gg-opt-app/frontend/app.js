@@ -1520,119 +1520,172 @@
       `;
     } else {
       mainHtml = `
-        <div class="speake-chat-wrap">
+        <div class="spk-stage">
           ${sp.call.kind === "incoming" ? `
-            <div class="card card-emerald" style="display:flex;align-items:center;justify-content:space-between;">
-              <div><strong>Chamada recebida de ${esc(sp.call.friend_name)}</strong><div style="color:var(--text-muted);font-size:11.5px;">${esc(sp.call.from_tag)}</div></div>
-              <div style="display:flex;gap:8px;">
-                <button class="btn btn-emerald" id="btn-call-acc">${SVG.phone}<span>Atender</span></button>
-                <button class="btn btn-danger" id="btn-call-hang">Recusar</button>
+            <div style="padding:12px 18px 0;">
+              <div class="card card-emerald" style="display:flex;align-items:center;justify-content:space-between;">
+                <div><strong>Chamada recebida de ${esc(sp.call.friend_name)}</strong><div style="color:var(--text-muted);font-size:11.5px;">${esc(sp.call.from_tag)}</div></div>
+                <div style="display:flex;gap:8px;">
+                  <button class="ps-btn-play" id="btn-call-acc">${SVG.phone}<span>Atender</span></button>
+                  <button class="btn btn-danger" id="btn-call-hang">Recusar</button>
+                </div>
               </div>
             </div>
           ` : sp.call.kind === "active" || sp.call.kind === "outgoing" ? `
-            <div class="voice-stage">
-              <div class="voice-stage-peers">
-                <div style="display:flex;align-items:center;gap:12px;">
-                  <div class="avatar-circle lg ${sp.local_speaking ? "speaking" : ""}">${esc(initialsOf(sp.display_name))}</div>
-                  <div class="avatar-circle lg ${sp.remote_speaking ? "speaking" : ""}" style="background:linear-gradient(135deg,#2dd4a0,#5e72ff)">${esc(initialsOf(sp.call.friend_name || (activeFriend ? activeFriend.name : "Peer")))}</div>
+            <div style="padding:12px 18px 0;">
+              <div class="voice-stage">
+                <div class="voice-stage-peers">
+                  <div style="display:flex;align-items:center;gap:12px;">
+                    <div class="avatar-circle lg ${sp.local_speaking ? "speaking" : ""}">${esc(initialsOf(sp.display_name))}</div>
+                    <div class="avatar-circle lg ${sp.remote_speaking ? "speaking" : ""}" style="background:linear-gradient(135deg,#7c3aed,#2563eb)">${esc(initialsOf(sp.call.friend_name || (activeFriend ? activeFriend.name : "Peer")))}</div>
+                  </div>
+                  <div>
+                    <span class="pill-badge ok">${sp.call.kind === "active" ? "VOZ CONECTADA · CLOUDFLARE TURN" : "CHAMANDO..."}</span>
+                    <div style="font-size:17px;font-weight:800;margin-top:6px;">${esc(sp.call.friend_name || (activeFriend ? activeFriend.name : ""))}</div>
+                    <div style="font-family:var(--font-mono);font-size:11.5px;color:#c4b5fd;margin-top:2px;">${sp.latency_ms ? `${sp.latency_ms} ms` : "Conectando..."} · 16 kHz DSP</div>
+                  </div>
                 </div>
-                <div>
-                  <span class="pill-badge ok">${sp.call.kind === "active" ? "EM CHAMADA · CLOUDFLARE TURN" : "CHAMANDO..."}</span>
-                  <div style="font-size:17px;font-weight:800;margin-top:6px;">${esc(sp.call.friend_name || (activeFriend ? activeFriend.name : ""))}</div>
-                  <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--emerald);margin-top:2px;">${sp.latency_ms ? `${sp.latency_ms} ms` : "Conectando..."} · 16 kHz DSP</div>
+                <div style="display:flex;gap:10px;">
+                  <button class="voice-ctrl-btn ${sp.muted ? "active" : ""}" id="btn-sp-mute" title="${sp.muted ? "Desmutar" : "Mutar microfone"}">${SVG.mic}</button>
+                  <button class="voice-ctrl-btn ${sp.deafened ? "active" : ""}" id="btn-sp-deaf" title="${sp.deafened ? "Ativar áudio" : "Silenciar áudio"}">${SVG.headphones}</button>
+                  <button class="voice-ctrl-btn danger" id="btn-call-hang" title="Desligar chamada">${SVG.phone}</button>
                 </div>
-              </div>
-              <div style="display:flex;gap:10px;">
-                <button class="voice-ctrl-btn ${sp.muted ? "active" : ""}" id="btn-sp-mute" title="${sp.muted ? "Desmutar" : "Mutar microfone"}">${SVG.mic}</button>
-                <button class="voice-ctrl-btn ${sp.deafened ? "active" : ""}" id="btn-sp-deaf" title="${sp.deafened ? "Ativar áudio" : "Silenciar áudio"}">${SVG.headphones}</button>
-                <button class="voice-ctrl-btn danger" id="btn-call-hang" title="Desligar chamada">${SVG.phone}</button>
               </div>
             </div>
           ` : ""}
 
           ${activeFriend ? `
-            <div class="page-header">
-              <div style="display:flex;align-items:center;gap:12px;">
-                <div class="avatar-circle">${esc(initialsOf(activeFriend.name))}<span class="avatar-status-dot ${activeFriend.online ? "online" : ""}"></span></div>
-                <div>
-                  <div class="page-title" style="font-size:17px;">${esc(activeFriend.name)}</div>
-                  <div class="page-subtitle">${esc(activeFriend.tag)} · ${activeFriend.online ? "Online" : "Offline"}</div>
+            <header class="spk-header">
+              <div style="display:flex;align-items:center;gap:11px;min-width:0;">
+                <div class="spk-av sm alt">${esc(initialsOf(activeFriend.name))}<span class="spk-av-dot ${activeFriend.online ? "online" : ""}"></span></div>
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <strong style="font-size:14px;color:#ffffff;">${esc(activeFriend.name)}</strong>
+                    <span style="font-family:var(--font-mono);font-size:11px;color:#77708f;">${esc(activeFriend.tag)}</span>
+                  </div>
                 </div>
               </div>
-              <div style="display:flex;gap:8px;">
-                ${sp.call.kind === "idle" ? `<button class="btn btn-emerald" id="btn-start-call">${SVG.phone}<span>Ligar por Voz</span></button>` : ""}
-                <button class="btn btn-danger" id="btn-rm-friend">Remover</button>
+              <div style="display:flex;gap:8px;align-items:center;">
+                ${sp.call.kind === "idle" ? `<button class="ps-btn-play" style="height:32px;padding:0 14px;" id="btn-start-call">${SVG.phone}<span>Ligar por Voz</span></button>` : ""}
+                <button class="btn btn-danger" style="height:32px;padding:0 12px;" id="btn-rm-friend">Remover</button>
               </div>
-            </div>
-            <div class="chat-messages" id="chat-box">
-              ${(activeFriend.messages || []).length === 0 ? `<div style="color:var(--text-muted);text-align:center;margin:auto;">Envie texto, foto (ou Ctrl+V) ou mensagem de voz para ${esc(activeFriend.name)}.</div>` : activeFriend.messages.map((m) => `
-                <div class="chat-bubble ${m.outgoing ? "out" : ""}">
-                  <div style="font-size:10.5px;color:var(--text-muted);margin-bottom:3px;">${esc(m.sender)} · ${esc(m.timestamp)}</div>
-                  ${renderChatBubbleBody(m)}
+            </header>
+            <div class="spk-feed" id="chat-box">
+              ${(activeFriend.messages || []).length === 0 ? `
+                <div style="margin:auto;text-align:center;max-width:360px;display:flex;flex-direction:column;align-items:center;gap:10px;">
+                  <div class="spk-av alt" style="width:58px;height:58px;font-size:20px;">${esc(initialsOf(activeFriend.name))}</div>
+                  <strong style="font-size:17px;">${esc(activeFriend.name)}</strong>
+                  <div style="font-size:12.5px;color:var(--text-muted);">Este é o início da sua conversa direta com <strong>${esc(activeFriend.name)}</strong>. Envie texto, fotos (ou Ctrl+V) ou mensagens de voz.</div>
+                </div>
+              ` : activeFriend.messages.map((m) => `
+                <div class="spk-msg-row">
+                  <div class="spk-av sm ${m.outgoing ? "" : "alt"}">${esc(initialsOf(m.sender))}</div>
+                  <div class="spk-msg-body">
+                    <div class="spk-msg-head">
+                      <span class="spk-msg-author ${m.outgoing ? "me" : ""}">${esc(m.sender)}</span>
+                      <span class="spk-msg-time">${esc(m.timestamp)}</span>
+                    </div>
+                    <div class="spk-msg-text">${renderChatBubbleBody(m)}</div>
+                  </div>
                 </div>
               `).join("")}
             </div>
-            ${state.speakeRec ? `
-              <div class="rec-bar">
-                <div style="display:flex;align-items:center;gap:10px;">
-                  <span class="rec-dot"></span>
-                  <strong style="font-size:12.5px;">Gravando mensagem de voz...</strong>
-                  <span id="rec-timer" style="font-family:var(--font-mono);color:var(--danger);font-weight:700;">0:00</span>
+            <div class="spk-composer-wrap">
+              ${state.speakeRec ? `
+                <div class="rec-bar">
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <span class="rec-dot"></span>
+                    <strong style="font-size:12.5px;">Gravando mensagem de voz...</strong>
+                    <span id="rec-timer" style="font-family:var(--font-mono);color:var(--danger);font-weight:700;">0:00</span>
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button class="btn btn-danger" id="btn-rec-cancel">Cancelar</button>
+                    <button class="ps-btn-play" style="height:32px;" id="btn-rec-send">${SVG.send}<span>Enviar Áudio</span></button>
+                  </div>
                 </div>
-                <div style="display:flex;gap:8px;">
-                  <button class="btn btn-danger" id="btn-rec-cancel">Cancelar</button>
-                  <button class="btn btn-emerald" id="btn-rec-send">${SVG.send}<span>Enviar Áudio</span></button>
+              ` : `
+                <div class="spk-composer">
+                  <input id="sp-photo-file" type="file" accept="image/*" style="display:none" />
+                  <button class="chat-tool-btn" id="btn-sp-photo" title="Enviar Foto (ou cole print com Ctrl+V)">${SVG.image}</button>
+                  <button class="chat-tool-btn" id="btn-sp-voice-rec" title="Gravar Mensagem de Voz">${SVG.mic}</button>
+                  <input id="sp-chat-input" class="spk-inp" placeholder="Conversar com ${esc(activeFriend.name)}... (Ctrl+V cola fotos)" />
+                  <button class="ps-btn-play" style="height:32px;padding:0 14px;" id="btn-sp-send">${SVG.send}<span>Enviar</span></button>
                 </div>
-              </div>
-            ` : `
-              <div class="chat-composer">
-                <input id="sp-photo-file" type="file" accept="image/*" style="display:none" />
-                <button class="chat-tool-btn" id="btn-sp-photo" title="Enviar Foto (ou cole print com Ctrl+V)">${SVG.image}</button>
-                <button class="chat-tool-btn" id="btn-sp-voice-rec" title="Gravar Mensagem de Voz">${SVG.mic}</button>
-                <input id="sp-chat-input" class="input-field" placeholder="Mensagem para ${esc(activeFriend.name)}... (Ctrl+V cola fotos)" />
-                <button class="btn btn-primary" id="btn-sp-send">${SVG.send}<span>Enviar</span></button>
-              </div>
-            `}
+              `}
+            </div>
           ` : `
-            <section class="cinema-hero" style="margin:auto;max-width:660px;width:100%;">
-              <div>
-                <div class="hero-eyebrow">${SVG.headphones}<span>SPEAKE CLOUD VOICE · CLOUDFLARE TURN</span></div>
-                <div class="hero-headline">Voz Ultra-Baixa Latência & Chat</div>
-                <div class="hero-desc">Compartilhe sua tag permanente <strong style="color:var(--emerald);font-family:var(--font-mono)">${esc(sp.user_tag)}</strong> ou adicione um amigo para conversar com supressão de ruído DSP e chamadas em segundo plano.</div>
-                <div style="display:flex;gap:10px;margin-top:16px;">
-                  <button class="btn btn-emerald" id="btn-go-reqs">${SVG.plus}<span>Adicionar Amigo</span></button>
-                  <button class="btn" id="btn-copy-tag-hero">${SVG.copy}<span>Copiar Minha Tag</span></button>
+            <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:24px;">
+              <section class="cinema-hero" style="max-width:640px;width:100%;">
+                <div>
+                  <div class="hero-eyebrow">${SVG.headphones}<span>SPEAK CLOUD VOICE · CLOUDFLARE TURN</span></div>
+                  <div class="hero-headline">Voz Ultra-Baixa Latência & Chat</div>
+                  <div class="hero-desc">Compartilhe sua tag permanente <strong style="color:#c4b5fd;font-family:var(--font-mono)">${esc(sp.user_tag)}</strong> ou adicione um amigo para conversar com supressão de ruído DSP e chamadas em segundo plano.</div>
+                  <div style="display:flex;gap:10px;margin-top:16px;">
+                    <button class="ps-btn-play" id="btn-go-reqs">${SVG.plus}<span>Adicionar Amigo</span></button>
+                    <button class="ps-btn-list" id="btn-copy-tag-hero">${SVG.copy}<span>Copiar Minha Tag</span></button>
+                  </div>
                 </div>
-              </div>
-            </section>
+              </section>
+            </div>
           `}
         </div>
       `;
     }
 
     ws.innerHTML = `
-      <div class="split-layout">
-        <aside class="side-nav">
-          <div class="card" style="padding:12px;margin-bottom:8px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;">
-              <strong>${esc(sp.display_name)}</strong>
-              <span class="pill-badge ${sp.connected ? "ok" : "warn"}">${sp.connected ? (sp.latency_ms ? `${sp.latency_ms}ms` : "ONLINE") : "OFF"}</span>
+      <div class="spk-shell">
+        <aside class="spk-rail">
+          <div class="spk-rail-head">
+            <span class="spk-rail-title">Mensagens Diretas</span>
+            <button class="spk-dock-btn" data-sp-tab="requests" title="Adicionar Amigo">${SVG.plus}</button>
+          </div>
+          <div class="spk-rail-nav">
+            <button class="spk-rail-btn ${state.speakeSubtab === "requests" ? "active" : ""}" data-sp-tab="requests">
+              ${SVG.plus}<span style="flex:1;text-align:left;">Pedidos & Amigos</span>
+              ${incomingReqs.length ? `<span class="ps-sub-badge">${incomingReqs.length}</span>` : ""}
+            </button>
+            <button class="spk-rail-btn ${state.speakeSubtab === "audio" ? "active" : ""}" data-sp-tab="audio">
+              ${SVG.sliders}<span style="flex:1;text-align:left;">Voz & Supressão</span>
+            </button>
+          </div>
+          <div class="spk-dm-label"><span>Amigos — ${sp.friends.length}</span></div>
+          <div class="spk-dm-list">
+            ${sp.friends.map((f) => `
+              <button class="spk-dm-item ${state.speakeSubtab === "chat" && state.selectedFriendId === f.id ? "active" : ""}" data-friend="${esc(f.id)}">
+                <div class="spk-av sm alt">${esc(initialsOf(f.name))}<span class="spk-av-dot ${f.online ? "online" : ""}"></span></div>
+                <div class="spk-dm-meta">
+                  <div class="spk-dm-name">${esc(f.name)}</div>
+                  <div class="spk-dm-sub">${f.online ? "Online" : "Offline"}</div>
+                </div>
+                ${f.unread ? `<span class="ps-sub-badge" style="background:#7c3aed;color:#fff;">${f.unread}</span>` : ""}
+              </button>
+            `).join("")}
+          </div>
+
+          ${sp.call.kind === "active" || sp.call.kind === "outgoing" ? `
+            <div class="spk-voice-strip">
+              <div style="min-width:0;">
+                <div style="font-size:11.5px;font-weight:800;color:#22c55e;">${sp.call.kind === "active" ? "Voz Conectada" : "Chamando..."}</div>
+                <div style="font-size:10.5px;color:#a69ec0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sp.call.friend_name || "")} · ${sp.latency_ms ? `${sp.latency_ms}ms` : "TURN"}</div>
+              </div>
+              <button class="spk-dock-btn muted" id="btn-call-hang-dock" title="Desligar">${SVG.phone}</button>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
-              <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-secondary);">${esc(sp.user_tag)}</span>
-              <button class="tb-icon-btn" id="btn-copy-tag" title="Copiar minha Tag" style="width:24px;height:24px;">${SVG.copy}</button>
+          ` : ""}
+
+          <div class="spk-user-dock">
+            <div class="spk-dock-me" id="btn-copy-tag" title="Clique para copiar sua Tag: ${esc(sp.user_tag)}">
+              <div class="spk-av sm">${esc(initialsOf(sp.display_name))}<span class="spk-av-dot ${sp.connected ? "online" : ""}"></span></div>
+              <div class="spk-dm-meta">
+                <div class="spk-dm-name" style="color:#ffffff;">${esc(sp.display_name)}</div>
+                <div class="spk-dm-sub" style="font-family:var(--font-mono);">${esc(sp.user_tag)}</div>
+              </div>
+            </div>
+            <div class="spk-dock-btns">
+              <button class="spk-dock-btn ${sp.muted ? "muted" : ""}" id="btn-sp-mute-dock" title="${sp.muted ? "Desmutar" : "Mutar microfone"}">${SVG.mic}</button>
+              <button class="spk-dock-btn ${sp.deafened ? "muted" : ""}" id="btn-sp-deaf-dock" title="${sp.deafened ? "Ativar áudio" : "Ensurdecer"}">${SVG.headphones}</button>
+              <button class="spk-dock-btn" data-sp-tab="audio" title="Configurações de Áudio">${SVG.gear}</button>
             </div>
           </div>
-          <button class="side-item ${state.speakeSubtab === "requests" ? "active" : ""}" data-sp-tab="requests">${SVG.plus}<span>Pedidos & Adicionar</span>${incomingReqs.length ? `<span class="side-badge">${incomingReqs.length}</span>` : ""}</button>
-          <button class="side-item ${state.speakeSubtab === "audio" ? "active" : ""}" data-sp-tab="audio">${SVG.sliders}<span>Áudio & Supressão</span></button>
-          <div class="side-group-title">Amigos (${sp.friends.length})</div>
-          ${sp.friends.map((f) => `
-            <button class="side-item ${state.speakeSubtab === "chat" && state.selectedFriendId === f.id ? "active" : ""}" data-friend="${esc(f.id)}">
-              <span style="width:8px;height:8px;border-radius:50%;background:${f.online ? "var(--emerald)" : "var(--text-muted)"}"></span>
-              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.name)}</span>
-              ${f.unread ? `<span class="side-badge">${f.unread}</span>` : ""}
-            </button>
-          `).join("")}
         </aside>
         ${mainHtml}
       </div>
@@ -1885,10 +1938,16 @@
     if (accCall) accCall.onclick = async () => { await invoke("speake_accept_call_cmd"); await refreshSpeake(); renderWorkspace(); };
     const hangCall = document.getElementById("btn-call-hang");
     if (hangCall) hangCall.onclick = async () => { await invoke("speake_hangup_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const hangDock = document.getElementById("btn-call-hang-dock");
+    if (hangDock) hangDock.onclick = async () => { await invoke("speake_hangup_cmd"); await refreshSpeake(); renderWorkspace(); };
     const muteBtn = document.getElementById("btn-sp-mute");
     if (muteBtn) muteBtn.onclick = async () => { await invoke("speake_toggle_mute_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const muteDock = document.getElementById("btn-sp-mute-dock");
+    if (muteDock) muteDock.onclick = async () => { await invoke("speake_toggle_mute_cmd"); await refreshSpeake(); renderWorkspace(); };
     const deafBtn = document.getElementById("btn-sp-deaf");
     if (deafBtn) deafBtn.onclick = async () => { await invoke("speake_toggle_deafen_cmd"); await refreshSpeake(); renderWorkspace(); };
+    const deafDock = document.getElementById("btn-sp-deaf-dock");
+    if (deafDock) deafDock.onclick = async () => { await invoke("speake_toggle_deafen_cmd"); await refreshSpeake(); renderWorkspace(); };
     const rmBtn = document.getElementById("btn-rm-friend");
     if (rmBtn && activeFriend) rmBtn.onclick = async () => { await invoke("speake_remove_friend_cmd", { friendId: activeFriend.id }); state.selectedFriendId = null; await refreshSpeake(); renderWorkspace(); };
 
@@ -2965,7 +3024,36 @@
       state.greenSubtab = reqSub;
     }
     const demoMode = params.get("demo");
-    if (demoMode === "loja" && !hasTauri) {
+    if (demoMode === "speak" && !hasTauri) {
+      state.speake = {
+        display_name: "brgus",
+        user_tag: "brgus#4821",
+        connected: true,
+        latency_ms: 34,
+        muted: false,
+        deafened: false,
+        local_speaking: true,
+        remote_speaking: false,
+        call: { kind: "active", friend_id: "f1", friend_name: "Lucas", peer_tag: "lucas#9012" },
+        requests: [{ incoming: true, name: "Mateus", tag: "mateus#3310" }],
+        friends: [
+          {
+            id: "f1",
+            name: "Lucas",
+            tag: "lucas#9012",
+            online: true,
+            unread: 0,
+            messages: [
+              { id: "m1", sender: "Lucas", timestamp: "12:51", outgoing: false, text: "E aí mano, bora testar a build nova do jogo?" },
+              { id: "m2", sender: "brgus", timestamp: "12:52", outgoing: true, text: "Bora! Já to na call com 34ms liso aqui no Speak." },
+              { id: "m3", sender: "Lucas", timestamp: "12:53", outgoing: false, text: "Qualidade do áudio ficou absurda, sem ruído nenhum." },
+            ],
+          },
+          { id: "f2", name: "Rafael", tag: "rafael#1180", online: true, unread: 2, messages: [] },
+          { id: "f3", name: "Caio", tag: "caio#7742", online: false, unread: 0, messages: [] },
+        ],
+      };
+    } else if (demoMode === "loja" && !hasTauri) {
       state.green = {
         games: [
           { id: "witcher-3", title: "The Witcher 3: Wild Hunt", description: "Uma jornada épica em mundo aberto com escolhas impactantes e conquistas Steam sincronizadas automaticamente.", genre: "RPG", size: "52.4 GB", author: "Green Studio", upload_date: "2025-11-12", demoImg: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/292030/header.jpg" },
